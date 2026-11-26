@@ -102,29 +102,47 @@ if action == "status" {
     exit(0)
 }
 
+// The provider calls below can block (a coordinated read waits for writers
+// and for the whole file to download), so they run on a worker thread while
+// this thread enforces the deadline; on expiry we exit and the worker dies
+// with the process.
 let sem = DispatchSemaphore(value: 0)
 var failure: String?
 
+// A coordinated read returns only once the file is fully downloaded, so a
+// large file on a slow link legitimately takes a while; the other calls just
+// hand a request to a daemon. SHUFFLE_CLOUDCTL_TIMEOUT overrides (tests).
+var deadline: Double = (action == "download" && !isICloud) ? 300 : 30
+if let s = ProcessInfo.processInfo.environment["SHUFFLE_CLOUDCTL_TIMEOUT"], let v = Double(s), v > 0 {
+    deadline = v
+}
+
 switch (action, isICloud) {
 case ("download", true):
-    do { try fm.startDownloadingUbiquitousItem(at: url) } // async in the iCloud daemon
-    catch { failure = "download: \(error.localizedDescription)" }
-    sem.signal()
+    DispatchQueue.global().async {
+        do { try fm.startDownloadingUbiquitousItem(at: url) } // async in the iCloud daemon
+        catch { failure = "download: \(error.localizedDescription)" }
+        sem.signal()
+    }
 
 case ("evict", true):
-    do { try fm.evictUbiquitousItem(at: url) }
-    catch { failure = "evict: \(error.localizedDescription)" }
-    sem.signal()
+    DispatchQueue.global().async {
+        do { try fm.evictUbiquitousItem(at: url) }
+        catch { failure = "evict: \(error.localizedDescription)" }
+        sem.signal()
+    }
 
 case ("download", false):
     // File Provider: a coordinated read faults the file in via its extension.
-    let coord = NSFileCoordinator()
-    var cerr: NSError?
-    coord.coordinate(readingItemAt: url, options: [], error: &cerr) { u in
-        _ = try? Data(contentsOf: u, options: .mappedIfSafe)
+    DispatchQueue.global().async {
+        let coord = NSFileCoordinator()
+        var cerr: NSError?
+        coord.coordinate(readingItemAt: url, options: [], error: &cerr) { u in
+            _ = try? Data(contentsOf: u, options: .mappedIfSafe)
+        }
+        if let e = cerr { failure = "download: \(e.localizedDescription)" }
+        sem.signal()
     }
-    if let e = cerr { failure = "download: \(e.localizedDescription)" }
-    sem.signal()
 
 case ("evict", false):
     // Third-party File Provider stores don't expose a reliable public evict;
@@ -137,7 +155,7 @@ default:
 }
 
 // Bound the wait so a wedged provider can't hang Shuffle's helper forever.
-if sem.wait(timeout: .now() + 30) == .timedOut {
+if sem.wait(timeout: .now() + deadline) == .timedOut {
     fail("timed out talking to the cloud provider")
 }
 if let failure = failure { fail(failure) }

@@ -50,6 +50,20 @@ you move, and gives power users real tools instead of getting in the way.
 Optional features (Terminal, Preview, Information) live in **Settings › General**
 and are off by default.
 
+## Install
+
+Download `Shuffle.dmg` from the
+[latest release](https://github.com/WizenPainter/shuffle/releases/latest) and
+drag Shuffle to Applications. It's notarized by Apple and updates itself from
+inside the app.
+
+Or with [Homebrew](https://brew.sh), via a community-maintained tap
+(thanks [@ConfusedG33K](https://github.com/ConfusedG33K)):
+
+```sh
+brew install --cask ConfusedG33K/tap/shuffle
+```
+
 ## Platform support
 
 Built for **macOS**, tuned for **Apple Silicon (M series)**. It is a standard

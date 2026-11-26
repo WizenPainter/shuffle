@@ -86,6 +86,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key>  <string>12.0</string>
     <key>NSHighResolutionCapable</key> <true/>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
+    <!-- Shuffle can open folders, so it can be made the default folder
+         handler (Settings › General › "Open folders in Shuffle") and receive
+         "open ." from Terminal. "Alternate" never takes over by itself. -->
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>    <string>Folder</string>
+            <key>CFBundleTypeRole</key>    <string>Viewer</string>
+            <key>LSHandlerRank</key>       <string>Alternate</string>
+            <key>LSItemContentTypes</key>  <array><string>public.folder</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
