@@ -16393,7 +16393,7 @@ impl Shuffle {
                             let rename_text = this
                                 .rename
                                 .as_ref()
-                                .filter(|r| r.path == target)
+                                .filter(|r| r.pane == pane && r.path == target)
                                 .map(|r| (r.text.clone(), r.cursor, r.anchor, this.rename_error().is_some()));
                             // Don't drag the row while it's being renamed.
                             let drag_target = if rename_text.is_some() {
@@ -19683,6 +19683,8 @@ fn file_row(
                 .border_1()
                 .border_color(rgb(edge))
                 .text_color(rgb(if *invalid { RENAME_ERR_COLOR } else { t.text }))
+                .overflow_hidden()
+                .whitespace_nowrap()
                 .flex()
                 .items_center();
             let n = txt.chars().count();
@@ -19690,29 +19692,50 @@ fn file_row(
             let sel = anchor
                 .filter(|&a| a != cursor)
                 .map(|a| (a.min(cursor), a.max(cursor)));
-            if let Some((lo, hi)) = sel {
-                // Highlighted selection between the plain head and tail.
-                let (bl, bh) = (char_byte(txt, lo), char_byte(txt, hi));
-                field
-                    .child(div().flex_none().child(txt[..bl].to_string()))
-                    .child(
+            // The text (char range a..b) as plain / selected spans.
+            let spans = |a: usize, b: usize| -> Vec<AnyElement> {
+                let mut cuts = vec![a, b];
+                if let Some((lo, hi)) = sel {
+                    cuts.extend([lo.clamp(a, b), hi.clamp(a, b)]);
+                }
+                cuts.sort_unstable();
+                cuts.dedup();
+                cuts.windows(2)
+                    .map(|w| {
+                        let s = txt[char_byte(txt, w[0])..char_byte(txt, w[1])].to_string();
+                        let selected = sel.is_some_and(|(lo, hi)| w[0] >= lo && w[1] <= hi);
                         div()
                             .flex_none()
-                            .bg(Theme::alpha(edge, 0x66))
-                            .rounded_sm()
-                            .child(txt[bl..bh].to_string()),
-                    )
-                    .child(div().flex_none().child(txt[bh..].to_string()))
-                    .into_any_element()
-            } else {
-                // Static caret at the cursor position.
-                let b = char_byte(txt, cursor);
-                field
-                    .child(div().flex_none().child(txt[..b].to_string()))
-                    .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
-                    .child(div().flex_none().child(txt[b..].to_string()))
-                    .into_any_element()
-            }
+                            .when(selected, |d| d.bg(Theme::alpha(edge, 0x66)).rounded_sm())
+                            .child(s)
+                            .into_any_element()
+                    })
+                    .collect()
+            };
+            // Split at the caret so a name longer than the column scrolls to
+            // keep the caret in view instead of spilling into the next columns:
+            // the head is right-aligned (its start clips first) and the tail is
+            // left-aligned and gives up its space before the head does.
+            let head = div()
+                .flex_shrink()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .justify_end()
+                .children(spans(0, cursor));
+            let mut tail = div()
+                .min_w_0()
+                .overflow_hidden()
+                .flex()
+                .children(spans(cursor, n));
+            tail.style().flex_shrink = Some(1000.0);
+            field
+                .child(head)
+                .when(sel.is_none(), |f| {
+                    f.child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                })
+                .child(tail)
+                .into_any_element()
         }
         None => div()
             .flex_1()
