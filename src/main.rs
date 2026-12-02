@@ -5797,7 +5797,7 @@ impl Shuffle {
             return;
         }
         let label = format!("Moving {} to {}", items_label(pairs.len()), path_label(&dest_dir));
-        self.start_transfer(pairs, TransferKind::Move, ConflictPolicy::Skip, label, Record::Fresh, cx);
+        self.start_transfer(TransferJob::uniform(pairs, ConflictPolicy::Skip), TransferKind::Move, label, Record::Fresh, cx);
     }
 
     /// Copy `srcs` into `dest_dir` as one undoable background job. A copy
@@ -5816,7 +5816,7 @@ impl Shuffle {
             return;
         }
         let label = format!("Copying {} to {}", items_label(pairs.len()), path_label(&dest_dir));
-        self.start_transfer(pairs, TransferKind::Copy, ConflictPolicy::KeepBoth, label, Record::Fresh, cx);
+        self.start_transfer(TransferJob::uniform(pairs, ConflictPolicy::KeepBoth), TransferKind::Copy, label, Record::Fresh, cx);
     }
 
     fn begin_file_job(&mut self, label: String, cx: &mut Context<Self>) -> (u64, Arc<JobProgress>) {
@@ -5843,9 +5843,8 @@ impl Shuffle {
     /// the completed part lands on the undo (or, per `record`, redo) stack.
     fn start_transfer(
         &mut self,
-        pairs: Vec<(PathBuf, PathBuf)>,
+        job: TransferJob,
         kind: TransferKind,
-        policy: ConflictPolicy,
         label: String,
         record: Record,
         cx: &mut Context<Self>,
@@ -5855,7 +5854,7 @@ impl Shuffle {
             let as_placed = matches!(record, Record::Revert { as_placed: true, .. });
             let out = cx
                 .background_spawn(async move {
-                    let mut out = run_transfer(&pairs, kind, policy, &prog);
+                    let mut out = run_transfer_job(&job, kind, &prog);
                     if as_placed {
                         for p in &mut out.placed {
                             p.stamp.get_or_insert_with(|| tree_stamp(&p.dest));
@@ -6718,7 +6717,8 @@ impl Shuffle {
                     return;
                 }
                 let record = Record::Revert { label: label.clone(), to_redo, as_placed: from_trash };
-                self.start_transfer(back, TransferKind::Move, ConflictPolicy::Skip, format!("{doing} {label}"), record, cx);
+                let job = TransferJob::uniform(back, ConflictPolicy::Skip);
+                self.start_transfer(job, TransferKind::Move, format!("{doing} {label}"), record, cx);
             }
             UndoOp::Renamed(pairs) => {
                 let done = revert_renames(&pairs);
@@ -7123,7 +7123,8 @@ impl Shuffle {
         let dest = unique_child(parent, &copy_base_name(&path));
         let _ = pane;
         let label = format!("Duplicating {}", path_label(&path));
-        self.start_transfer(vec![(path, dest)], TransferKind::Copy, ConflictPolicy::KeepBoth, label, Record::Fresh, cx);
+        let job = TransferJob::uniform(vec![(path, dest)], ConflictPolicy::KeepBoth);
+        self.start_transfer(job, TransferKind::Copy, label, Record::Fresh, cx);
     }
 
     /// Make a Finder alias of `path` in the same folder.
@@ -18575,6 +18576,46 @@ enum ConflictPolicy {
     KeepBoth,
 }
 
+/// A copy/move's (source, destination) pairs, grouped by what happens when a
+/// destination name is taken by the time the item lands.
+#[derive(Default, Debug)]
+struct TransferJob {
+    /// Taken names are left alone and reported.
+    skip_taken: Vec<(PathBuf, PathBuf)>,
+    /// Taken names make the item take the next free name ("name 2").
+    keep_both: Vec<(PathBuf, PathBuf)>,
+}
+
+impl TransferJob {
+    /// All `pairs` handled by one policy.
+    fn uniform(pairs: Vec<(PathBuf, PathBuf)>, policy: ConflictPolicy) -> Self {
+        match policy {
+            ConflictPolicy::Skip => TransferJob { skip_taken: pairs, ..Default::default() },
+            ConflictPolicy::KeepBoth => TransferJob { keep_both: pairs, ..Default::default() },
+        }
+    }
+}
+
+/// Run every group of `job`, the skip group first.
+fn run_transfer_job(job: &TransferJob, kind: TransferKind, prog: &JobProgress) -> TransferOutcome {
+    let groups = [(&job.skip_taken, ConflictPolicy::Skip), (&job.keep_both, ConflictPolicy::KeepBoth)];
+    let mut out = TransferOutcome { placed: Vec::new(), err: None };
+    for (pairs, policy) in groups.into_iter().filter(|(pairs, _)| !pairs.is_empty()) {
+        let part = run_transfer(pairs, kind, policy, prog);
+        out.placed.extend(part.placed);
+        out.err = join_notes(out.err, part.err);
+    }
+    out
+}
+
+/// Two optional status notes as one.
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Live progress of one background copy/move, shared with its worker.
 #[derive(Default)]
 struct JobProgress {
@@ -27669,5 +27710,27 @@ mod tests {
         let mv = plan_paste(TransferKind::Move, Path::new("/dest"), srcs, taken);
         assert!(mv.beside_original.is_empty());
         assert_eq!((mv.clear.len(), mv.conflicts.len()), (1, 1));
+    }
+
+    #[test]
+    fn transfer_job_runs_each_group_with_its_policy() {
+        let d = scratch("transferjob");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            fs::write(src.join(name), "new").unwrap();
+            fs::write(dst.join(name), "old").unwrap();
+        }
+        let job = TransferJob {
+            skip_taken: vec![(src.join("a.txt"), dst.join("a.txt"))],
+            keep_both: vec![(src.join("b.txt"), dst.join("b.txt"))],
+        };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        let names: Vec<_> = out.placed.iter().map(|p| path_label(&p.dest)).collect();
+        assert_eq!(names, ["b 2.txt"]);
+        assert!(out.err.is_some(), "the skipped a.txt is reported");
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        let _ = fs::remove_dir_all(&d);
     }
 }
