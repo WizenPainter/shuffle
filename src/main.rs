@@ -10058,6 +10058,11 @@ impl Shuffle {
         }
     }
 
+    /// Whether the palette's selected item is a file (not a folder or command).
+    fn palette_selection_is_file(&self) -> bool {
+        matches!(self.palette_items.get(self.selected).map(|i| &i.action), Some(Action::Open(_, false)))
+    }
+
     /// The ⌘K actions available for the palette's selected item, with labels.
     fn palette_action_list(&self) -> Vec<(PaletteAction, &'static str)> {
         match self.palette_items.get(self.selected).map(|i| &i.action) {
@@ -10926,6 +10931,11 @@ impl Shuffle {
 
         match key {
             "escape" => self.close_palette(cx),
+            // ⌘↩ on a file goes to its folder instead of opening it (on a
+            // folder it goes in, like ↩).
+            "enter" if cmd && self.palette_selection_is_file() => {
+                self.run_palette_action(PaletteAction::RevealShuffle, cx);
+            }
             "enter" => self.activate_selection(cx),
             "down" => self.move_selection(1, cx),
             "up" => self.move_selection(-1, cx),
@@ -11285,6 +11295,7 @@ impl Shuffle {
                     .text_xs()
                     .text_color(rgb(t.text_dim))
                     .child(palette_hint("↩", enter_label))
+                    .when(self.palette_selection_is_file(), |f| f.child(palette_hint("⌘↩", "Show in folder")))
                     .when(has_actions, |f| f.child(palette_hint("⌘K", "Actions")))
                     .child(palette_hint("↑↓", "Navigate"))
                     .child(palette_hint("esc", "Close"))
