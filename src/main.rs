@@ -767,6 +767,7 @@ fn clear_icon_cache() {
 #[derive(Clone, Copy, PartialEq)]
 enum KeyAction {
     CommandPalette,
+    Search,
     NewTab,
     CloseTab,
     Find,
@@ -831,6 +832,7 @@ enum KeyAction {
 impl KeyAction {
     const ALL: &'static [KeyAction] = &[
         KeyAction::CommandPalette,
+        KeyAction::Search,
         KeyAction::NewTab,
         KeyAction::CloseTab,
         KeyAction::Find,
@@ -912,6 +914,7 @@ impl KeyAction {
     fn key(self) -> &'static str {
         match self {
             KeyAction::CommandPalette => "command_palette",
+            KeyAction::Search => "search",
             KeyAction::NewTab => "new_tab",
             KeyAction::CloseTab => "close_tab",
             KeyAction::Find => "find",
@@ -986,6 +989,7 @@ impl KeyAction {
     fn label(self) -> &'static str {
         match self {
             KeyAction::CommandPalette => "Command palette",
+            KeyAction::Search => "Search (opens / closes the palette)",
             KeyAction::NewTab => "New tab",
             KeyAction::CloseTab => "Close tab",
             KeyAction::Find => "Filter current folder",
@@ -1050,6 +1054,7 @@ impl KeyAction {
     fn default_binding(self) -> Option<&'static str> {
         match self {
             KeyAction::CommandPalette => Some("cmd-p"),
+            KeyAction::Search => Some("cmd-f"),
             KeyAction::NewTab => Some("cmd-t"),
             KeyAction::CloseTab => Some("cmd-w"),
             KeyAction::Find => Some("/"),
@@ -9788,6 +9793,15 @@ impl Shuffle {
         cx.notify();
     }
 
+    /// Search (⌘F): open the palette, or close it when it's already open.
+    fn toggle_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette_open {
+            self.close_palette(cx);
+        } else {
+            self.toggle_palette(window, cx);
+        }
+    }
+
     fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_open = false;
         self.palette_actions = None;
@@ -10385,6 +10399,7 @@ impl Shuffle {
         let anchor = self.tab(pane).anchor.clone();
         match action {
             KeyAction::CommandPalette => self.toggle_palette(window, cx),
+            KeyAction::Search => self.toggle_search(window, cx),
             KeyAction::NewTab => self.new_tab_in(pane, cx),
             KeyAction::CloseTab => {
                 let a = self.panes[pane].active;
@@ -10600,6 +10615,7 @@ impl Shuffle {
                         | KeyAction::PrevTab
                         | KeyAction::SwitchPane
                         | KeyAction::CommandPalette
+                        | KeyAction::Search
                         | KeyAction::ShortcutHelp
                 ) {
                     self.run_key_action(action, window, cx);
@@ -10706,7 +10722,7 @@ impl Shuffle {
         let kc = canon_keystroke(ks);
         if let Some(action) = keymap().action_for(&kc) {
             // Palette editing actions are handled inside the palette block only.
-            if !action.is_palette() && (!self.palette_open || action == KeyAction::CommandPalette) {
+            if !action.is_palette() && (!self.palette_open || matches!(action, KeyAction::CommandPalette | KeyAction::Search)) {
                 self.run_key_action(action, window, cx);
                 return;
             }
@@ -17144,9 +17160,7 @@ impl Render for Shuffle {
                 this.navigate_to(PathBuf::from("/"), cx);
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                if !this.palette_open {
-                    this.toggle_palette(window, cx);
-                }
+                this.toggle_search(window, cx);
             }))
             // Track column drags anywhere in the window so the cursor can leave
             // the thin handle without dropping the resize.
@@ -27600,5 +27614,12 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn search_defaults_to_cmd_f() {
+        let k = Keymap::defaults();
+        assert_eq!(k.action_for("cmd-f").map(|a| a.key()), Some("search"));
+        assert_eq!(k.get(KeyAction::CommandPalette), Some("cmd-p"));
     }
 }
