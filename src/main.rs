@@ -4322,6 +4322,7 @@ struct Shuffle {
     /// True while the scrollbar-fade repaint ticker task is alive.
     fade_ticker: bool,
     recents: Vec<PathBuf>,
+    saved_searches: Vec<SavedSearch>,
     bookmarks: Vec<PathBuf>,
     /// User-defined sidebar groups (when the feature is enabled).
     groups: Vec<Group>,
@@ -4777,6 +4778,7 @@ impl Shuffle {
             collapse_anim: None,
             fade_ticker: false,
             recents: read_path_list("recents.txt"),
+            saved_searches: load_saved_searches(),
             bookmarks: read_path_list("bookmarks.txt"),
             groups: load_groups(),
             sidebar_menu: None,
@@ -8001,6 +8003,18 @@ impl Shuffle {
                 let label = format!("Sync Now with {}", cloud_provider_name(&dir));
                 nodes.push(mi(label, move |this, _, cx| {
                     this.cloud_sync(pane, dir.clone(), cx);
+                }));
+                push_menu_sep(&mut nodes);
+            }
+            if let Some(search) = self.current_search(pane) {
+                let label = if self.saved_searches.contains(&search) {
+                    "Forget This Saved Search".to_string()
+                } else {
+                    format!("Save Search {}", search.label())
+                };
+                nodes.push(mi(label, move |this, _, cx| {
+                    this.close_context_menu(cx);
+                    this.toggle_saved_search(pane, cx);
                 }));
                 push_menu_sep(&mut nodes);
             }
@@ -11784,6 +11798,40 @@ impl Shuffle {
 
     // ----- in-directory find (the "/" filter) -----
 
+    /// The search `pane` shows right now, if its filter has a query.
+    fn current_search(&self, pane: usize) -> Option<SavedSearch> {
+        let tab = self.tab(pane);
+        let query = tab.find_query.clone().filter(|q| !q.trim().is_empty())?;
+        (tab.remote.is_none() && !tab.settings).then(|| SavedSearch { dir: tab.current_dir.clone(), query })
+    }
+
+    /// Save `pane`'s current search to the sidebar, or forget it if it's saved.
+    fn toggle_saved_search(&mut self, pane: usize, cx: &mut Context<Self>) {
+        let Some(search) = self.current_search(pane) else { return };
+        if let Some(i) = self.saved_searches.iter().position(|s| *s == search) {
+            self.saved_searches.remove(i);
+        } else {
+            self.saved_searches.push(search);
+        }
+        save_saved_searches(&self.saved_searches);
+        cx.notify();
+    }
+
+    /// Re-run a saved search in the active pane.
+    fn open_saved_search(&mut self, search: &SavedSearch, cx: &mut Context<Self>) {
+        let pane = self.active_pane;
+        self.navigate_to(search.dir.clone(), cx);
+        if self.tab(pane).current_dir != search.dir {
+            return; // folder gone
+        }
+        let tab = self.tab_mut(pane);
+        tab.find_query = Some(search.query.clone());
+        tab.find_cursor = search.query.chars().count();
+        tab.find_anchor = None;
+        self.recompute_find(pane);
+        cx.notify();
+    }
+
     /// Open the find bar for a pane, filtering only its current directory.
     fn open_find(&mut self, pane: usize, cx: &mut Context<Self>) {
         self.active_pane = pane;
@@ -15222,6 +15270,26 @@ impl Shuffle {
                         collapsed,
                     );
                 }
+            }
+        }
+
+        // --- Saved searches (only once there is one) ---
+        if !self.saved_searches.is_empty() && self.begin_section(&mut items, "SAVED SEARCHES", collapsed, cx) {
+            for search in &self.saved_searches {
+                key += 1;
+                let s = search.clone();
+                let tooltip = format!("{}\n{}", search.label(), display_path(&search.dir));
+                let row = nav_item(
+                    search.label(),
+                    tooltip,
+                    sidebar_icon(FOLDER_KEY, 16.0),
+                    key,
+                    false,
+                    collapsed,
+                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open_saved_search(&s, cx)),
+                    |_, _, _| {},
+                );
+                items.push(row.into_any_element());
             }
         }
 
@@ -25526,6 +25594,50 @@ fn save_groups(groups: &[Group]) {
     }
 }
 
+fn load_saved_searches() -> Vec<SavedSearch> {
+    config_file("saved_searches.txt")
+        .and_then(|f| fs::read_to_string(f).ok())
+        .map(|s| parse_saved_searches(&s))
+        .unwrap_or_default()
+}
+
+fn save_saved_searches(searches: &[SavedSearch]) {
+    if let Some(file) = config_file("saved_searches.txt") {
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&file, format_saved_searches(searches));
+    }
+}
+
+/// A saved search ("smart folder"): a folder and a filter query.
+#[derive(Clone, PartialEq, Debug)]
+struct SavedSearch {
+    dir: PathBuf,
+    query: String,
+}
+
+impl SavedSearch {
+    fn label(&self) -> String {
+        format!("\u{201c}{}\u{201d} in {}", self.query, path_label(&self.dir))
+    }
+}
+
+/// saved_searches.txt: one search per line, "folder<TAB>query" (the query
+/// comes last so it may contain anything).
+fn format_saved_searches(searches: &[SavedSearch]) -> String {
+    searches.iter().map(|s| format!("{}\t{}\n", s.dir.to_string_lossy(), s.query)).collect()
+}
+
+fn parse_saved_searches(text: &str) -> Vec<SavedSearch> {
+    text.lines()
+        .filter_map(|line| {
+            let (dir, query) = line.split_once('\t')?;
+            (!query.is_empty()).then(|| SavedSearch { dir: PathBuf::from(dir), query: query.to_string() })
+        })
+        .collect()
+}
+
 fn write_path_list(name: &str, paths: &[PathBuf]) {
     if let Some(file) = config_file(name) {
         if let Some(parent) = file.parent() {
@@ -27600,5 +27712,19 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn saved_searches_roundtrip_through_their_file() {
+        let searches = vec![
+            SavedSearch { dir: PathBuf::from("/Users/me/Projects"), query: "ext:rs main".into() },
+            SavedSearch { dir: PathBuf::from("/tmp"), query: "a\tb".into() },
+        ];
+        assert_eq!(parse_saved_searches(&format_saved_searches(&searches)), searches);
+    }
+
+    #[test]
+    fn saved_searches_skip_broken_lines() {
+        assert_eq!(parse_saved_searches("garbage\n/x\t\n"), vec![]);
     }
 }
