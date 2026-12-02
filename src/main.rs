@@ -7121,13 +7121,7 @@ impl Shuffle {
     /// Duplicate a file/folder as "name copy" (Finder-style), recursively.
     fn duplicate_entry(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(parent) = path.parent() else { return };
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
-        let base = match &ext {
-            Some(e) => format!("{stem} copy.{e}"),
-            None => format!("{stem} copy"),
-        };
-        let dest = unique_child(parent, &base);
+        let dest = unique_child(parent, &copy_base_name(&path));
         let _ = pane;
         let label = format!("Duplicating {}", path_label(&path));
         self.start_transfer(vec![(path, dest)], TransferKind::Copy, ConflictPolicy::KeepBoth, label, Record::Fresh, cx);
@@ -18719,6 +18713,15 @@ fn items_label(n: usize) -> String {
     if n == 1 { "1 item".to_string() } else { format!("{n} items") }
 }
 
+/// Finder's name for a copy beside the original: "name copy.ext".
+fn copy_base_name(path: &Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    match path.extension() {
+        Some(ext) => format!("{stem} copy.{}", ext.to_string_lossy()),
+        None => format!("{stem} copy"),
+    }
+}
+
 // --- no-clobber primitives (macOS) ---
 
 /// Prefix of staged, not-yet-published copies.
@@ -27600,5 +27603,11 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn copy_base_name_puts_copy_before_the_extension() {
+        assert_eq!(copy_base_name(Path::new("/d/report.txt")), "report copy.txt");
+        assert_eq!(copy_base_name(Path::new("/d/photos")), "photos copy");
     }
 }
