@@ -1278,6 +1278,7 @@ fn sort_key_name(k: SortKey) -> &'static str {
         SortKey::Modified => "modified",
         SortKey::Created => "created",
         SortKey::Size => "size",
+        SortKey::Folder => "folder",
     }
 }
 
@@ -1289,6 +1290,7 @@ fn sort_key_from_name(s: &str) -> Option<SortKey> {
         "modified" => SortKey::Modified,
         "created" => SortKey::Created,
         "size" => SortKey::Size,
+        "folder" => SortKey::Folder,
         _ => return None,
     })
 }
@@ -3883,6 +3885,8 @@ enum SortKey {
     Modified,
     Created,
     Size,
+    /// The containing folder (search-results tabs).
+    Folder,
 }
 
 impl SortKey {
@@ -3894,6 +3898,7 @@ impl SortKey {
             SortKey::Modified => "Date Modified",
             SortKey::Created => "Date Created",
             SortKey::Size => "Size",
+            SortKey::Folder => "Folder",
         }
     }
 }
@@ -3916,7 +3921,13 @@ impl Tab {
     /// group them by kind and rebuild the section boundaries.
     fn resort(&mut self) {
         let (key, asc) = (self.sort_key, self.sort_asc);
-        sort_entries(&mut self.entries, key, asc);
+        // Search results keep the search's ranking until a column is clicked,
+        // and their names are whole paths: Name sorts by the file name.
+        match (key, self.search.is_some()) {
+            (SortKey::None, true) => {}
+            (SortKey::Name, true) => sort_by_file_name(&mut self.entries, asc),
+            _ => sort_entries(&mut self.entries, key, asc),
+        }
         if prefs().group_by_kind {
             let reverse = key == SortKey::Kind && !asc;
             self.group_marks = group_entries_by_kind(&mut self.entries, reverse);
@@ -4136,6 +4147,10 @@ struct Tab {
     /// When `Some`, this tab browses a remote SFTP server; `current_dir` is a
     /// remote absolute path on that host. `None` = a normal local tab.
     remote: Option<SftpServer>,
+    /// When `Some`, this tab lists the results of that search (opened with
+    /// ⇧↩ in the palette) instead of a folder: `current_dir` is `/` and each
+    /// entry's name is its path below it.
+    search: Option<String>,
 }
 
 impl Tab {
@@ -4181,6 +4196,7 @@ impl Tab {
             dir_sig: None,
             col_sigs: HashMap::new(),
             remote: None,
+            search: None,
         }
     }
 }
@@ -4635,7 +4651,7 @@ impl Shuffle {
                         .iter()
                         .map(|p| {
                             let t = p.active_tab();
-                            if t.remote.is_some() {
+                            if t.remote.is_some() || t.search.is_some() {
                                 return None;
                             }
                             let chain = if t.view == ViewMode::Columns { t.col_chain.clone() } else { Vec::new() };
@@ -5064,6 +5080,10 @@ impl Shuffle {
             self.reload_remote_pane(pane, cx);
             return;
         }
+        if let Some(query) = self.tab(pane).search.clone() {
+            self.reload_search_tab(pane, query, cx);
+            return;
+        }
         let dir = self.tab(pane).current_dir.clone();
         ensure_dynamic_sidebar_icons(); // pick up newly-mounted volumes/cloud
         self.next_load_gen += 1;
@@ -5138,6 +5158,36 @@ impl Shuffle {
                 if std::mem::take(&mut this.tab_mut(pane).reload_queued) {
                     this.reload_pane(pane, cx);
                 }
+            });
+        })
+        .detach();
+    }
+
+    /// Re-run a search-results tab's search in the background and list its hits.
+    fn reload_search_tab(&mut self, pane: usize, query: String, cx: &mut Context<Self>) {
+        self.next_load_gen += 1;
+        let gen = self.next_load_gen;
+        let dir = self.tab(pane).current_dir.clone();
+        {
+            let tab = self.tab_mut(pane);
+            tab.load_gen = gen;
+            tab.loading = true;
+            tab.reload_queued = false;
+        }
+        cx.notify();
+        let index = self.index.clone();
+        let frecency = self.visits.frecency(&home_dir());
+        let home = home_dir();
+        cx.spawn(async move |this, cx| {
+            let entries = cx
+                .background_spawn(async move { search_result_entries(&search_all(&query, index.as_deref(), &frecency, &home)) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.load_is_current(pane, gen, &dir) {
+                    return;
+                }
+                this.apply_listing(pane, entries, true, cx);
+                this.tab_mut(pane).loading = false;
             });
         })
         .detach();
@@ -5505,6 +5555,10 @@ impl Shuffle {
     }
 
     fn new_folder(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(pane).search.is_some() {
+            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            return;
+        }
         if self.tab(pane).remote.is_some() {
             self.new_remote_item(pane, true, cx);
             return;
@@ -5518,6 +5572,10 @@ impl Shuffle {
     }
 
     fn new_file(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab(pane).search.is_some() {
+            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            return;
+        }
         if self.tab(pane).remote.is_some() {
             self.new_remote_item(pane, false, cx);
             return;
@@ -5539,7 +5597,7 @@ impl Shuffle {
         let is_dir = path.is_dir();
         let dir = if is_dir { path.clone() } else { path.parent().map(Path::to_path_buf).unwrap_or_else(home_dir) };
         let pane = self.active_pane.min(self.panes.len() - 1);
-        if self.tab(pane).current_dir != dir || self.tab(pane).remote.is_some() || self.tab(pane).settings {
+        if self.tab(pane).current_dir != dir || self.tab(pane).remote.is_some() || self.tab(pane).settings || self.tab(pane).search.is_some() {
             self.new_tab_in(pane, cx);
             self.navigate_in(pane, dir, cx);
         }
@@ -5901,7 +5959,7 @@ impl Shuffle {
         );
         for p in &self.panes {
             let locals: Vec<(usize, &Tab)> =
-                p.tabs.iter().enumerate().filter(|(_, t)| t.remote.is_none() && !t.settings).collect();
+                p.tabs.iter().enumerate().filter(|(_, t)| t.remote.is_none() && !t.settings && t.search.is_none()).collect();
             if locals.is_empty() {
                 continue;
             }
@@ -6255,6 +6313,8 @@ impl Shuffle {
         let sel = tab.selection.len();
         let summary = if tab.settings {
             "Settings".to_string()
+        } else if tab.search.is_some() && sel == 0 {
+            if tab.loading { "Searching…".to_string() } else { format!("{} found", items_label(total)) }
         } else if sel == 0 {
             items_label(total)
         } else {
@@ -6815,6 +6875,12 @@ impl Shuffle {
     /// the pane is remote, otherwise move locally. Dropped `ExternalPaths` are
     /// always local (from Finder or another pane), so remote = upload.
     fn drop_files(&mut self, pane: usize, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        // A drop on a results tab's background has no folder to land in (a
+        // drop on a folder row in the results still moves into that folder).
+        if self.tab(pane).search.is_some() && dest_dir == self.tab(pane).current_dir {
+            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            return;
+        }
         if self.tab(pane).remote.is_some() {
             let locals: Vec<PathBuf> = srcs.into_iter().filter(|p| p.exists()).collect();
             if !locals.is_empty() {
@@ -7154,7 +7220,7 @@ impl Shuffle {
         }
         let other = 1 - pane.min(1);
         let tab = self.tab(other);
-        (tab.remote.is_none() && !tab.settings).then(|| tab.current_dir.clone())
+        (tab.remote.is_none() && !tab.settings && tab.search.is_none()).then(|| tab.current_dir.clone())
     }
 
     /// Create a symbolic link to each of `targets`: in the other pane's folder
@@ -8209,7 +8275,11 @@ impl Shuffle {
     }
 
     /// Paste the pasteboard's files into `dir` (background copy, then refresh).
-    fn paste_into(&mut self, _pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
+    fn paste_into(&mut self, pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
+        if self.tab(pane).search.is_some() && dir == self.tab(pane).current_dir {
+            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            return;
+        }
         let srcs = pasteboard_file_paths();
         if srcs.is_empty() {
             return;
@@ -10058,6 +10128,31 @@ impl Shuffle {
         }
     }
 
+    /// Whether the palette's query is a file search that can be listed in a
+    /// results tab (not empty, not a /path or ~/path browse).
+    fn palette_can_list_results(&self) -> bool {
+        let q = self.query.trim();
+        !q.is_empty() && !q.starts_with('/') && !q.starts_with('~')
+    }
+
+    /// Show every hit of the palette's search in a new results tab in the
+    /// active pane (⇧↩), like a Commander's search window.
+    fn open_search_results(&mut self, cx: &mut Context<Self>) {
+        if !self.palette_can_list_results() {
+            return;
+        }
+        self.record_palette_history();
+        let query = self.query.trim().to_string();
+        self.close_palette(cx);
+        let pane = self.active_pane;
+        let mut tab = Tab::new(PathBuf::from("/"));
+        tab.search = Some(query);
+        let p = self.pane_mut(pane);
+        p.tabs.push(tab);
+        p.active = p.tabs.len() - 1;
+        self.reload_pane(pane, cx);
+    }
+
     /// The ⌘K actions available for the palette's selected item, with labels.
     fn palette_action_list(&self) -> Vec<(PaletteAction, &'static str)> {
         match self.palette_items.get(self.selected).map(|i| &i.action) {
@@ -10489,6 +10584,10 @@ impl Shuffle {
             }
             KeyAction::PasteFiles | KeyAction::PasteMove => {
                 if self.tab(pane).remote.is_some() {
+                    return;
+                }
+                if self.tab(pane).search.is_some() {
+                    self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
                     return;
                 }
                 let srcs = pasteboard_file_paths();
@@ -10926,6 +11025,7 @@ impl Shuffle {
 
         match key {
             "escape" => self.close_palette(cx),
+            "enter" if ks.modifiers.shift => self.open_search_results(cx),
             "enter" => self.activate_selection(cx),
             "down" => self.move_selection(1, cx),
             "up" => self.move_selection(-1, cx),
@@ -11285,6 +11385,7 @@ impl Shuffle {
                     .text_xs()
                     .text_color(rgb(t.text_dim))
                     .child(palette_hint("↩", enter_label))
+                    .when(self.palette_can_list_results(), |f| f.child(palette_hint("⇧↩", "All results")))
                     .when(has_actions, |f| f.child(palette_hint("⌘K", "Actions")))
                     .child(palette_hint("↑↓", "Navigate"))
                     .child(palette_hint("esc", "Close"))
@@ -11510,6 +11611,7 @@ impl Shuffle {
             tab.pending_reveal = None;
             tab.col_chain.clear();
             tab.col_active = 0;
+            tab.search = None;
         }
         // Recents / last-dir are for local browsing only — a remote path would
         // be treated as a (missing) local folder on next launch.
@@ -15357,6 +15459,13 @@ impl Shuffle {
 
         let content: AnyElement = if tab.editing_path.is_some() {
             self.render_path_editor(pane).into_any_element()
+        } else if let Some(query) = &tab.search {
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(theme().text_muted))
+                .child(format!("Search results for “{query}”"))
+                .into_any_element()
         } else {
             self.render_breadcrumb(pane, cx).into_any_element()
         };
@@ -15953,6 +16062,7 @@ impl Shuffle {
             // A remote tab at its root shows the server name, not "Macintosh HD".
             let label = match &tab.remote {
                 _ if tab.settings => "⚙ Settings".to_string(),
+                _ if tab.search.is_some() => format!("Search: {}", tab.search.as_deref().unwrap_or_default()),
                 Some(s) if tab.current_dir == Path::new("/") => s.name.clone(),
                 _ => path_label(&tab.current_dir),
             };
@@ -16320,6 +16430,7 @@ impl Shuffle {
                                         true,        // accepts drops (move into parent)
                                         this.drop_hover == Some((pane, Some(ix))),
                                         None,        // never renamed
+                                        None,
                                         cx.listener({
                                             let parent = parent.clone();
                                             move |this, _: &ClickEvent, _, cx| {
@@ -16413,6 +16524,11 @@ impl Shuffle {
                                 Some(target.clone())
                             };
                             let icon = cloud_badged_icon(icon_element(&target, is_dir), cloud, 11.0);
+                            let found_in = this
+                                .tab(pane)
+                                .search
+                                .is_some()
+                                .then(|| display_path(&Path::new("/").join(entry_folder(&name))));
 
                             items.push(
                                 file_row(
@@ -16430,6 +16546,7 @@ impl Shuffle {
                                     is_dir,            // folders accept drops
                                     this.drop_hover == Some((pane, Some(ix))),
                                     rename_text,       // editable name when renaming
+                                    found_in,
                                     cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         // Cmd/Shift extend the selection; otherwise
                                         // folders open and files select / double-open.
@@ -16869,6 +16986,9 @@ impl Shuffle {
         let w = self.fitted_widths(pane);
         let key = self.tab(pane).sort_key;
         let asc = self.tab(pane).sort_asc;
+        // Search results show where each hit is instead of its kind.
+        let (second, second_sort) =
+            if self.tab(pane).search.is_some() { ("Found in", SortKey::Folder) } else { ("Kind", SortKey::Kind) };
         div()
             .flex()
             .items_center()
@@ -16880,7 +17000,7 @@ impl Shuffle {
             .border_b_1()
             .border_color(rgb(theme().border))
             .child(header_cell(pane, "Name", w.name, Column::Name, SortKey::Name, ICON_W + 8.0, false, key, asc, cx))
-            .child(header_cell(pane, "Kind", w.kind, Column::Kind, SortKey::Kind, 0.0, false, key, asc, cx))
+            .child(header_cell(pane, second, w.kind, Column::Kind, second_sort, 0.0, false, key, asc, cx))
             .child(header_cell(pane, "Date Modified", w.date, Column::Date, SortKey::Modified, 0.0, false, key, asc, cx))
             .child(header_cell(pane, "Size", w.size, Column::Size, SortKey::Size, 0.0, true, key, asc, cx))
             // Slack space after the last column.
@@ -19669,6 +19789,9 @@ fn file_row(
     // with (text, cursor char-index, selection-anchor char-index, invalid).
     // Invalid names render the field in red (the pane shows the reason).
     rename_text: Option<(String, usize, Option<usize>, bool)>,
+    // In a search-results tab: the hit's folder, shown in Kind's place; the
+    // name cell then shows only the file name.
+    found_in: Option<String>,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_right: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     on_drop_file: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
@@ -19678,7 +19801,8 @@ fn file_row(
     on_hover_row: impl Fn(&bool, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let t = theme();
-    let kind = kind_label(name, is_dir);
+    let label = if found_in.is_some() { entry_file_name(name) } else { name };
+    let second = found_in.unwrap_or_else(|| kind_label(name, is_dir));
     let name_color = if is_dir { t.accent } else { t.text };
     let meta_color = rgb(t.text_muted);
     // The name element: an editable field while renaming, else the label.
@@ -19753,7 +19877,7 @@ fn file_row(
             .min_w_0()
             .truncate()
             .text_color(rgb(name_color))
-            .child(name.to_string())
+            .child(label.to_string())
             .into_any_element(),
     };
 
@@ -19799,7 +19923,7 @@ fn file_row(
                 )
                 .child(name_el),
         )
-        // Kind.
+        // Kind (or, in search results, the folder the hit is in).
         .child(
             div()
                 .flex_none()
@@ -19807,7 +19931,7 @@ fn file_row(
                 .pr_3()
                 .truncate()
                 .text_color(meta_color)
-                .child(kind),
+                .child(second),
         )
         // Date modified ("--" until the background metadata pass fills it in).
         .child(
@@ -23519,6 +23643,47 @@ fn sort_entries(entries: &mut [Entry], key: SortKey, asc: bool) {
         SortKey::Modified => by(entries, asc, |e| e.modified),
         SortKey::Created => by(entries, asc, |e| e.created),
         SortKey::Size => by(entries, asc, |e| e.size),
+        SortKey::Folder => by(entries, asc, |e| NatKey::new(entry_folder(&e.name))),
+    }
+}
+
+/// List entries for search hits, each named by its path below `/`, with size
+/// and dates read now. Hits that no longer exist (a stale index) are dropped.
+fn search_result_entries(hits: &[(PathBuf, bool)]) -> Vec<Entry> {
+    hits.iter()
+        .filter_map(|(path, is_dir)| {
+            let name = path.strip_prefix("/").ok()?.to_string_lossy().into_owned();
+            let md = fs::metadata(path).ok()?;
+            Some(Entry {
+                name,
+                is_dir: *is_dir,
+                size: md.len(),
+                modified: md.modified().ok(),
+                created: md.created().ok(),
+                loaded: true,
+            })
+        })
+        .collect()
+}
+
+/// The folder part of an entry name that is a relative path ("a/b/c.txt" →
+/// "a/b"; "" for a plain name).
+fn entry_folder(name: &str) -> &str {
+    name.rsplit_once('/').map_or("", |(dir, _)| dir)
+}
+
+/// The file-name part of an entry name that is a relative path.
+fn entry_file_name(name: &str) -> &str {
+    name.rsplit_once('/').map_or(name, |(_, file)| file)
+}
+
+/// Sort entries whose names are relative paths by their file name (then path).
+fn sort_by_file_name(entries: &mut [Entry], asc: bool) {
+    use std::cmp::Reverse;
+    if asc {
+        entries.sort_by_cached_key(|e| (NatKey::new(entry_file_name(&e.name)), NatKey::new(&e.name)));
+    } else {
+        entries.sort_by_cached_key(|e| Reverse((NatKey::new(entry_file_name(&e.name)), NatKey::new(&e.name))));
     }
 }
 
@@ -24945,6 +25110,34 @@ fn mdfind_content(dir: &Path, term: &str) -> HashSet<PathBuf> {
         }
     }
     out
+}
+
+/// How many fuzzy name matches a search-results tab lists.
+const RESULTS_CAP: usize = 2000;
+
+/// The notice when something would be pasted, dropped or created in a
+/// search-results tab, which has no folder of its own.
+const SEARCH_NOT_A_FOLDER: &str = "Search results aren't a folder: paste or create files in a real folder";
+
+/// All hits for palette query `q`, for a search-results tab: the operator
+/// search for content:/kind:/ext:/size:/date: queries, else the index's fuzzy
+/// name match (Spotlight until the index is built), up to `RESULTS_CAP`.
+fn search_all(q: &str, index: Option<&FileIndex>, frecency: &Frecency, home: &Path) -> Vec<(PathBuf, bool)> {
+    let fq = FilterQuery::parse(q);
+    if fq.content.is_some() || fq.has_local_filters() {
+        return palette_operator_search(&fq, index, home)
+            .into_iter()
+            .filter_map(|item| match item.action {
+                Action::Open(path, is_dir) => Some((path, is_dir)),
+                _ => None,
+            })
+            .collect();
+    }
+    let hits = match index {
+        Some(idx) => idx.search(q, RESULTS_CAP, frecency),
+        None => search_filesystem(q),
+    };
+    hits.into_iter().map(|hit| (hit.path, hit.is_dir)).collect()
 }
 
 /// Operator-driven global search for the command palette: content:/kind:/ext:/
@@ -27600,5 +27793,43 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn search_result_entries_name_hits_by_their_path_and_drop_vanished_ones() {
+        let root = std::env::temp_dir().join(format!("shuffle-search-entries-{}", std::process::id()));
+        fs::create_dir_all(root.join("sub")).unwrap();
+        let file = root.join("sub/alpha.txt");
+        fs::write(&file, "hello").unwrap();
+        let hits = vec![(file.clone(), false), (root.join("sub"), true), (root.join("gone.txt"), false)];
+        let entries = search_result_entries(&hits);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let rel = |p: &Path| p.strip_prefix("/").unwrap().to_string_lossy().into_owned();
+        assert_eq!(names, [rel(&file), rel(&root.join("sub"))]);
+        assert_eq!((entries[0].size, entries[0].loaded, entries[1].is_dir), (5, true, true));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn entry_names_split_into_folder_and_file_name() {
+        assert_eq!((entry_folder("Users/me/a.txt"), entry_file_name("Users/me/a.txt")), ("Users/me", "a.txt"));
+        assert_eq!((entry_folder("a.txt"), entry_file_name("a.txt")), ("", "a.txt"));
+    }
+
+    #[test]
+    fn search_results_keep_their_ranking_until_a_column_is_sorted() {
+        let entry = |name: &str| Entry { name: name.into(), is_dir: false, size: 0, modified: None, created: None, loaded: true };
+        let mut tab = Tab::new(PathBuf::from("/"));
+        tab.search = Some("b".into());
+        tab.entries = vec![entry("z/b.txt"), entry("a/c.txt"), entry("m/a.txt")];
+        let names = |t: &Tab| t.entries.iter().map(|e| e.name.clone()).collect::<Vec<_>>();
+        tab.resort();
+        assert_eq!(names(&tab), ["z/b.txt", "a/c.txt", "m/a.txt"]);
+        tab.sort_key = SortKey::Name;
+        tab.resort();
+        assert_eq!(names(&tab), ["m/a.txt", "z/b.txt", "a/c.txt"]);
+        tab.sort_key = SortKey::Folder;
+        tab.resort();
+        assert_eq!(names(&tab), ["a/c.txt", "m/a.txt", "z/b.txt"]);
     }
 }
