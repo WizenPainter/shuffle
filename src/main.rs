@@ -5800,19 +5800,18 @@ impl Shuffle {
         self.start_transfer(pairs, TransferKind::Move, ConflictPolicy::Skip, label, Record::Fresh, cx);
     }
 
-    /// Copy `srcs` into `dest_dir` as one undoable background job; a taken
-    /// name gets a Finder-style " 2" suffix instead of overwriting (picked
-    /// atomically at publish time, so same-named sources in one batch and
-    /// racing writers can't collide).
+    /// Copy `srcs` into `dest_dir` as one undoable background job. A copy
+    /// into its own folder is named "name copy"; a taken name gets a
+    /// Finder-style " 2" suffix instead of overwriting (picked atomically at
+    /// publish time, so same-named sources in one batch and racing writers
+    /// can't collide).
     fn copy_items(&mut self, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let pairs: Vec<(PathBuf, PathBuf)> = srcs
-            .into_iter()
-            .filter(|src| !dest_dir.starts_with(src))
-            .filter_map(|src| {
-                let dest = dest_dir.join(src.file_name()?);
-                Some((src, dest))
-            })
-            .collect();
+        let plan = plan_paste(TransferKind::Copy, &dest_dir, srcs, |p| fs::symlink_metadata(p).is_ok());
+        let beside = plan.beside_original.into_iter().map(|src| {
+            let dest = dest_dir.join(copy_base_name(&src));
+            (src, dest)
+        });
+        let pairs: Vec<(PathBuf, PathBuf)> = beside.chain(plan.clear).chain(plan.conflicts).collect();
         if pairs.is_empty() {
             return;
         }
@@ -18722,6 +18721,48 @@ fn copy_base_name(path: &Path) -> String {
     }
 }
 
+/// A copy or move into one folder, with each source sorted by what it needs.
+#[derive(Debug, Default, PartialEq)]
+struct PastePlan {
+    /// Copies into the folder they already sit in: named "name copy".
+    beside_original: Vec<PathBuf>,
+    /// (source, destination) pairs whose name is free in the folder.
+    clear: Vec<(PathBuf, PathBuf)>,
+    /// Pairs whose name is taken in the folder.
+    conflicts: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Sort `srcs` for a copy/move into `dest_dir`. A folder never goes into
+/// itself or its own subfolder, and moving an item to where it already is
+/// does nothing. `exists` says whether a destination name is taken.
+fn plan_paste(
+    kind: TransferKind,
+    dest_dir: &Path,
+    srcs: Vec<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PastePlan {
+    let mut plan = PastePlan::default();
+    for src in srcs {
+        let Some(name) = src.file_name() else { continue };
+        if dest_dir.starts_with(&src) {
+            continue;
+        }
+        if src.parent() == Some(dest_dir) {
+            if kind == TransferKind::Copy {
+                plan.beside_original.push(src);
+            }
+            continue;
+        }
+        let dest = dest_dir.join(name);
+        if exists(&dest) {
+            plan.conflicts.push((src, dest));
+        } else {
+            plan.clear.push((src, dest));
+        }
+    }
+    plan
+}
+
 // --- no-clobber primitives (macOS) ---
 
 /// Prefix of staged, not-yet-published copies.
@@ -27609,5 +27650,24 @@ mod tests {
     fn copy_base_name_puts_copy_before_the_extension() {
         assert_eq!(copy_base_name(Path::new("/d/report.txt")), "report copy.txt");
         assert_eq!(copy_base_name(Path::new("/d/photos")), "photos copy");
+    }
+
+    #[test]
+    fn plan_paste_sorts_sources_by_what_they_need() {
+        let taken = |p: &Path| p == Path::new("/dest/report.txt");
+        let srcs = vec![
+            PathBuf::from("/dest/own.txt"),       // already in the destination
+            PathBuf::from("/src/report.txt"),     // name taken there
+            PathBuf::from("/src/new.txt"),        // name free
+            PathBuf::from("/"),                   // the destination's own ancestor
+        ];
+        let copy = plan_paste(TransferKind::Copy, Path::new("/dest"), srcs.clone(), taken);
+        assert_eq!(copy.beside_original, [PathBuf::from("/dest/own.txt")]);
+        assert_eq!(copy.clear, [(PathBuf::from("/src/new.txt"), PathBuf::from("/dest/new.txt"))]);
+        assert_eq!(copy.conflicts, [(PathBuf::from("/src/report.txt"), PathBuf::from("/dest/report.txt"))]);
+        // Moving an item into the folder it is already in does nothing.
+        let mv = plan_paste(TransferKind::Move, Path::new("/dest"), srcs, taken);
+        assert!(mv.beside_original.is_empty());
+        assert_eq!((mv.clear.len(), mv.conflicts.len()), (1, 1));
     }
 }
