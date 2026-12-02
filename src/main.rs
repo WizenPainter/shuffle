@@ -784,6 +784,7 @@ enum KeyAction {
     Open,
     Refresh,
     SwitchPane,
+    FlatView,
     Share,
     GetInfo,
     BatchRename,
@@ -848,6 +849,7 @@ impl KeyAction {
         KeyAction::Open,
         KeyAction::Refresh,
         KeyAction::SwitchPane,
+        KeyAction::FlatView,
         KeyAction::Share,
         KeyAction::GetInfo,
         KeyAction::BatchRename,
@@ -929,6 +931,7 @@ impl KeyAction {
             KeyAction::Open => "open",
             KeyAction::Refresh => "refresh",
             KeyAction::SwitchPane => "switch_pane",
+            KeyAction::FlatView => "flat_view",
             KeyAction::Share => "share",
             KeyAction::GetInfo => "get_info",
             KeyAction::BatchRename => "batch_rename",
@@ -1003,6 +1006,7 @@ impl KeyAction {
             KeyAction::Open => "Open",
             KeyAction::Refresh => "Refresh (syncs cloud folders)",
             KeyAction::SwitchPane => "Switch split pane",
+            KeyAction::FlatView => "Flat view: files in all subfolders on / off",
             KeyAction::Share => "Share…",
             KeyAction::GetInfo => "Get Info",
             KeyAction::BatchRename => "Rename selected items…",
@@ -4092,6 +4096,9 @@ struct Tab {
     /// This tab shows Settings instead of a folder (the "Settings in a tab"
     /// preference). `current_dir` is just a placeholder then.
     settings: bool,
+    /// Flat view: list every file below `current_dir` (names relative to it)
+    /// instead of its direct children. Off again when the tab leaves the folder.
+    flat: bool,
     /// The set of selected items.
     selection: HashSet<PathBuf>,
     /// The focused item (last clicked): used for shift-range and the inspector.
@@ -4163,6 +4170,7 @@ impl Tab {
             crumb_pinned: RefCell::new(None),
             path_scroll: ScrollHandle::new(),
             settings: false,
+            flat: false,
             selection: HashSet::new(),
             anchor: None,
             sort_key: SortKey::None,
@@ -5065,6 +5073,7 @@ impl Shuffle {
             return;
         }
         let dir = self.tab(pane).current_dir.clone();
+        let flat = self.tab(pane).flat;
         ensure_dynamic_sidebar_icons(); // pick up newly-mounted volumes/cloud
         self.next_load_gen += 1;
         let gen = self.next_load_gen;
@@ -5083,7 +5092,7 @@ impl Shuffle {
                 // Stamp the signature *before* reading so a change racing the
                 // read bumps it again and the poller catches it next tick.
                 let sig = dir_sig(&d);
-                let entries = read_entries_fast(&d);
+                let entries = if flat { read_entries_flat(&d, FLAT_CAP).0 } else { read_entries_fast(&d) };
                 *slot.0.lock().unwrap() = Some((sig, entries));
                 slot.1.notify_all();
             })
@@ -5128,7 +5137,9 @@ impl Shuffle {
             }
             // Fill full metadata in the background, then swap it in if still current.
             let d = dir.clone();
-            let full = cx.background_spawn(async move { read_entries(&d) }).await;
+            let full = cx
+                .background_spawn(async move { if flat { read_entries_flat(&d, FLAT_CAP).0 } else { read_entries(&d) } })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if !this.load_is_current(pane, gen, &dir) {
                     return;
@@ -5141,6 +5152,21 @@ impl Shuffle {
             });
         })
         .detach();
+    }
+
+    /// Flat view on / off for `pane`'s current tab (local folders only).
+    fn toggle_flat_view(&mut self, pane: usize, cx: &mut Context<Self>) {
+        if self.tab(pane).remote.is_some() || self.tab(pane).settings {
+            return;
+        }
+        let tab = self.tab_mut(pane);
+        tab.flat = !tab.flat;
+        tab.selection.clear();
+        tab.anchor = None;
+        if tab.flat {
+            self.set_notice(format!("Flat view: files in all subfolders (up to {FLAT_CAP})"), cx);
+        }
+        self.reload_pane(pane, cx);
     }
 
     /// Whether load `gen` of `dir` is still the one `pane` is waiting for.
@@ -8004,6 +8030,12 @@ impl Shuffle {
                 }));
                 push_menu_sep(&mut nodes);
             }
+            let flat_label = if self.tab(pane).flat { "Hide Files in Subfolders" } else { "Show Files in Subfolders" };
+            nodes.push(mi(flat_label, move |this, _, cx| {
+                this.close_context_menu(cx);
+                this.toggle_flat_view(pane, cx);
+            }));
+            push_menu_sep(&mut nodes);
         }
         nodes.push(mi("New Folder", move |this, window, cx| {
             this.close_context_menu(cx);
@@ -10445,6 +10477,7 @@ impl Shuffle {
                     cx.notify();
                 }
             }
+            KeyAction::FlatView => self.toggle_flat_view(pane, cx),
             KeyAction::Share => {
                 let targets = self.action_targets(pane);
                 if !targets.is_empty() && self.tab(pane).remote.is_none() {
@@ -11510,6 +11543,7 @@ impl Shuffle {
             tab.pending_reveal = None;
             tab.col_chain.clear();
             tab.col_active = 0;
+            tab.flat = false;
         }
         // Recents / last-dir are for local browsing only — a remote path would
         // be treated as a (missing) local folder on next launch.
@@ -23073,6 +23107,61 @@ fn listed_name(name: &std::ffi::OsStr) -> bool {
     SHOW_HIDDEN.load(Ordering::Relaxed) || name.as_encoded_bytes().first() != Some(&b'.')
 }
 
+/// Most files a flat view lists; deeper trees are cut off (and say so).
+const FLAT_CAP: usize = 20_000;
+
+/// Flat view: every file below `dir`, named by its path relative to `dir`,
+/// up to `cap` files. Hidden folders (unless shown) and app bundles aren't
+/// descended into. Returns the entries and whether the cap cut the list short.
+fn read_entries_flat(dir: &Path, cap: usize) -> (Vec<Entry>, bool) {
+    let mut entries = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for (path, md) in listed_items(&folder) {
+            if md.is_dir() {
+                pending.extend(flat_view_descends_into(&path).then_some(path));
+                continue;
+            }
+            if entries.len() == cap {
+                return (entries, true);
+            }
+            entries.push(flat_entry(dir, &path, &md));
+        }
+    }
+    sort_default(&mut entries);
+    (entries, false)
+}
+
+/// The listed children of `folder` with their metadata; unreadable ones are skipped.
+fn listed_items(folder: &Path) -> impl Iterator<Item = (PathBuf, fs::Metadata)> {
+    fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|item| listed_name(&item.file_name()))
+        .filter_map(|item| {
+            let path = item.path();
+            fs::metadata(&path).ok().map(|md| (path, md))
+        })
+}
+
+/// App bundles are files to the user, so flat view doesn't list their insides.
+fn flat_view_descends_into(folder: &Path) -> bool {
+    folder.extension().is_none_or(|x| x != "app")
+}
+
+/// A flat-view row for `path`, named by its path below `root`.
+fn flat_entry(root: &Path, path: &Path, md: &fs::Metadata) -> Entry {
+    Entry {
+        name: path.strip_prefix(root).unwrap_or(path).to_string_lossy().into_owned(),
+        is_dir: false,
+        size: md.len(),
+        modified: md.modified().ok(),
+        created: md.created().ok(),
+        loaded: true,
+    }
+}
+
 fn read_entries(dir: &Path) -> Vec<Entry> {
     let names: Vec<OsString> = match fs::read_dir(dir) {
         Ok(rd) => rd.flatten().map(|e| e.file_name()).filter(|n| listed_name(n)).take(LISTING_CAP).collect(),
@@ -27600,5 +27689,62 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    fn flat_fixture(tag: &str) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("shuffle-flat-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        for dir in ["a/b", "Tool.app/Contents"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for file in ["top.txt", "a/mid.txt", "a/b/deep.txt", "Tool.app/Contents/Info.plist"] {
+            fs::write(root.join(file), "x").unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn flat_view_lists_nested_files_by_relative_path() {
+        let root = flat_fixture("all");
+        let (entries, cut) = read_entries_flat(&root, FLAT_CAP);
+        let _ = fs::remove_dir_all(&root);
+        let mut names: Vec<String> = entries.into_iter().map(|e| e.name).collect();
+        names.sort();
+        assert_eq!(names, ["a/b/deep.txt", "a/mid.txt", "top.txt"]);
+        assert!(!cut);
+    }
+
+    #[test]
+    fn flat_view_stops_at_the_cap_and_says_so() {
+        let root = flat_fixture("cap");
+        let (entries, cut) = read_entries_flat(&root, 2);
+        let _ = fs::remove_dir_all(&root);
+        assert_eq!(entries.len(), 2);
+        assert!(cut);
+    }
+
+    #[test]
+    fn flat_view_skips_hidden_folders() {
+        let root = flat_fixture("hidden");
+        fs::create_dir_all(root.join(".git")).unwrap();
+        fs::write(root.join(".git/config"), "x").unwrap();
+        let (entries, _) = read_entries_flat(&root, FLAT_CAP);
+        let _ = fs::remove_dir_all(&root);
+        assert!(entries.iter().all(|e| !e.name.starts_with(".git")));
+    }
+
+    #[test]
+    fn flat_view_entries_resolve_to_real_files() {
+        let root = flat_fixture("resolve");
+        let (entries, _) = read_entries_flat(&root, FLAT_CAP);
+        let all_exist = entries.iter().all(|e| root.join(&e.name).is_file());
+        let _ = fs::remove_dir_all(&root);
+        assert!(all_exist);
+    }
+
+    #[test]
+    fn flat_view_of_a_missing_folder_is_empty() {
+        let (entries, cut) = read_entries_flat(Path::new("/no/such/folder/for/shuffle"), FLAT_CAP);
+        assert!(entries.is_empty() && !cut);
     }
 }
