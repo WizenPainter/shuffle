@@ -262,6 +262,24 @@ const PRESETS: &[(&str, Theme)] = &[
             row_selected_text: None,
         },
     ),
+    (
+        "Finder Dark",
+        Theme {
+            bg: 0x1e1e1e,
+            sidebar: 0x262626,
+            surface: 0x323232,
+            hover: 0x2a2a2a,
+            selected: 0x3a3a3c,
+            border: 0x333333,
+            border_strong: 0x454545,
+            text: 0xdfdfdf,
+            text_muted: 0x9a9a9a,
+            text_dim: 0x6e6e6e,
+            accent: 0x3b9cf5,
+            row_selected: 0x0a5fd0,
+            row_selected_text: Some(0xffffff),
+        },
+    ),
     // --- Popular dark themes (varied accent hues) ---
     ("Dracula", dark_theme(0x282a36, 0xf8f8f2, 0xbd93f9)),
     ("Nord", dark_theme(0x2e3440, 0xe5e9f0, 0x88c0d0)),
@@ -282,6 +300,24 @@ const PRESETS: &[(&str, Theme)] = &[
     ("Teal", dark_theme(0x0e201e, 0xd6f5f0, 0x2dd4bf)),
     ("Sunset", dark_theme(0x241712, 0xfae5d8, 0xfb7185)),
     // --- Light themes ---
+    (
+        "Finder Light",
+        Theme {
+            bg: 0xffffff,
+            sidebar: 0xf0f0f0,
+            surface: 0xe8e8e8,
+            hover: 0xf2f2f2,
+            selected: 0xcce2fc,
+            border: 0xe2e2e2,
+            border_strong: 0xcacaca,
+            text: 0x1d1d1f,
+            text_muted: 0x6e6e73,
+            text_dim: 0x8e8e93,
+            accent: 0x1f8ff0,
+            row_selected: 0x0064e1,
+            row_selected_text: Some(0xffffff),
+        },
+    ),
     ("Solarized Light", light_theme(0xfdf6e3, 0x586e75, 0x268bd2)),
     ("GitHub Light", light_theme(0xffffff, 0x24292f, 0x0969da)),
     ("Rosé Pine Dawn", light_theme(0xfaf4ed, 0x575279, 0xd7827e)),
@@ -27658,5 +27694,14 @@ mod tests {
         assert_eq!(t.row_selected, t.selected);
         assert_eq!(t.row_selected_text, None);
         assert_eq!(t.row_text(true, t.accent), t.accent);
+    }
+
+    #[test]
+    fn finder_themes_use_white_text_on_blue_selection() {
+        for name in ["Finder Light", "Finder Dark"] {
+            let (_, t) = PRESETS.iter().find(|(n, _)| *n == name).unwrap();
+            assert_eq!(t.row_text(true, t.accent), 0xffffff);
+            assert_eq!(t.row_text(false, t.accent), t.accent);
+        }
     }
 }
