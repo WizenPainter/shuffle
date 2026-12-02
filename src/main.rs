@@ -4443,6 +4443,10 @@ struct Shuffle {
     /// banner; the generation lets a stale auto-dismiss leave a newer one be.
     notice: Option<String>,
     notice_gen: u64,
+    /// While true, the title strip shows a small "Copied" badge after a click
+    /// copied the path; the generation lets a stale timer leave a newer one be.
+    title_copied: bool,
+    title_copied_gen: u64,
     /// Bumped per Sync Now; the running sync watch stops when it's stale.
     cloud_sync_gen: u64,
     /// Background copies/moves in flight (the progress panel).
@@ -4841,6 +4845,8 @@ impl Shuffle {
             cloud_busy: HashSet::new(),
             notice: None,
             notice_gen: 0,
+            title_copied: false,
+            title_copied_gen: 0,
             cloud_sync_gen: 0,
             jobs: Vec::new(),
             next_job_id: 0,
@@ -4879,6 +4885,12 @@ impl Shuffle {
 
     fn active_tab(&self) -> &Tab {
         self.tab(self.active_pane)
+    }
+
+    /// The window title: the active tab's folder path (none on a Settings tab).
+    fn title_text(&self) -> Option<String> {
+        let tab = self.active_tab();
+        (!tab.settings).then(|| title_path(&tab.current_dir, tab.remote.as_ref()))
     }
 
     // ----- right-click context menu -----
@@ -7582,6 +7594,24 @@ impl Shuffle {
                     return;
                 }
             }
+        })
+        .detach();
+    }
+
+    /// Show the title strip's "Copied" badge for a moment.
+    fn flash_title_copied(&mut self, cx: &mut Context<Self>) {
+        self.title_copied = true;
+        self.title_copied_gen += 1;
+        let gen_ = self.title_copied_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.title_copied_gen == gen_ {
+                    this.title_copied = false;
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }
@@ -17183,7 +17213,7 @@ impl Render for Shuffle {
             // A slim titlebar strip in the app's own background color. With the
             // OS titlebar transparent, this is what shows behind the traffic
             // lights, and it keeps the content clear of them.
-            .child(div().flex_none().w_full().h(px(TITLEBAR_H)).bg(rgb(t.bg)));
+            .child(title_strip(self.title_text(), self.title_copied, window, cx));
 
         // The update bar (available / downloading / failed), just under the titlebar.
         if let Some(banner) = self.render_update_banner(cx) {
@@ -17550,6 +17580,109 @@ fn push_divider(items: &mut Vec<AnyElement>) {
             .bg(rgb(theme().border))
             .into_any_element(),
     );
+}
+
+/// The active folder as the title strip shows and copies it: the full local
+/// path, or an `sftp://` URL for a folder on a server.
+fn title_path(dir: &Path, remote: Option<&SftpServer>) -> String {
+    match remote {
+        Some(server) => format!("sftp://{}{}", server.display(), dir.display()),
+        None => dir.display().to_string(),
+    }
+}
+
+/// `path` as it fits the title strip: whole, or with leading folders replaced
+/// by "…/" until `fits` accepts it. The last folder's name always stays.
+fn shorten_path_start(path: &str, fits: impl Fn(&str) -> bool) -> String {
+    if fits(path) {
+        return path.to_string();
+    }
+    let tails: Vec<String> = path
+        .match_indices('/')
+        .map(|(i, _)| &path[i + 1..])
+        .filter(|rest| !rest.is_empty() && !rest.starts_with('/'))
+        .map(|rest| format!("…/{rest}"))
+        .collect();
+    match tails.iter().find(|tail| fits(tail)) {
+        Some(tail) => tail.clone(),
+        None => tails.last().cloned().unwrap_or_else(|| path.to_string()),
+    }
+}
+
+/// The titlebar strip's horizontal padding on each side (clear of the
+/// traffic lights).
+const TITLE_STRIP_PAD: f32 = 80.0;
+
+/// `path` shortened from the start to fit the title strip of `window`,
+/// measured in the strip's font (GPUI can only cut text at the end, which
+/// would hide the folder's own name).
+fn fitted_title(path: String, window: &Window) -> String {
+    let room = f32::from(window.viewport_size().width) - 2.0 * TITLE_STRIP_PAD;
+    let font_size = window.rem_size() * 0.875; // text_sm
+    let style = window.text_style();
+    shorten_path_start(&path, |s| {
+        let line = window.text_system().layout_line(s, font_size, &[style.to_run(s.len())], None);
+        f32::from(line.width) <= room
+    })
+}
+
+/// The titlebar strip in the app's own background color, with `title`
+/// centred in it, clear of the traffic lights. It shows the title shortened
+/// to fit; clicking copies it whole (with a short "Copied" badge while
+/// `copied`). A double-click anywhere on the strip does what macOS's
+/// title-bar double-click setting says (zoom by default), as a native title
+/// bar would.
+fn title_strip(title: Option<String>, copied: bool, window: &Window, cx: &Context<Shuffle>) -> AnyElement {
+    let t = theme();
+    div()
+        .id("title-strip")
+        .on_click(|ev: &ClickEvent, window, _| {
+            if ev.click_count() == 2 {
+                window.titlebar_double_click();
+            }
+        })
+        .flex_none()
+        .w_full()
+        .h(px(TITLEBAR_H))
+        .bg(rgb(t.bg))
+        .flex()
+        .items_center()
+        .justify_center()
+        .px(px(TITLE_STRIP_PAD))
+        .children(title.map(|title| {
+            let copy = title.clone();
+            let title = fitted_title(title, window);
+            div()
+                .id("title-path")
+                .min_w_0()
+                .truncate()
+                .text_sm()
+                .text_color(rgb(t.text_dim))
+                .cursor_pointer()
+                .hover(|s| s.text_color(rgb(t.text)))
+                .child(title)
+                .tooltip(tip("Click to copy path"))
+                .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                    if ev.click_count() == 1 {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.flash_title_copied(cx);
+                    }
+                }))
+        }))
+        .when(copied, |strip| {
+            strip.child(
+                div()
+                    .flex_none()
+                    .ml_2()
+                    .px_2()
+                    .rounded_md()
+                    .bg(rgb(t.surface))
+                    .text_xs()
+                    .text_color(rgb(t.text_muted))
+                    .child("Copied"),
+            )
+        })
+        .into_any_element()
 }
 
 /// A path shown with the home directory abbreviated to `~`.
@@ -27600,5 +27733,22 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn title_path_is_the_full_folder_path_or_an_sftp_url() {
+        assert_eq!(title_path(Path::new("/Users/me/Documents"), None), "/Users/me/Documents");
+        let server = SftpServer { host: "example.org".into(), user: "me".into(), port: 2222, ..Default::default() };
+        assert_eq!(title_path(Path::new("/srv/www"), Some(&server)), "sftp://me@example.org:2222/srv/www");
+    }
+
+    #[test]
+    fn long_title_paths_drop_leading_folders_first() {
+        let up_to = |n: usize| move |s: &str| s.chars().count() <= n;
+        let path = "/Users/me/Projects/shuffle/src/app";
+        assert_eq!(shorten_path_start(path, up_to(100)), path);
+        assert_eq!(shorten_path_start(path, up_to(20)), "…/shuffle/src/app");
+        assert_eq!(shorten_path_start(path, up_to(3)), "…/app"); // the folder's own name always stays
+        assert_eq!(shorten_path_start("sftp://me@host/srv/www", up_to(10)), "…/srv/www");
     }
 }
