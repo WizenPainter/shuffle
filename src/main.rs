@@ -10513,13 +10513,7 @@ impl Shuffle {
                     self.copy_items(dest, srcs, cx);
                 }
             }
-            KeyAction::GoParent => {
-                if let Some(parent) = self.tab(pane).current_dir.parent().map(Path::to_path_buf) {
-                    let from = self.tab(pane).current_dir.clone();
-                    self.navigate_in(pane, parent, cx);
-                    self.reveal_in_pane(pane, from, cx);
-                }
-            }
+            KeyAction::GoParent => self.go_parent(pane, cx),
             KeyAction::OpenNewTab => {
                 if let Some(p) = anchor.filter(|p| p.is_dir()) {
                     self.new_tab_in(pane, cx);
@@ -11548,6 +11542,15 @@ impl Shuffle {
     /// Navigate the active pane (used by the palette).
     fn navigate_to(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.navigate_in(self.active_pane, dir, cx);
+    }
+
+    /// Go up to the parent folder, with the folder we came from selected.
+    fn go_parent(&mut self, pane: usize, cx: &mut Context<Self>) {
+        if let Some(parent) = self.tab(pane).current_dir.parent().map(Path::to_path_buf) {
+            let from = self.tab(pane).current_dir.clone();
+            self.navigate_in(pane, parent, cx);
+            self.reveal_in_pane(pane, from, cx);
+        }
     }
 
     /// Go to the previous directory in a pane's history (the back arrow).
