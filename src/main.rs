@@ -4443,6 +4443,9 @@ struct Shuffle {
     /// banner; the generation lets a stale auto-dismiss leave a newer one be.
     notice: Option<String>,
     notice_gen: u64,
+    /// A short status-bar badge ("Copied 3 items") and its timer generation.
+    status_flash: Option<String>,
+    status_flash_gen: u64,
     /// Bumped per Sync Now; the running sync watch stops when it's stale.
     cloud_sync_gen: u64,
     /// Background copies/moves in flight (the progress panel).
@@ -4841,6 +4844,8 @@ impl Shuffle {
             cloud_busy: HashSet::new(),
             notice: None,
             notice_gen: 0,
+            status_flash: None,
+            status_flash_gen: 0,
             cloud_sync_gen: 0,
             jobs: Vec::new(),
             next_job_id: 0,
@@ -5867,6 +5872,8 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.retain(|j| j.id != id);
+                let fresh = matches!(record, Record::Fresh);
+                let placed: Vec<PathBuf> = out.placed.iter().map(|p| p.dest.clone()).collect();
                 if !out.placed.is_empty() {
                     let n = out.placed.len();
                     let op = transfer_undo_op(kind, out.placed, as_placed);
@@ -5885,6 +5892,44 @@ impl Shuffle {
                     this.remote_error = Some(e);
                 }
                 this.refresh_all_panes(cx);
+                if fresh {
+                    this.show_transfer_result(kind, placed, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// After a copy/move: select what it placed in every pane showing that
+    /// folder, scroll to it, and flash "Copied 3 items" in the status bar.
+    fn show_transfer_result(&mut self, kind: TransferKind, placed: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let Some(first) = placed.first().cloned() else { return };
+        let Some(dir) = first.parent().map(Path::to_path_buf) else { return };
+        for pane in 0..self.panes.len() {
+            if self.tab(pane).current_dir != dir {
+                continue;
+            }
+            self.tab_mut(pane).selection = placed.iter().filter(|p| p.parent() == Some(dir.as_path())).cloned().collect();
+            if !self.scroll_to_path(pane, &first, cx) {
+                self.tab_mut(pane).pending_reveal = Some(first.clone());
+            }
+        }
+        self.flash_status(transfer_done_label(kind, placed.len()), cx);
+    }
+
+    /// Show `msg` as a badge in the status bar for two seconds.
+    fn flash_status(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.status_flash = Some(msg);
+        self.status_flash_gen += 1;
+        let gen_ = self.status_flash_gen;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(2)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.status_flash_gen == gen_ {
+                    this.status_flash = None;
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -6311,6 +6356,9 @@ impl Shuffle {
                     })),
             )
             .child(div().flex_1())
+            .children(self.status_flash.clone().map(|msg| {
+                div().px_2().rounded_md().bg(rgb(t.surface)).text_color(rgb(t.text_muted)).child(msg)
+            }))
             .children(clip.map(|c| {
                 div().px_1p5().rounded_full().bg(Theme::alpha(t.accent, 0x33)).text_color(rgb(t.text)).child(c)
             }))
@@ -18719,6 +18767,15 @@ fn items_label(n: usize) -> String {
     if n == 1 { "1 item".to_string() } else { format!("{n} items") }
 }
 
+/// The status-bar badge after a copy/move finished, e.g. "Copied 3 items".
+fn transfer_done_label(kind: TransferKind, count: usize) -> String {
+    let verb = match kind {
+        TransferKind::Copy => "Copied",
+        TransferKind::Move => "Moved",
+    };
+    format!("{verb} {}", items_label(count))
+}
+
 // --- no-clobber primitives (macOS) ---
 
 /// Prefix of staged, not-yet-published copies.
@@ -27600,5 +27657,11 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn transfer_done_label_says_what_happened() {
+        assert_eq!(transfer_done_label(TransferKind::Copy, 3), "Copied 3 items");
+        assert_eq!(transfer_done_label(TransferKind::Move, 1), "Moved 1 item");
     }
 }
