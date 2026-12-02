@@ -5865,9 +5865,13 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.retain(|j| j.id != id);
-                if !out.placed.is_empty() {
+                if !out.placed.is_empty() || !out.replaced.is_empty() {
                     let n = out.placed.len();
-                    let op = transfer_undo_op(kind, out.placed, as_placed);
+                    let op = if out.replaced.is_empty() {
+                        transfer_undo_op(kind, out.placed, as_placed)
+                    } else {
+                        paste_undo_op(kind, out.placed, out.replaced)
+                    };
                     match record {
                         Record::Fresh => {
                             let label = match kind {
@@ -18566,8 +18570,8 @@ enum TransferKind {
     Move,
 }
 
-/// What to do when the destination name is taken. Nothing ever overwrites; a
-/// future "Replace" would stage the new item and `RENAME_SWAP` it in.
+/// What to do when the destination name is taken. Nothing ever overwrites:
+/// Replace (`TransferJob::replace`) moves the old item to the Trash first.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ConflictPolicy {
     /// Leave the existing item alone and report it.
@@ -18584,6 +18588,9 @@ struct TransferJob {
     skip_taken: Vec<(PathBuf, PathBuf)>,
     /// Taken names make the item take the next free name ("name 2").
     keep_both: Vec<(PathBuf, PathBuf)>,
+    /// The item already at the destination goes to the Trash first, so undo
+    /// can bring it back.
+    replace: Vec<(PathBuf, PathBuf)>,
 }
 
 impl TransferJob {
@@ -18596,14 +18603,63 @@ impl TransferJob {
     }
 }
 
-/// Run every group of `job`, the skip group first.
+/// Run every group of `job`: the replace group first clears its
+/// destinations, then each group runs with its policy.
 fn run_transfer_job(job: &TransferJob, kind: TransferKind, prog: &JobProgress) -> TransferOutcome {
-    let groups = [(&job.skip_taken, ConflictPolicy::Skip), (&job.keep_both, ConflictPolicy::KeepBoth)];
-    let mut out = TransferOutcome { placed: Vec::new(), err: None };
+    let cleared = clear_for_replace(&job.replace, kind);
+    let skip_taken: Vec<_> = job.skip_taken.iter().cloned().chain(cleared.pairs).collect();
+    let keep_both: Vec<_> = job.keep_both.iter().cloned().chain(cleared.keep_both).collect();
+    let groups = [(&skip_taken, ConflictPolicy::Skip), (&keep_both, ConflictPolicy::KeepBoth)];
+    let mut out = TransferOutcome { placed: Vec::new(), replaced: cleared.trashed, err: cleared.err };
     for (pairs, policy) in groups.into_iter().filter(|(pairs, _)| !pairs.is_empty()) {
         let part = run_transfer(pairs, kind, policy, prog);
         out.placed.extend(part.placed);
         out.err = join_notes(out.err, part.err);
+    }
+    out
+}
+
+/// What `clear_for_replace` left for the transfer to do.
+#[derive(Default)]
+struct ClearedForReplace {
+    /// Pairs whose destination name is free now.
+    pairs: Vec<(PathBuf, PathBuf)>,
+    /// Copies whose destination holds their own source: kept beside it.
+    keep_both: Vec<(PathBuf, PathBuf)>,
+    /// (replaced item, where it is in the Trash).
+    trashed: Vec<(PathBuf, PathBuf)>,
+    err: Option<String>,
+}
+
+/// Move each taken destination of `pairs` to the Trash. A destination that
+/// holds its own source is never trashed: a copy is kept beside it, a move
+/// is dropped.
+fn clear_for_replace(pairs: &[(PathBuf, PathBuf)], kind: TransferKind) -> ClearedForReplace {
+    let mut out = ClearedForReplace::default();
+    for (src, dest) in pairs {
+        let pair = (src.clone(), dest.clone());
+        if src.starts_with(dest) {
+            if kind == TransferKind::Copy {
+                out.keep_both.push(pair);
+            }
+            continue;
+        }
+        if fs::symlink_metadata(dest).is_err() {
+            out.pairs.push(pair);
+            continue;
+        }
+        match trash_for_undo(dest) {
+            Some(at) => {
+                if !at.as_os_str().is_empty() {
+                    out.trashed.push((dest.clone(), at));
+                }
+                out.pairs.push(pair);
+            }
+            None => {
+                let note = format!("Couldn\u{2019}t move \u{201c}{}\u{201d} to the Trash; left it in place", path_label(dest));
+                out.err = join_notes(out.err.take(), Some(note));
+            }
+        }
     }
     out
 }
@@ -18659,6 +18715,8 @@ struct Placed {
 
 struct TransferOutcome {
     placed: Vec<Placed>,
+    /// (replaced item, where it is in the Trash).
+    replaced: Vec<(PathBuf, PathBuf)>,
     /// What went wrong or was kept, for the status line.
     err: Option<String>,
 }
@@ -18746,6 +18804,16 @@ fn transfer_undo_steps(kind: TransferKind, placed: Vec<Placed>, as_placed: bool)
             vec![UndoStep::Transfer { src: p.dest, dest: p.src, kind: TransferKind::Move, as_placed: false }]
         }
     }).collect()
+}
+
+/// The undo op for a paste that may have replaced items: undo the placed
+/// items first, then bring the replaced ones back from the Trash.
+fn paste_undo_op(kind: TransferKind, placed: Vec<Placed>, replaced: Vec<(PathBuf, PathBuf)>) -> UndoOp {
+    let mut steps = transfer_undo_steps(kind, placed, false);
+    steps.extend(replaced.into_iter().map(|(original, in_trash)| UndoStep::Transfer {
+        src: in_trash, dest: original, kind: TransferKind::Move, as_placed: true,
+    }));
+    UndoOp::Steps(steps)
 }
 
 /// "1 item" / "3 items".
@@ -19529,7 +19597,7 @@ fn run_transfer(
         1 => notes.pop(),
         n => Some(format!("{} (+{} more)", notes[0], n - 1)),
     };
-    TransferOutcome { placed, err }
+    TransferOutcome { placed, replaced: Vec::new(), err }
 }
 
 // --- undo helpers ---
@@ -27725,12 +27793,51 @@ mod tests {
         let job = TransferJob {
             skip_taken: vec![(src.join("a.txt"), dst.join("a.txt"))],
             keep_both: vec![(src.join("b.txt"), dst.join("b.txt"))],
+            ..Default::default()
         };
         let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
         let names: Vec<_> = out.placed.iter().map(|p| path_label(&p.dest)).collect();
         assert_eq!(names, ["b 2.txt"]);
         assert!(out.err.is_some(), "the skipped a.txt is reported");
         assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn replace_trashes_the_old_item_and_undo_brings_it_back() {
+        let d = scratch("replace");
+        let (src, dst, trash) = (d.join("src"), d.join("dst"), d.join("trash"));
+        for dir in [&src, &dst, &trash] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.clone()));
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+
+        let job = TransferJob { replace: vec![(src.join("a.txt"), dst.join("a.txt"))], ..Default::default() };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert_eq!((out.err, out.replaced.len()), (None, 1));
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+
+        let UndoOp::Steps(steps) = paste_undo_op(TransferKind::Copy, out.placed, out.replaced) else { panic!("steps") };
+        let (_redo, err) = reverse_steps(steps, &JobProgress::default());
+        assert_eq!(err, None);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        TEST_TRASH.with(|t| *t.borrow_mut() = None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn replace_never_trashes_the_folder_its_source_is_in() {
+        let d = scratch("replace-inside");
+        fs::create_dir_all(d.join("x")).unwrap();
+        fs::write(d.join("x").join("x"), "inner").unwrap();
+        // Copying x/x up into d would replace d/x, which holds the source.
+        let job = TransferJob { replace: vec![(d.join("x").join("x"), d.join("x"))], ..Default::default() };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert!(out.replaced.is_empty());
+        assert_eq!(fs::read_to_string(d.join("x 2")).unwrap(), "inner");
+        assert_eq!(fs::read_to_string(d.join("x").join("x")).unwrap(), "inner");
         let _ = fs::remove_dir_all(&d);
     }
 }
