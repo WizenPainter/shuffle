@@ -83,12 +83,24 @@ struct Theme {
     text_muted: u32,    // secondary text (kind / date / size)
     text_dim: u32,      // section headers, placeholders
     accent: u32,        // folders, carets, active highlights
+    /// Background of selected file rows (list, icons, columns, gallery).
+    row_selected: u32,
+    /// Text on selected file rows; `None` keeps each row's normal colors.
+    row_selected_text: Option<u32>,
 }
 
 impl Theme {
     /// A translucent variant of a base color, for floating panels. `a` is 0..=255.
     fn alpha(color: u32, a: u32) -> Rgba {
         rgba((color << 8) | (a & 0xff))
+    }
+
+    /// The color for row text that is normally `normal`, on a row that may be selected.
+    fn row_text(&self, selected: bool, normal: u32) -> u32 {
+        match (selected, self.row_selected_text) {
+            (true, Some(c)) => c,
+            _ => normal,
+        }
     }
 }
 
@@ -131,6 +143,8 @@ const fn dark_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 7, 10),
         text_dim: scale(text, 5, 10),
         accent,
+        row_selected: scale(bg, 19, 10),
+        row_selected_text: None,
     }
 }
 
@@ -149,6 +163,8 @@ const fn light_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 13, 10),
         text_dim: scale(text, 16, 10),
         accent,
+        row_selected: scale(bg, 84, 100),
+        row_selected_text: None,
     }
 }
 
@@ -170,6 +186,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0x8a8a92,
             text_dim: 0x6b6b73,
             accent: 0x7aa2f7,
+            row_selected: 0x33334a,
+            row_selected_text: None,
         },
     ),
     (
@@ -186,6 +204,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa6adc8,
             text_dim: 0x6c7086,
             accent: 0x89b4fa,
+            row_selected: 0x45475a,
+            row_selected_text: None,
         },
     ),
     (
@@ -202,6 +222,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa5adcb,
             text_dim: 0x6e738d,
             accent: 0x8aadf4,
+            row_selected: 0x494d64,
+            row_selected_text: None,
         },
     ),
     (
@@ -218,6 +240,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa5adce,
             text_dim: 0x737994,
             accent: 0x8caaee,
+            row_selected: 0x51576d,
+            row_selected_text: None,
         },
     ),
     (
@@ -234,6 +258,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0x6c6f85,
             text_dim: 0x9ca0b0,
             accent: 0x1e66f5,
+            row_selected: 0xbcc0cc,
+            row_selected_text: None,
         },
     ),
     // --- Popular dark themes (varied accent hues) ---
@@ -16710,10 +16736,10 @@ impl Shuffle {
                     .p_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(selected, |s| s.bg(rgb(t.selected)))
+                    .when(selected, |s| s.bg(rgb(t.row_selected)))
                     .hover(|s| s.bg(rgb(t.hover)))
                     .child(cloud_badged_icon(icon_element_sized(&target, is_dir, 44.0), cloud, 16.0))
-                    .child(div().w_full().truncate().text_xs().text_color(rgb(t.text_muted)).child(name))
+                    .child(div().w_full().truncate().text_xs().text_color(rgb(t.row_text(selected, t.text_muted))).child(name))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let mods = ev.modifiers();
                         if mods.platform {
@@ -19679,8 +19705,8 @@ fn file_row(
 ) -> impl IntoElement {
     let t = theme();
     let kind = kind_label(name, is_dir);
-    let name_color = if is_dir { t.accent } else { t.text };
-    let meta_color = rgb(t.text_muted);
+    let name_color = t.row_text(selected, if is_dir { t.accent } else { t.text });
+    let meta_color = rgb(t.row_text(selected, t.text_muted));
     // The name element: an editable field while renaming, else the label.
     let name_el: AnyElement = match &rename_text {
         Some((txt, cursor, anchor, invalid)) => {
@@ -19764,7 +19790,7 @@ fn file_row(
         .px_3()
         .h(px(ROW_H))
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         // Instant press feedback (the click action lands on mouse-up).
@@ -19874,7 +19900,7 @@ fn icon_cell(
         .p_2()
         .rounded_md()
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         // Instant press feedback (the click action lands on mouse-up).
@@ -19916,7 +19942,7 @@ fn icon_cell(
                 .w_full()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.row_text(selected, if is_dir { t.accent } else { t.text })))
                 .child(name),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -19966,7 +19992,7 @@ fn column_row(
         .px_2()
         .h(px(ROW_H))
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         .child(div().flex_none().w(px(ICON_W)).flex().justify_center().child(icon))
@@ -19975,11 +20001,11 @@ fn column_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.row_text(selected, if is_dir { t.accent } else { t.text })))
                 .child(name.to_string()),
         )
         .when(is_dir, |r| {
-            r.child(div().flex_none().text_color(rgb(t.text_dim)).child("›"))
+            r.child(div().flex_none().text_color(rgb(t.row_text(selected, t.text_dim))).child("›"))
         })
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             this.column_click(pane, col_index, click_t.clone(), is_dir, ev, cx);
@@ -25536,47 +25562,63 @@ fn write_path_list(name: &str, paths: &[PathBuf]) {
     }
 }
 
-/// Persist the active theme (all eleven colors as hex, one per line).
+/// Persist the active theme (see `format_theme`).
 fn save_theme(t: &Theme) {
     if let Some(file) = config_file("theme.txt") {
         if let Some(parent) = file.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let v = [
-            t.bg, t.sidebar, t.surface, t.hover, t.selected, t.border, t.border_strong, t.text,
-            t.text_muted, t.text_dim, t.accent,
-        ];
-        let body: String = v.iter().map(|c| format!("{c:06x}\n")).collect();
-        let _ = fs::write(&file, body);
+        let _ = fs::write(&file, format_theme(t));
     }
+}
+
+/// theme.txt contents: one hex color per line, "-" for no selected-row text color.
+fn format_theme(t: &Theme) -> String {
+    let v = [
+        t.bg, t.sidebar, t.surface, t.hover, t.selected, t.border, t.border_strong, t.text,
+        t.text_muted, t.text_dim, t.accent, t.row_selected,
+    ];
+    let mut body: String = v.iter().map(|c| format!("{c:06x}\n")).collect();
+    body.push_str(&t.row_selected_text.map_or("-\n".into(), |c| format!("{c:06x}\n")));
+    body
 }
 
 /// Load the saved theme, falling back to the default if absent/corrupt.
 fn load_theme() -> Theme {
-    if let Some(file) = config_file("theme.txt") {
-        if let Ok(s) = fs::read_to_string(&file) {
-            let v: Vec<u32> = s
-                .lines()
-                .filter_map(|l| u32::from_str_radix(l.trim(), 16).ok())
-                .collect();
-            if v.len() == 11 {
-                return Theme {
-                    bg: v[0],
-                    sidebar: v[1],
-                    surface: v[2],
-                    hover: v[3],
-                    selected: v[4],
-                    border: v[5],
-                    border_strong: v[6],
-                    text: v[7],
-                    text_muted: v[8],
-                    text_dim: v[9],
-                    accent: v[10],
-                };
-            }
-        }
-    }
-    Theme::default()
+    config_file("theme.txt")
+        .and_then(|file| fs::read_to_string(file).ok())
+        .and_then(|s| parse_theme(&s))
+        .unwrap_or_default()
+}
+
+/// A theme from theme.txt's one-hex-color-per-line format.
+fn parse_theme(s: &str) -> Option<Theme> {
+    let v: Vec<u32> = s
+        .lines()
+        .filter_map(|l| u32::from_str_radix(l.trim(), 16).ok())
+        .collect();
+    // 11 colors: saved before the selected-row fields existed.
+    let (row_selected, row_selected_text) = match v.len() {
+        11 => (v[4], None),
+        12 => (v[11], None),
+        13 => (v[11], Some(v[12])),
+        _ => return None,
+    };
+    Some(Theme {
+        bg: v[0],
+        sidebar: v[1],
+        surface: v[2],
+        hover: v[3],
+        selected: v[4],
+        border: v[5],
+        border_strong: v[6],
+        text: v[7],
+        text_muted: v[8],
+        text_dim: v[9],
+        accent: v[10],
+        row_selected,
+        row_selected_text,
+    })
 }
 
 /// Persist the menu style.
@@ -27600,5 +27642,21 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn theme_file_roundtrips_selected_row_colors() {
+        for (_, preset) in PRESETS {
+            assert!(parse_theme(&format_theme(preset)) == Some(*preset));
+        }
+    }
+
+    #[test]
+    fn theme_file_from_before_row_fields_keeps_old_look() {
+        let old = "1e1e22\n17171a\n2f2f3a\n2a2a30\n33334a\n303036\n3a3a44\nf0f0f4\n8a8a92\n6b6b73\n7aa2f7\n";
+        let t = parse_theme(old).unwrap();
+        assert_eq!(t.row_selected, t.selected);
+        assert_eq!(t.row_selected_text, None);
+        assert_eq!(t.row_text(true, t.accent), t.accent);
     }
 }
