@@ -82,7 +82,7 @@ struct Theme {
     text: u32,          // primary text
     text_muted: u32,    // secondary text (kind / date / size)
     text_dim: u32,      // section headers, placeholders
-    accent: u32,        // folders, carets, active highlights
+    accent: u32,        // carets, active highlights
 }
 
 impl Theme {
@@ -19679,7 +19679,7 @@ fn file_row(
 ) -> impl IntoElement {
     let t = theme();
     let kind = kind_label(name, is_dir);
-    let name_color = if is_dir { t.accent } else { t.text };
+    let name_color = t.text;
     let meta_color = rgb(t.text_muted);
     // The name element: an editable field while renaming, else the label.
     let name_el: AnyElement = match &rename_text {
@@ -19916,7 +19916,7 @@ fn icon_cell(
                 .w_full()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.text))
                 .child(name),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -19975,7 +19975,7 @@ fn column_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.text))
                 .child(name.to_string()),
         )
         .when(is_dir, |r| {
