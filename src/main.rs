@@ -5509,11 +5509,15 @@ impl Shuffle {
             self.new_remote_item(pane, true, cx);
             return;
         }
-        let path = unique_child(&self.tab(pane).current_dir, "untitled folder");
-        if fs::create_dir(&path).is_ok() {
-            self.push_undo(UndoOp::Created(vec![path.clone()]));
-            self.refresh_pane(pane, cx);
-            self.reveal_and_rename(pane, path, window, cx);
+        let dir = self.tab(pane).current_dir.clone();
+        let path = unique_child(&dir, "untitled folder");
+        match fs::create_dir(&path) {
+            Ok(()) => {
+                self.push_undo(UndoOp::Created(vec![path.clone()]));
+                self.refresh_pane(pane, cx);
+                self.reveal_and_rename(pane, path, window, cx);
+            }
+            Err(e) => self.set_notice(create_failed_notice("folder", &dir, &e), cx),
         }
     }
 
@@ -5522,11 +5526,15 @@ impl Shuffle {
             self.new_remote_item(pane, false, cx);
             return;
         }
-        let path = unique_child(&self.tab(pane).current_dir, "untitled file");
-        if fs::File::create(&path).is_ok() {
-            self.push_undo(UndoOp::Created(vec![path.clone()]));
-            self.refresh_pane(pane, cx);
-            self.reveal_and_rename(pane, path, window, cx);
+        let dir = self.tab(pane).current_dir.clone();
+        let path = unique_child(&dir, "untitled file");
+        match fs::File::create(&path) {
+            Ok(_) => {
+                self.push_undo(UndoOp::Created(vec![path.clone()]));
+                self.refresh_pane(pane, cx);
+                self.reveal_and_rename(pane, path, window, cx);
+            }
+            Err(e) => self.set_notice(create_failed_notice("file", &dir, &e), cx),
         }
     }
 
@@ -25127,6 +25135,20 @@ fn path_label(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
+/// The notice when a new folder or file (`what`) can't be created in `dir`.
+fn create_failed_notice(what: &str, dir: &Path, err: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match err.kind() {
+        ErrorKind::ReadOnlyFilesystem if dir == Path::new("/") => {
+            "macOS keeps the top level of the system disk read-only.".to_string()
+        }
+        ErrorKind::ReadOnlyFilesystem => "the disk is read-only.".to_string(),
+        ErrorKind::PermissionDenied => "you don\u{2019}t have permission to write there.".to_string(),
+        _ => format!("{err}."),
+    };
+    format!("Couldn\u{2019}t create a {what} in \u{201c}{}\u{201d}: {reason}", path_label(dir))
+}
+
 // ----- persisted state -------------------------------------------------------
 
 fn home_dir() -> PathBuf {
@@ -27600,5 +27622,23 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn creating_in_the_read_only_system_root_explains_why_it_failed() {
+        let err = fs::create_dir("/shuffle-test-untitled-folder").expect_err("/ is read-only on macOS");
+        assert_eq!(
+            create_failed_notice("folder", Path::new("/"), &err),
+            "Couldn\u{2019}t create a folder in \u{201c}Macintosh HD\u{201d}: macOS keeps the top level of the system disk read-only."
+        );
+    }
+
+    #[test]
+    fn create_failed_notice_names_the_reason() {
+        let dir = Path::new("/Volumes/STICK");
+        let read_only = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
+        let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
+        assert_eq!(create_failed_notice("file", dir, &read_only), "Couldn\u{2019}t create a file in \u{201c}STICK\u{201d}: the disk is read-only.");
+        assert_eq!(create_failed_notice("folder", dir, &denied), "Couldn\u{2019}t create a folder in \u{201c}STICK\u{201d}: you don\u{2019}t have permission to write there.");
     }
 }
