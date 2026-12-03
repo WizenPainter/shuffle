@@ -83,12 +83,24 @@ struct Theme {
     text_muted: u32,    // secondary text (kind / date / size)
     text_dim: u32,      // section headers, placeholders
     accent: u32,        // folders, carets, active highlights
+    /// Background of selected file rows (list, icons, columns, gallery).
+    row_selected: u32,
+    /// Text on selected file rows; `None` keeps each row's normal colors.
+    row_selected_text: Option<u32>,
 }
 
 impl Theme {
     /// A translucent variant of a base color, for floating panels. `a` is 0..=255.
     fn alpha(color: u32, a: u32) -> Rgba {
         rgba((color << 8) | (a & 0xff))
+    }
+
+    /// The color for row text that is normally `normal`, on a row that may be selected.
+    fn row_text(&self, selected: bool, normal: u32) -> u32 {
+        match (selected, self.row_selected_text) {
+            (true, Some(c)) => c,
+            _ => normal,
+        }
     }
 }
 
@@ -105,6 +117,17 @@ const fn clamp8(x: u32) -> u32 {
     } else {
         x
     }
+}
+
+/// Selected file rows in themes that don't pick their own colour, as in
+/// Windows Explorer: light blue on light backgrounds, dark blue on dark ones.
+const SELECTION_BLUE_LIGHT: u32 = 0xcce8ff;
+const SELECTION_BLUE_DARK: u32 = 0x264f78;
+
+/// The selection blue that suits background `bg`.
+const fn selection_blue(bg: u32) -> u32 {
+    let (r, g, b) = ((bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff);
+    if r * 299 + g * 587 + b * 114 > 128 * 1000 { SELECTION_BLUE_LIGHT } else { SELECTION_BLUE_DARK }
 }
 
 /// Scale every channel of an 0xRRGGBB color by `num/den` (lighten if >1, darken
@@ -131,6 +154,8 @@ const fn dark_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 7, 10),
         text_dim: scale(text, 5, 10),
         accent,
+        row_selected: SELECTION_BLUE_DARK,
+        row_selected_text: None,
     }
 }
 
@@ -149,6 +174,8 @@ const fn light_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 13, 10),
         text_dim: scale(text, 16, 10),
         accent,
+        row_selected: SELECTION_BLUE_LIGHT,
+        row_selected_text: None,
     }
 }
 
@@ -170,6 +197,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0x8a8a92,
             text_dim: 0x6b6b73,
             accent: 0x7aa2f7,
+            row_selected: 0x33334a,
+            row_selected_text: None,
         },
     ),
     (
@@ -186,6 +215,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa6adc8,
             text_dim: 0x6c7086,
             accent: 0x89b4fa,
+            row_selected: 0x45475a,
+            row_selected_text: None,
         },
     ),
     (
@@ -202,6 +233,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa5adcb,
             text_dim: 0x6e738d,
             accent: 0x8aadf4,
+            row_selected: 0x494d64,
+            row_selected_text: None,
         },
     ),
     (
@@ -218,6 +251,8 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0xa5adce,
             text_dim: 0x737994,
             accent: 0x8caaee,
+            row_selected: 0x51576d,
+            row_selected_text: None,
         },
     ),
     (
@@ -234,6 +269,26 @@ const PRESETS: &[(&str, Theme)] = &[
             text_muted: 0x6c6f85,
             text_dim: 0x9ca0b0,
             accent: 0x1e66f5,
+            row_selected: 0xbcc0cc,
+            row_selected_text: None,
+        },
+    ),
+    (
+        "Finder Dark",
+        Theme {
+            bg: 0x1e1e1e,
+            sidebar: 0x262626,
+            surface: 0x323232,
+            hover: 0x2a2a2a,
+            selected: 0x3a3a3c,
+            border: 0x333333,
+            border_strong: 0x454545,
+            text: 0xdfdfdf,
+            text_muted: 0x9a9a9a,
+            text_dim: 0x6e6e6e,
+            accent: 0x3b9cf5,
+            row_selected: 0x0a5fd0,
+            row_selected_text: Some(0xffffff),
         },
     ),
     // --- Popular dark themes (varied accent hues) ---
@@ -256,6 +311,24 @@ const PRESETS: &[(&str, Theme)] = &[
     ("Teal", dark_theme(0x0e201e, 0xd6f5f0, 0x2dd4bf)),
     ("Sunset", dark_theme(0x241712, 0xfae5d8, 0xfb7185)),
     // --- Light themes ---
+    (
+        "Finder Light",
+        Theme {
+            bg: 0xffffff,
+            sidebar: 0xf0f0f0,
+            surface: 0xe8e8e8,
+            hover: 0xf2f2f2,
+            selected: 0xcce2fc,
+            border: 0xe2e2e2,
+            border_strong: 0xcacaca,
+            text: 0x1d1d1f,
+            text_muted: 0x6e6e73,
+            text_dim: 0x8e8e93,
+            accent: 0x1f8ff0,
+            row_selected: 0x0064e1,
+            row_selected_text: Some(0xffffff),
+        },
+    ),
     ("Solarized Light", light_theme(0xfdf6e3, 0x586e75, 0x268bd2)),
     ("GitHub Light", light_theme(0xffffff, 0x24292f, 0x0969da)),
     ("Rosé Pine Dawn", light_theme(0xfaf4ed, 0x575279, 0xd7827e)),
@@ -16710,10 +16783,10 @@ impl Shuffle {
                     .p_1()
                     .rounded_md()
                     .cursor_pointer()
-                    .when(selected, |s| s.bg(rgb(t.selected)))
+                    .when(selected, |s| s.bg(rgb(t.row_selected)))
                     .hover(|s| s.bg(rgb(t.hover)))
                     .child(cloud_badged_icon(icon_element_sized(&target, is_dir, 44.0), cloud, 16.0))
-                    .child(div().w_full().truncate().text_xs().text_color(rgb(t.text_muted)).child(name))
+                    .child(div().w_full().truncate().text_xs().text_color(rgb(t.row_text(selected, t.text_muted))).child(name))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let mods = ev.modifiers();
                         if mods.platform {
@@ -19679,8 +19752,8 @@ fn file_row(
 ) -> impl IntoElement {
     let t = theme();
     let kind = kind_label(name, is_dir);
-    let name_color = if is_dir { t.accent } else { t.text };
-    let meta_color = rgb(t.text_muted);
+    let name_color = t.row_text(selected, if is_dir { t.accent } else { t.text });
+    let meta_color = rgb(t.row_text(selected, t.text_muted));
     // The name element: an editable field while renaming, else the label.
     let name_el: AnyElement = match &rename_text {
         Some((txt, cursor, anchor, invalid)) => {
@@ -19764,7 +19837,7 @@ fn file_row(
         .px_3()
         .h(px(ROW_H))
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         // Instant press feedback (the click action lands on mouse-up).
@@ -19874,7 +19947,7 @@ fn icon_cell(
         .p_2()
         .rounded_md()
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         // Instant press feedback (the click action lands on mouse-up).
@@ -19916,7 +19989,7 @@ fn icon_cell(
                 .w_full()
                 .truncate()
                 .text_xs()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.row_text(selected, if is_dir { t.accent } else { t.text })))
                 .child(name),
         )
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
@@ -19966,7 +20039,7 @@ fn column_row(
         .px_2()
         .h(px(ROW_H))
         .cursor_pointer()
-        .when(selected, |s| s.bg(rgb(t.selected)))
+        .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
         .child(div().flex_none().w(px(ICON_W)).flex().justify_center().child(icon))
@@ -19975,11 +20048,11 @@ fn column_row(
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .text_color(rgb(if is_dir { t.accent } else { t.text }))
+                .text_color(rgb(t.row_text(selected, if is_dir { t.accent } else { t.text })))
                 .child(name.to_string()),
         )
         .when(is_dir, |r| {
-            r.child(div().flex_none().text_color(rgb(t.text_dim)).child("›"))
+            r.child(div().flex_none().text_color(rgb(t.row_text(selected, t.text_dim))).child("›"))
         })
         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
             this.column_click(pane, col_index, click_t.clone(), is_dir, ev, cx);
@@ -25536,47 +25609,63 @@ fn write_path_list(name: &str, paths: &[PathBuf]) {
     }
 }
 
-/// Persist the active theme (all eleven colors as hex, one per line).
+/// Persist the active theme (see `format_theme`).
 fn save_theme(t: &Theme) {
     if let Some(file) = config_file("theme.txt") {
         if let Some(parent) = file.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let v = [
-            t.bg, t.sidebar, t.surface, t.hover, t.selected, t.border, t.border_strong, t.text,
-            t.text_muted, t.text_dim, t.accent,
-        ];
-        let body: String = v.iter().map(|c| format!("{c:06x}\n")).collect();
-        let _ = fs::write(&file, body);
+        let _ = fs::write(&file, format_theme(t));
     }
+}
+
+/// theme.txt contents: one hex color per line, "-" for no selected-row text color.
+fn format_theme(t: &Theme) -> String {
+    let v = [
+        t.bg, t.sidebar, t.surface, t.hover, t.selected, t.border, t.border_strong, t.text,
+        t.text_muted, t.text_dim, t.accent, t.row_selected,
+    ];
+    let mut body: String = v.iter().map(|c| format!("{c:06x}\n")).collect();
+    body.push_str(&t.row_selected_text.map_or("-\n".into(), |c| format!("{c:06x}\n")));
+    body
 }
 
 /// Load the saved theme, falling back to the default if absent/corrupt.
 fn load_theme() -> Theme {
-    if let Some(file) = config_file("theme.txt") {
-        if let Ok(s) = fs::read_to_string(&file) {
-            let v: Vec<u32> = s
-                .lines()
-                .filter_map(|l| u32::from_str_radix(l.trim(), 16).ok())
-                .collect();
-            if v.len() == 11 {
-                return Theme {
-                    bg: v[0],
-                    sidebar: v[1],
-                    surface: v[2],
-                    hover: v[3],
-                    selected: v[4],
-                    border: v[5],
-                    border_strong: v[6],
-                    text: v[7],
-                    text_muted: v[8],
-                    text_dim: v[9],
-                    accent: v[10],
-                };
-            }
-        }
-    }
-    Theme::default()
+    config_file("theme.txt")
+        .and_then(|file| fs::read_to_string(file).ok())
+        .and_then(|s| parse_theme(&s))
+        .unwrap_or_default()
+}
+
+/// A theme from theme.txt's one-hex-color-per-line format.
+fn parse_theme(s: &str) -> Option<Theme> {
+    let v: Vec<u32> = s
+        .lines()
+        .filter_map(|l| u32::from_str_radix(l.trim(), 16).ok())
+        .collect();
+    // 11 colors: saved before the selected-row fields existed.
+    let (row_selected, row_selected_text) = match v.len() {
+        11 => (selection_blue(v[0]), None),
+        12 => (v[11], None),
+        13 => (v[11], Some(v[12])),
+        _ => return None,
+    };
+    Some(Theme {
+        bg: v[0],
+        sidebar: v[1],
+        surface: v[2],
+        hover: v[3],
+        selected: v[4],
+        border: v[5],
+        border_strong: v[6],
+        text: v[7],
+        text_muted: v[8],
+        text_dim: v[9],
+        accent: v[10],
+        row_selected,
+        row_selected_text,
+    })
 }
 
 /// Persist the menu style.
@@ -27600,5 +27689,42 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn theme_file_roundtrips_selected_row_colors() {
+        for (_, preset) in PRESETS {
+            assert!(parse_theme(&format_theme(preset)) == Some(*preset));
+        }
+    }
+
+    #[test]
+    fn dark_theme_file_from_before_row_fields_selects_in_dark_blue() {
+        let old = "1e1e22\n17171a\n2f2f3a\n2a2a30\n33334a\n303036\n3a3a44\nf0f0f4\n8a8a92\n6b6b73\n7aa2f7\n";
+        let t = parse_theme(old).unwrap();
+        assert_eq!(t.row_selected, SELECTION_BLUE_DARK);
+        assert_eq!(t.row_selected_text, None);
+        assert_eq!(t.row_text(true, t.accent), t.accent);
+    }
+
+    #[test]
+    fn finder_themes_use_white_text_on_blue_selection() {
+        for name in ["Finder Light", "Finder Dark"] {
+            let (_, t) = PRESETS.iter().find(|(n, _)| *n == name).unwrap();
+            assert_eq!(t.row_text(true, t.accent), 0xffffff);
+            assert_eq!(t.row_text(false, t.accent), t.accent);
+        }
+    }
+
+    #[test]
+    fn light_theme_file_from_before_row_fields_selects_in_light_blue() {
+        let old = "ffffff\nf2f2f2\ne5e5e5\nededed\nd6d6d6\ne0e0e0\ncccccc\n24292f\n2e353d\n39414b\n0969da\n";
+        assert_eq!(parse_theme(old).unwrap().row_selected, SELECTION_BLUE_LIGHT);
+    }
+
+    #[test]
+    fn generated_themes_select_in_blue() {
+        assert_eq!(light_theme(0xfafafa, 0x202020, 0x0969da).row_selected, SELECTION_BLUE_LIGHT);
+        assert_eq!(dark_theme(0x1e1e22, 0xf0f0f4, 0x7aa2f7).row_selected, SELECTION_BLUE_DARK);
     }
 }
