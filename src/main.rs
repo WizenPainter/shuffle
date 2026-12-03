@@ -4374,6 +4374,8 @@ struct Shuffle {
     sort_menu: Option<(usize, f32, f32)>,
     /// Pending "move to Trash" confirmation: (pane, paths).
     confirm_delete: Option<(usize, Vec<PathBuf>)>,
+    /// A copy/move asking Replace / Keep Both / Skip for taken names.
+    pending_paste: Option<PendingPaste>,
     /// Monotonic counter tagging each directory load (for stale-result guards).
     next_load_gen: u64,
     /// Live FSEvents watching of the shown folders (`None` if it couldn't start;
@@ -4807,6 +4809,7 @@ impl Shuffle {
             rename: None,
             sort_menu: None,
             confirm_delete: None,
+            pending_paste: None,
             next_load_gen: 0,
             watcher,
             watch_dirs: Vec::new(),
@@ -5777,48 +5780,64 @@ impl Shuffle {
 
     /// Move `srcs` into `dest_dir` (drag-and-drop between folders/panes, or
     /// "Move to Other Pane") as one undoable background job. Skips items
-    /// already there, a folder into itself/its own descendant, and anything
-    /// whose name is taken in the destination (never clobbers).
+    /// already there and a folder into itself/its own descendant; a taken
+    /// name asks Replace / Keep Both / Skip.
     fn move_items(&mut self, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if !dest_dir.is_dir() {
-            return;
+        if dest_dir.is_dir() {
+            self.paste_items(TransferKind::Move, dest_dir, srcs, cx);
         }
-        let pairs: Vec<(PathBuf, PathBuf)> = srcs
-            .into_iter()
-            .filter(|src| {
-                src.parent() != Some(dest_dir.as_path()) && dest_dir != *src && !dest_dir.starts_with(src)
-            })
-            .filter_map(|src| {
-                let dest = dest_dir.join(src.file_name()?);
-                (fs::symlink_metadata(&dest).is_err()).then_some((src, dest))
-            })
-            .collect();
-        if pairs.is_empty() {
-            return;
-        }
-        let label = format!("Moving {} to {}", items_label(pairs.len()), path_label(&dest_dir));
-        self.start_transfer(pairs, TransferKind::Move, ConflictPolicy::Skip, label, Record::Fresh, cx);
     }
 
-    /// Copy `srcs` into `dest_dir` as one undoable background job; a taken
-    /// name gets a Finder-style " 2" suffix instead of overwriting (picked
-    /// atomically at publish time, so same-named sources in one batch and
-    /// racing writers can't collide).
+    /// Copy `srcs` into `dest_dir` as one undoable background job. A copy
+    /// into its own folder is named "name copy"; a taken name asks Replace /
+    /// Keep Both / Skip.
     fn copy_items(&mut self, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let pairs: Vec<(PathBuf, PathBuf)> = srcs
-            .into_iter()
-            .filter(|src| !dest_dir.starts_with(src))
-            .filter_map(|src| {
-                let dest = dest_dir.join(src.file_name()?);
-                Some((src, dest))
-            })
-            .collect();
-        if pairs.is_empty() {
+        self.paste_items(TransferKind::Copy, dest_dir, srcs, cx);
+    }
+
+    /// Plan a copy/move; run it now, or first ask about taken names.
+    fn paste_items(&mut self, kind: TransferKind, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let plan = plan_paste(kind, &dest_dir, srcs, |p| fs::symlink_metadata(p).is_ok());
+        let pending = PendingPaste::new(kind, dest_dir, plan);
+        if pending.asking().is_some() {
+            self.pending_paste = Some(pending);
+            cx.notify();
+        } else {
+            self.run_paste(pending, cx);
+        }
+    }
+
+    /// Answer the replace dialog's current question; runs the paste once
+    /// every taken name is decided.
+    fn decide_conflict(&mut self, choice: ConflictChoice, cx: &mut Context<Self>) {
+        let Some(pending) = self.pending_paste.as_mut() else { return };
+        if pending.decide(choice) {
+            if let Some(pending) = self.pending_paste.take() {
+                self.run_paste(pending, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// "Stop" in the replace dialog: nothing of that paste happens.
+    fn stop_paste(&mut self, cx: &mut Context<Self>) {
+        self.pending_paste = None;
+        cx.notify();
+    }
+
+    fn run_paste(&mut self, pending: PendingPaste, cx: &mut Context<Self>) {
+        let count = pending.job.len();
+        if count == 0 {
             return;
         }
-        let label = format!("Copying {} to {}", items_label(pairs.len()), path_label(&dest_dir));
-        self.start_transfer(pairs, TransferKind::Copy, ConflictPolicy::KeepBoth, label, Record::Fresh, cx);
+        let verb = match pending.kind {
+            TransferKind::Copy => "Copying",
+            TransferKind::Move => "Moving",
+        };
+        let label = format!("{verb} {} to {}", items_label(count), path_label(&pending.dest_dir));
+        self.start_transfer(pending.job, pending.kind, label, Record::Fresh, cx);
     }
+
 
     fn begin_file_job(&mut self, label: String, cx: &mut Context<Self>) -> (u64, Arc<JobProgress>) {
         let prog = Arc::new(JobProgress::default());
@@ -5844,9 +5863,8 @@ impl Shuffle {
     /// the completed part lands on the undo (or, per `record`, redo) stack.
     fn start_transfer(
         &mut self,
-        pairs: Vec<(PathBuf, PathBuf)>,
+        job: TransferJob,
         kind: TransferKind,
-        policy: ConflictPolicy,
         label: String,
         record: Record,
         cx: &mut Context<Self>,
@@ -5856,7 +5874,7 @@ impl Shuffle {
             let as_placed = matches!(record, Record::Revert { as_placed: true, .. });
             let out = cx
                 .background_spawn(async move {
-                    let mut out = run_transfer(&pairs, kind, policy, &prog);
+                    let mut out = run_transfer_job(&job, kind, &prog);
                     if as_placed {
                         for p in &mut out.placed {
                             p.stamp.get_or_insert_with(|| tree_stamp(&p.dest));
@@ -5867,9 +5885,13 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.retain(|j| j.id != id);
-                if !out.placed.is_empty() {
+                if !out.placed.is_empty() || !out.replaced.is_empty() {
                     let n = out.placed.len();
-                    let op = transfer_undo_op(kind, out.placed, as_placed);
+                    let op = if out.replaced.is_empty() {
+                        transfer_undo_op(kind, out.placed, as_placed)
+                    } else {
+                        paste_undo_op(kind, out.placed, out.replaced)
+                    };
                     match record {
                         Record::Fresh => {
                             let label = match kind {
@@ -6719,7 +6741,8 @@ impl Shuffle {
                     return;
                 }
                 let record = Record::Revert { label: label.clone(), to_redo, as_placed: from_trash };
-                self.start_transfer(back, TransferKind::Move, ConflictPolicy::Skip, format!("{doing} {label}"), record, cx);
+                let job = TransferJob::uniform(back, ConflictPolicy::Skip);
+                self.start_transfer(job, TransferKind::Move, format!("{doing} {label}"), record, cx);
             }
             UndoOp::Renamed(pairs) => {
                 let done = revert_renames(&pairs);
@@ -7121,16 +7144,11 @@ impl Shuffle {
     /// Duplicate a file/folder as "name copy" (Finder-style), recursively.
     fn duplicate_entry(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(parent) = path.parent() else { return };
-        let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let ext = path.extension().map(|e| e.to_string_lossy().into_owned());
-        let base = match &ext {
-            Some(e) => format!("{stem} copy.{e}"),
-            None => format!("{stem} copy"),
-        };
-        let dest = unique_child(parent, &base);
+        let dest = unique_child(parent, &copy_base_name(&path));
         let _ = pane;
         let label = format!("Duplicating {}", path_label(&path));
-        self.start_transfer(vec![(path, dest)], TransferKind::Copy, ConflictPolicy::KeepBoth, label, Record::Fresh, cx);
+        let job = TransferJob::uniform(vec![(path, dest)], ConflictPolicy::KeepBoth);
+        self.start_transfer(job, TransferKind::Copy, label, Record::Fresh, cx);
     }
 
     /// Make a Finder alias of `path` in the same folder.
@@ -8619,6 +8637,98 @@ impl Shuffle {
                                         this.perform_delete(cx);
                                     })),
                             ),
+                    ),
+            )
+    }
+
+    /// The Finder-style "already exists" dialog of a pending copy/move.
+    fn render_paste_conflict(&self, cx: &Context<Self>) -> impl IntoElement {
+        let t = theme();
+        let pending = self.pending_paste.as_ref().expect("only when open");
+        let (_, dest) = pending.asking().expect("open only while asking");
+        let folder = dest.parent().map(path_label).unwrap_or_default();
+        let msg = format!("An item named “{}” already exists in “{folder}”.", path_label(dest));
+        let left = pending.undecided_count();
+        let apply_all = pending.apply_to_all;
+
+        let button = |id: &'static str, text: &'static str, primary: bool| {
+            let b = div().id(id).px_3().py_1().rounded_md().cursor_pointer().child(text);
+            if primary {
+                b.text_color(rgb(0xffffff)).bg(rgb(t.accent)).hover(|s| s.opacity(0.85))
+            } else {
+                b.text_color(rgb(t.text)).bg(rgb(t.hover)).hover(|s| s.bg(rgb(t.selected)))
+            }
+        };
+        let decide = |choice: ConflictChoice| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.decide_conflict(choice, cx))
+        };
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            .occlude()
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(rgb(t.surface))
+                    .border_1()
+                    .border_color(rgb(t.border_strong))
+                    .shadow_lg()
+                    .child(div().text_color(rgb(t.text)).child(msg))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(t.text_muted))
+                            .child("Replace moves the existing item to the Trash; Undo brings it back."),
+                    )
+                    .children((left > 1).then(|| {
+                        div()
+                            .id("conflict-apply-all")
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .text_color(rgb(t.text))
+                            .child(
+                                div()
+                                    .size(px(14.0))
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(rgb(t.border_strong))
+                                    .when(apply_all, |d| d.bg(rgb(t.accent))),
+                            )
+                            .child(format!("Apply to all ({left} items)"))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                if let Some(p) = this.pending_paste.as_mut() {
+                                    p.apply_to_all = !p.apply_to_all;
+                                }
+                                cx.notify();
+                            }))
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button("conflict-stop", "Stop", false)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_paste(cx))),
+                            )
+                            .child(button("conflict-skip", "Skip", false).on_click(decide(ConflictChoice::Skip)))
+                            .child(button("conflict-keep", "Keep Both", false).on_click(decide(ConflictChoice::KeepBoth)))
+                            .child(button("conflict-replace", "Replace", true).on_click(decide(ConflictChoice::Replace))),
                     ),
             )
     }
@@ -10625,6 +10735,16 @@ impl Shuffle {
         // The New Group dialog captures all typing while open.
         if self.group_dialog.is_some() {
             self.handle_group_key(ev, cx);
+            return;
+        }
+
+        // The replace dialog captures Enter (Replace) / Esc (Stop).
+        if self.pending_paste.is_some() {
+            match key {
+                "enter" => self.decide_conflict(ConflictChoice::Replace, cx),
+                "escape" => self.stop_paste(cx),
+                _ => {}
+            }
             return;
         }
 
@@ -17280,6 +17400,9 @@ impl Render for Shuffle {
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm_delete(cx));
         }
+        if self.pending_paste.is_some() {
+            root = root.child(self.render_paste_conflict(cx));
+        }
         if self.info_panel.is_some() {
             root = root.child(self.render_info_panel(cx));
         }
@@ -18572,14 +18695,111 @@ enum TransferKind {
     Move,
 }
 
-/// What to do when the destination name is taken. Nothing ever overwrites; a
-/// future "Replace" would stage the new item and `RENAME_SWAP` it in.
+/// What to do when the destination name is taken. Nothing ever overwrites:
+/// Replace (`TransferJob::replace`) moves the old item to the Trash first.
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum ConflictPolicy {
     /// Leave the existing item alone and report it.
     Skip,
     /// Take the next free Finder-style name ("name 2.ext").
     KeepBoth,
+}
+
+/// A copy/move's (source, destination) pairs, grouped by what happens when a
+/// destination name is taken by the time the item lands.
+#[derive(Default, Debug)]
+struct TransferJob {
+    /// Taken names are left alone and reported.
+    skip_taken: Vec<(PathBuf, PathBuf)>,
+    /// Taken names make the item take the next free name ("name 2").
+    keep_both: Vec<(PathBuf, PathBuf)>,
+    /// The item already at the destination goes to the Trash first, so undo
+    /// can bring it back.
+    replace: Vec<(PathBuf, PathBuf)>,
+}
+
+impl TransferJob {
+    /// How many items the job places at most.
+    fn len(&self) -> usize {
+        self.skip_taken.len() + self.keep_both.len() + self.replace.len()
+    }
+
+    /// All `pairs` handled by one policy.
+    fn uniform(pairs: Vec<(PathBuf, PathBuf)>, policy: ConflictPolicy) -> Self {
+        match policy {
+            ConflictPolicy::Skip => TransferJob { skip_taken: pairs, ..Default::default() },
+            ConflictPolicy::KeepBoth => TransferJob { keep_both: pairs, ..Default::default() },
+        }
+    }
+}
+
+/// Run every group of `job`: the replace group first clears its
+/// destinations, then each group runs with its policy.
+fn run_transfer_job(job: &TransferJob, kind: TransferKind, prog: &JobProgress) -> TransferOutcome {
+    let cleared = clear_for_replace(&job.replace, kind);
+    let skip_taken: Vec<_> = job.skip_taken.iter().cloned().chain(cleared.pairs).collect();
+    let keep_both: Vec<_> = job.keep_both.iter().cloned().chain(cleared.keep_both).collect();
+    let groups = [(&skip_taken, ConflictPolicy::Skip), (&keep_both, ConflictPolicy::KeepBoth)];
+    let mut out = TransferOutcome { placed: Vec::new(), replaced: cleared.trashed, err: cleared.err };
+    for (pairs, policy) in groups.into_iter().filter(|(pairs, _)| !pairs.is_empty()) {
+        let part = run_transfer(pairs, kind, policy, prog);
+        out.placed.extend(part.placed);
+        out.err = join_notes(out.err, part.err);
+    }
+    out
+}
+
+/// What `clear_for_replace` left for the transfer to do.
+#[derive(Default)]
+struct ClearedForReplace {
+    /// Pairs whose destination name is free now.
+    pairs: Vec<(PathBuf, PathBuf)>,
+    /// Copies whose destination holds their own source: kept beside it.
+    keep_both: Vec<(PathBuf, PathBuf)>,
+    /// (replaced item, where it is in the Trash).
+    trashed: Vec<(PathBuf, PathBuf)>,
+    err: Option<String>,
+}
+
+/// Move each taken destination of `pairs` to the Trash. A destination that
+/// holds its own source is never trashed: a copy is kept beside it, a move
+/// is dropped.
+fn clear_for_replace(pairs: &[(PathBuf, PathBuf)], kind: TransferKind) -> ClearedForReplace {
+    let mut out = ClearedForReplace::default();
+    for (src, dest) in pairs {
+        let pair = (src.clone(), dest.clone());
+        if src.starts_with(dest) {
+            if kind == TransferKind::Copy {
+                out.keep_both.push(pair);
+            }
+            continue;
+        }
+        if fs::symlink_metadata(dest).is_err() {
+            out.pairs.push(pair);
+            continue;
+        }
+        match trash_for_undo(dest) {
+            Some(at) => {
+                if !at.as_os_str().is_empty() {
+                    out.trashed.push((dest.clone(), at));
+                }
+                out.pairs.push(pair);
+            }
+            None => {
+                let note = format!("Couldn\u{2019}t move \u{201c}{}\u{201d} to the Trash; left it in place", path_label(dest));
+                out.err = join_notes(out.err.take(), Some(note));
+            }
+        }
+    }
+    out
+}
+
+/// Two optional status notes as one.
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
 }
 
 /// Live progress of one background copy/move, shared with its worker.
@@ -18625,6 +18845,8 @@ struct Placed {
 
 struct TransferOutcome {
     placed: Vec<Placed>,
+    /// (replaced item, where it is in the Trash).
+    replaced: Vec<(PathBuf, PathBuf)>,
     /// What went wrong or was kept, for the status line.
     err: Option<String>,
 }
@@ -18714,9 +18936,135 @@ fn transfer_undo_steps(kind: TransferKind, placed: Vec<Placed>, as_placed: bool)
     }).collect()
 }
 
+/// The undo op for a paste that may have replaced items: undo the placed
+/// items first, then bring the replaced ones back from the Trash.
+fn paste_undo_op(kind: TransferKind, placed: Vec<Placed>, replaced: Vec<(PathBuf, PathBuf)>) -> UndoOp {
+    let mut steps = transfer_undo_steps(kind, placed, false);
+    steps.extend(replaced.into_iter().map(|(original, in_trash)| UndoStep::Transfer {
+        src: in_trash, dest: original, kind: TransferKind::Move, as_placed: true,
+    }));
+    UndoOp::Steps(steps)
+}
+
+/// The user's answer for one taken destination name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ConflictChoice {
+    Replace,
+    KeepBoth,
+    Skip,
+}
+
+/// A copy/move waiting for the user to decide about taken names, one at a
+/// time (or all at once with "Apply to all").
+struct PendingPaste {
+    kind: TransferKind,
+    dest_dir: PathBuf,
+    /// What runs once every conflict is decided.
+    job: TransferJob,
+    /// Undecided conflicts, the one being asked about last.
+    undecided: Vec<(PathBuf, PathBuf)>,
+    apply_to_all: bool,
+}
+
+impl PendingPaste {
+    fn new(kind: TransferKind, dest_dir: PathBuf, plan: PastePlan) -> Self {
+        let beside = plan.beside_original.into_iter().map(|src| {
+            let dest = dest_dir.join(copy_base_name(&src));
+            (src, dest)
+        });
+        let mut job = TransferJob::default();
+        job.keep_both.extend(beside);
+        // A name taken after planning: a copy takes the next free name, a
+        // move leaves the item where it is.
+        match kind {
+            TransferKind::Copy => job.keep_both.extend(plan.clear),
+            TransferKind::Move => job.skip_taken.extend(plan.clear),
+        }
+        let mut undecided = plan.conflicts;
+        undecided.reverse();
+        PendingPaste { kind, dest_dir, job, undecided, apply_to_all: false }
+    }
+
+    /// The (source, taken destination) pair being asked about.
+    fn asking(&self) -> Option<&(PathBuf, PathBuf)> {
+        self.undecided.last()
+    }
+
+    /// Conflicts still to decide, the one being asked about included.
+    fn undecided_count(&self) -> usize {
+        self.undecided.len()
+    }
+
+    /// Apply `choice` to the asked pair, or to all left with "Apply to all".
+    /// Returns whether every conflict is decided.
+    fn decide(&mut self, choice: ConflictChoice) -> bool {
+        let take = if self.apply_to_all { self.undecided.len() } else { 1 };
+        let at = self.undecided.len().saturating_sub(take);
+        for pair in self.undecided.drain(at..).rev() {
+            match choice {
+                ConflictChoice::Replace => self.job.replace.push(pair),
+                ConflictChoice::KeepBoth => self.job.keep_both.push(pair),
+                ConflictChoice::Skip => {}
+            }
+        }
+        self.undecided.is_empty()
+    }
+}
+
 /// "1 item" / "3 items".
 fn items_label(n: usize) -> String {
     if n == 1 { "1 item".to_string() } else { format!("{n} items") }
+}
+
+/// Finder's name for a copy beside the original: "name copy.ext".
+fn copy_base_name(path: &Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    match path.extension() {
+        Some(ext) => format!("{stem} copy.{}", ext.to_string_lossy()),
+        None => format!("{stem} copy"),
+    }
+}
+
+/// A copy or move into one folder, with each source sorted by what it needs.
+#[derive(Debug, Default, PartialEq)]
+struct PastePlan {
+    /// Copies into the folder they already sit in: named "name copy".
+    beside_original: Vec<PathBuf>,
+    /// (source, destination) pairs whose name is free in the folder.
+    clear: Vec<(PathBuf, PathBuf)>,
+    /// Pairs whose name is taken in the folder.
+    conflicts: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Sort `srcs` for a copy/move into `dest_dir`. A folder never goes into
+/// itself or its own subfolder, and moving an item to where it already is
+/// does nothing. `exists` says whether a destination name is taken.
+fn plan_paste(
+    kind: TransferKind,
+    dest_dir: &Path,
+    srcs: Vec<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PastePlan {
+    let mut plan = PastePlan::default();
+    for src in srcs {
+        let Some(name) = src.file_name() else { continue };
+        if dest_dir.starts_with(&src) {
+            continue;
+        }
+        if src.parent() == Some(dest_dir) {
+            if kind == TransferKind::Copy {
+                plan.beside_original.push(src);
+            }
+            continue;
+        }
+        let dest = dest_dir.join(name);
+        if exists(&dest) {
+            plan.conflicts.push((src, dest));
+        } else {
+            plan.clear.push((src, dest));
+        }
+    }
+    plan
 }
 
 // --- no-clobber primitives (macOS) ---
@@ -19444,7 +19792,7 @@ fn run_transfer(
         1 => notes.pop(),
         n => Some(format!("{} (+{} more)", notes[0], n - 1)),
     };
-    TransferOutcome { placed, err }
+    TransferOutcome { placed, replaced: Vec::new(), err }
 }
 
 // --- undo helpers ---
@@ -27600,5 +27948,121 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn copy_base_name_puts_copy_before_the_extension() {
+        assert_eq!(copy_base_name(Path::new("/d/report.txt")), "report copy.txt");
+        assert_eq!(copy_base_name(Path::new("/d/photos")), "photos copy");
+    }
+
+    #[test]
+    fn plan_paste_sorts_sources_by_what_they_need() {
+        let taken = |p: &Path| p == Path::new("/dest/report.txt");
+        let srcs = vec![
+            PathBuf::from("/dest/own.txt"),       // already in the destination
+            PathBuf::from("/src/report.txt"),     // name taken there
+            PathBuf::from("/src/new.txt"),        // name free
+            PathBuf::from("/"),                   // the destination's own ancestor
+        ];
+        let copy = plan_paste(TransferKind::Copy, Path::new("/dest"), srcs.clone(), taken);
+        assert_eq!(copy.beside_original, [PathBuf::from("/dest/own.txt")]);
+        assert_eq!(copy.clear, [(PathBuf::from("/src/new.txt"), PathBuf::from("/dest/new.txt"))]);
+        assert_eq!(copy.conflicts, [(PathBuf::from("/src/report.txt"), PathBuf::from("/dest/report.txt"))]);
+        // Moving an item into the folder it is already in does nothing.
+        let mv = plan_paste(TransferKind::Move, Path::new("/dest"), srcs, taken);
+        assert!(mv.beside_original.is_empty());
+        assert_eq!((mv.clear.len(), mv.conflicts.len()), (1, 1));
+    }
+
+    #[test]
+    fn transfer_job_runs_each_group_with_its_policy() {
+        let d = scratch("transferjob");
+        let (src, dst) = (d.join("src"), d.join("dst"));
+        fs::create_dir_all(&src).unwrap();
+        fs::create_dir_all(&dst).unwrap();
+        for name in ["a.txt", "b.txt"] {
+            fs::write(src.join(name), "new").unwrap();
+            fs::write(dst.join(name), "old").unwrap();
+        }
+        let job = TransferJob {
+            skip_taken: vec![(src.join("a.txt"), dst.join("a.txt"))],
+            keep_both: vec![(src.join("b.txt"), dst.join("b.txt"))],
+            ..Default::default()
+        };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        let names: Vec<_> = out.placed.iter().map(|p| path_label(&p.dest)).collect();
+        assert_eq!(names, ["b 2.txt"]);
+        assert!(out.err.is_some(), "the skipped a.txt is reported");
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn replace_trashes_the_old_item_and_undo_brings_it_back() {
+        let d = scratch("replace");
+        let (src, dst, trash) = (d.join("src"), d.join("dst"), d.join("trash"));
+        for dir in [&src, &dst, &trash] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.clone()));
+        fs::write(src.join("a.txt"), "new").unwrap();
+        fs::write(dst.join("a.txt"), "old").unwrap();
+
+        let job = TransferJob { replace: vec![(src.join("a.txt"), dst.join("a.txt"))], ..Default::default() };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert_eq!((out.err, out.replaced.len()), (None, 1));
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "new");
+
+        let UndoOp::Steps(steps) = paste_undo_op(TransferKind::Copy, out.placed, out.replaced) else { panic!("steps") };
+        let (_redo, err) = reverse_steps(steps, &JobProgress::default());
+        assert_eq!(err, None);
+        assert_eq!(fs::read_to_string(dst.join("a.txt")).unwrap(), "old");
+        TEST_TRASH.with(|t| *t.borrow_mut() = None);
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn replace_never_trashes_the_folder_its_source_is_in() {
+        let d = scratch("replace-inside");
+        fs::create_dir_all(d.join("x")).unwrap();
+        fs::write(d.join("x").join("x"), "inner").unwrap();
+        // Copying x/x up into d would replace d/x, which holds the source.
+        let job = TransferJob { replace: vec![(d.join("x").join("x"), d.join("x"))], ..Default::default() };
+        let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert!(out.replaced.is_empty());
+        assert_eq!(fs::read_to_string(d.join("x 2")).unwrap(), "inner");
+        assert_eq!(fs::read_to_string(d.join("x").join("x")).unwrap(), "inner");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    fn pending_with_two_conflicts(kind: TransferKind) -> PendingPaste {
+        let dest = PathBuf::from("/dst");
+        let srcs = vec![PathBuf::from("/src/a"), PathBuf::from("/src/b"), PathBuf::from("/src/c")];
+        let plan = plan_paste(kind, &dest, srcs, |p| p != Path::new("/dst/c"));
+        PendingPaste::new(kind, dest, plan)
+    }
+
+    #[test]
+    fn each_conflict_gets_its_own_choice() {
+        let mut p = pending_with_two_conflicts(TransferKind::Copy);
+        assert_eq!(p.asking().map(|(s, _)| s.clone()), Some(PathBuf::from("/src/a")));
+        assert_eq!(p.decide(ConflictChoice::Replace), false);
+        assert_eq!(p.asking().map(|(s, _)| s.clone()), Some(PathBuf::from("/src/b")));
+        assert_eq!(p.decide(ConflictChoice::Skip), true);
+        let job = p.job;
+        assert_eq!(job.replace, [(PathBuf::from("/src/a"), PathBuf::from("/dst/a"))]);
+        assert_eq!(job.keep_both, [(PathBuf::from("/src/c"), PathBuf::from("/dst/c"))]);
+        assert!(job.skip_taken.is_empty(), "skipped b is dropped");
+    }
+
+    #[test]
+    fn apply_to_all_decides_every_remaining_conflict() {
+        let mut p = pending_with_two_conflicts(TransferKind::Move);
+        p.apply_to_all = true;
+        assert_eq!(p.decide(ConflictChoice::KeepBoth), true);
+        assert_eq!(p.asking(), None);
+        assert_eq!(p.job.keep_both.len(), 2);
+        assert_eq!(p.job.skip_taken, [(PathBuf::from("/src/c"), PathBuf::from("/dst/c"))]);
     }
 }
