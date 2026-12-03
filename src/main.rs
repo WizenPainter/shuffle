@@ -13721,9 +13721,20 @@ impl Shuffle {
                     .rounded_md()
                     .overflow_hidden()
                     .bg(rgb(0x000000))
-                    .when(video, |d| d.flex_1().min_h(px(120.0)))
+                    // Video: take the free height and no more — a tall
+                    // (portrait) poster must not stretch the slot past the
+                    // pane, or the native player positioned over it runs off
+                    // the bottom. The poster is letterboxed inside instead.
+                    .when(video, |d| d.flex_1().min_h(px(120.0)).h_0())
                     .when(!video, |d| d.flex_none().h(px(46.0)))
-                    .when_some(poster.clone().filter(|_| video), |d, p| d.child(img_el(p)))
+                    .when_some(poster.clone().filter(|_| video), |d, p| {
+                        d.child(
+                            img(ImageSource::Render(p))
+                                .absolute()
+                                .size_full()
+                                .object_fit(ObjectFit::Contain),
+                        )
+                    })
                     .when(live, |d| {
                         d.child(
                             gpui::canvas(
