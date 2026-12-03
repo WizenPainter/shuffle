@@ -3440,10 +3440,22 @@ const MIN_COL_W: f32 = 50.0;
 // Command-palette result row height, and how many show before scrolling.
 const PALETTE_ROW_H: f32 = 26.0;
 const PALETTE_MAX_ROWS: usize = 7;
-/// Sidebar width; also the left edge of the content/canvas area.
-const SIDEBAR_W: f32 = 220.0;
+/// Default sidebar width (also what a double-click on its edge restores). The
+/// user can drag the edge between the min and max below; the sidebar also never
+/// takes more than `SIDEBAR_MAX_SHARE` of the window, so the listing keeps room.
+const SIDEBAR_W_DEFAULT: f32 = 220.0;
+const SIDEBAR_W_MIN: f32 = 160.0;
+const SIDEBAR_W_MAX: f32 = 480.0;
+const SIDEBAR_MAX_SHARE: f32 = 0.4;
 /// Sidebar width when collapsed to an icon-only rail.
 const SIDEBAR_COLLAPSED_W: f32 = 52.0;
+
+/// Widest the expanded sidebar may be in this window (never below the minimum).
+fn sidebar_max_w(window: &Window) -> f32 {
+    let window_w = f32::from(window.viewport_size().width);
+    (window_w * SIDEBAR_MAX_SHARE).clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX)
+}
+
 /// Height of the custom titlebar strip (the OS titlebar is transparent, so this
 /// colored bar sits behind the traffic lights).
 const TITLEBAR_H: f32 = 34.0;
@@ -4415,6 +4427,10 @@ struct Shuffle {
     /// Inspector width, and an in-progress drag of its edge (x, width at grab).
     preview_w: f32,
     preview_drag: Option<(f32, f32)>,
+    /// Expanded sidebar width, and an in-progress drag of its right edge
+    /// (x, width at grab). The collapsed icon rail ignores both.
+    sidebar_w: f32,
+    sidebar_drag: Option<(f32, f32)>,
     /// PDF preview zoom (1.0 = fit width) and its page scroll.
     pdf_zoom: f32,
     pdf_scroll: UniformListScrollHandle,
@@ -4829,6 +4845,8 @@ impl Shuffle {
             preview_scroll: ScrollHandle::new(),
             preview_w: PREVIEW_W_DEFAULT,
             preview_drag: None,
+            sidebar_w: SIDEBAR_W_DEFAULT,
+            sidebar_drag: None,
             pdf_zoom: 1.0,
             pdf_scroll: UniformListScrollHandle::new(),
             hovered: None,
@@ -5896,8 +5914,8 @@ impl Shuffle {
     /// tabs aren't restored.
     fn session_string(&self) -> String {
         let mut out = format!(
-            "ratio\t{}\nactive\t{}\npreview_w\t{}\n",
-            self.split_ratio, self.active_pane, self.preview_w
+            "ratio\t{}\nactive\t{}\npreview_w\t{}\nsidebar_w\t{}\n",
+            self.split_ratio, self.active_pane, self.preview_w, self.sidebar_w
         );
         for p in &self.panes {
             let locals: Vec<(usize, &Tab)> =
@@ -5952,6 +5970,11 @@ impl Shuffle {
                 ["preview_w", v] => {
                     if let Ok(w) = v.parse::<f32>() {
                         self.preview_w = w.clamp(260.0, 1100.0);
+                    }
+                }
+                ["sidebar_w", v] => {
+                    if let Some(w) = v.parse::<f32>().ok().filter(|w| w.is_finite()) {
+                        self.sidebar_w = w.clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX);
                     }
                 }
                 ["pane", v] => {
@@ -14149,6 +14172,77 @@ impl Shuffle {
         }
     }
 
+    /// The sidebar's on-screen width: the fixed icon rail when collapsed,
+    /// otherwise the user's width, held to a share of the window so a narrow
+    /// window still leaves the listing usable (the stored width is kept).
+    fn sidebar_width(&self, window: &Window) -> f32 {
+        if prefs().sidebar_collapsed {
+            return SIDEBAR_COLLAPSED_W;
+        }
+        self.sidebar_w.min(sidebar_max_w(window))
+    }
+
+    /// The resize grip on the expanded sidebar's right edge: drag to resize,
+    /// double-click to restore the default width. Straddles the border.
+    fn render_sidebar_grip(&self, width: f32, cx: &Context<Self>) -> Option<AnyElement> {
+        if prefs().sidebar_collapsed {
+            return None;
+        }
+        let t = theme();
+        let dragging = self.sidebar_drag.is_some();
+        Some(
+            div()
+                .id("sidebar-grip")
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(px(width - 3.0))
+                .w(px(6.0))
+                .cursor(CursorStyle::ResizeLeftRight)
+                .when(dragging, |d| {
+                    d.bg(Theme::alpha(t.accent, 0x55))
+                        // Keep the resize cursor while the pointer runs ahead
+                        // of the grip during a fast drag.
+                        .child(
+                            gpui::canvas(
+                                |_, _, _| {},
+                                |_, _, window, _| window.set_window_cursor_style(CursorStyle::ResizeLeftRight),
+                            )
+                            .size_full(),
+                        )
+                })
+                .hover(|d| d.bg(Theme::alpha(t.accent, 0x33)))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                        if ev.click_count >= 2 {
+                            this.sidebar_drag = None;
+                            this.sidebar_w = SIDEBAR_W_DEFAULT;
+                            this.save_session();
+                        } else {
+                            // Continue from the width as shown (it may be held
+                            // below the stored one by a narrow window).
+                            this.sidebar_drag = Some((f32::from(ev.position.x), width));
+                        }
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// Drag the sidebar's right edge: wider to the right, within limits.
+    fn update_sidebar_drag(&mut self, x: f32, window: &Window, cx: &mut Context<Self>) {
+        if let Some((start_x, start_w)) = self.sidebar_drag {
+            let w = (start_w + (x - start_x)).clamp(SIDEBAR_W_MIN, sidebar_max_w(window));
+            if w != self.sidebar_w {
+                self.sidebar_w = w;
+                cx.notify();
+            }
+        }
+    }
+
     // ----- terminal mode (the bottom command bar) -----
 
     /// Append a line to the terminal scrollback, capped to a sane length.
@@ -15002,7 +15096,7 @@ impl Shuffle {
                 .pl(px(indent))
                 .child(tri)
                 .child(icon_element(child, true))
-                .child(div().min_w_0().overflow_hidden().child(label))
+                .child(div().min_w_0().truncate().child(label))
                 // Clicking the row (name/icon) opens the folder in the pane.
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.navigate_to(nav_target.clone(), cx);
@@ -15030,7 +15124,7 @@ impl Shuffle {
         !self.collapsed_sections.contains(title)
     }
 
-    fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
         let current = self.active_tab().current_dir.clone();
         let current = current.as_path();
         let collapsed = prefs().sidebar_collapsed;
@@ -15161,13 +15255,14 @@ impl Shuffle {
                                 .id(SharedString::from(format!("grp-{gidx}")))
                                 .flex()
                                 .items_center()
+                                .min_w_0()
                                 .gap_1()
                                 .cursor_pointer()
                                 .text_xs()
                                 .text_color(rgb(theme().text_dim))
                                 .hover(|s| s.text_color(rgb(theme().text)))
-                                .child(div().w(px(10.0)).child(arrow.to_string()))
-                                .child(g.name.to_uppercase())
+                                .child(div().flex_none().w(px(10.0)).child(arrow.to_string()))
+                                .child(div().min_w_0().truncate().child(g.name.to_uppercase()))
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     this.toggle_section(toggle_key.clone(), cx);
                                 }))
@@ -15302,8 +15397,8 @@ impl Shuffle {
                     .px_2()
                     .py_1()
                     .gap_2()
-                    .child(div().w(px(16.0)).flex().justify_center().child("🌐"))
-                    .child("Connect to Server…")
+                    .child(div().flex_none().w(px(16.0)).flex().justify_center().child("🌐"))
+                    .child(div().min_w_0().truncate().child("Connect to Server…"))
             };
             items.push(
                 base.tooltip(tip("Connect to Server…"))
@@ -15323,7 +15418,7 @@ impl Shuffle {
         div()
             .id("sidebar")
             .flex_none()
-            .w(px(if collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
+            .w(px(width))
             .h_full()
             .overflow_y_scroll()
             .flex()
@@ -17065,14 +17160,20 @@ impl Render for Shuffle {
         // Keep the folder watcher on whatever is now on screen.
         self.sync_watches();
         // Main row: sidebar | content (canvas) | optional inspector.
+        let sidebar_w = self.sidebar_width(window);
         let mut main_row = div()
+            .relative()
             .flex()
             .flex_1()
             .min_h_0()
-            .child(self.render_sidebar(cx))
+            .child(self.render_sidebar(sidebar_w, cx))
             .child(self.render_content(cx));
         if let Some(inspector) = self.render_inspector(cx) {
             main_row = main_row.child(inspector);
+        }
+        // Last, so it sits above the content it overlaps by a few pixels.
+        if let Some(grip) = self.render_sidebar_grip(sidebar_w, cx) {
+            main_row = main_row.child(grip);
         }
 
         let mut root = div()
@@ -17160,6 +17261,7 @@ impl Render for Shuffle {
                 this.update_scroll_drag(y, cx);
                 this.update_hbar_drag(x, cx);
                 this.update_preview_drag(x, cx);
+                this.update_sidebar_drag(x, window, cx);
                 this.update_divider(x, cx);
                 this.update_marquee(x, y, cx);
                 this.update_drop_hover(x, y, cx);
@@ -17172,6 +17274,9 @@ impl Render for Shuffle {
                     this.end_scroll_drag(cx);
                     this.hbar_drag = None;
                     this.preview_drag = None;
+                    if this.sidebar_drag.take().is_some() {
+                        cx.notify();
+                    }
                     this.divider_drag = None;
                     this.end_marquee(cx);
                     // A native file drag ends as a synthesized mouse-up.
@@ -19608,7 +19713,7 @@ fn nav_item_with(
     let base = if collapsed {
         base
     } else {
-        base.child(div().flex_1().min_w_0().overflow_hidden().child(label))
+        base.child(div().flex_1().min_w_0().truncate().child(label))
             .children(trailing)
     };
     base.tooltip(tip(tooltip))
