@@ -6245,9 +6245,27 @@ impl Shuffle {
         )
     }
 
+    /// Status text for a local folder with nothing selected: at a drive's
+    /// root its free and total space, elsewhere the folder's total size.
+    fn idle_folder_status(&self, dir: PathBuf, items: usize, cx: &mut Context<Self>) -> String {
+        if may_be_volume_root(&dir) {
+            self.ensure_volume_space(dir.clone(), cx);
+            match volume_space_lookup(&dir) {
+                Some(Some(space)) => return volume_status(items, space),
+                None => return items_label(items), // not read yet
+                Some(None) => {} // not a mount point: a plain folder
+            }
+        }
+        let size = folder_size_lookup(&dir);
+        if size.is_none() {
+            self.ensure_folder_size(dir, cx);
+        }
+        folder_status(items, size)
+    }
+
     /// The slim status bar under the panes: shortcut hint, clipboard state,
     /// and what's selected (with its size) — like Strata's footer.
-    fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         let pane = self.active_pane;
         let tab = self.tab(pane);
@@ -6255,6 +6273,8 @@ impl Shuffle {
         let sel = tab.selection.len();
         let summary = if tab.settings {
             "Settings".to_string()
+        } else if sel == 0 && tab.remote.is_none() {
+            self.idle_folder_status(tab.current_dir.clone(), total, cx)
         } else if sel == 0 {
             items_label(total)
         } else {
@@ -7351,6 +7371,29 @@ impl Shuffle {
             if ok {
                 let _ = this.update(cx, |this, cx| this.refresh_pane(pane, cx));
             }
+        })
+        .detach();
+    }
+
+    /// Re-read the space of the drive possibly mounted at `dir` in the
+    /// background once the cached value is stale, then repaint. No-op while
+    /// fresh or already reading.
+    fn ensure_volume_space(&self, dir: PathBuf, cx: &mut Context<Self>) {
+        if volume_space_is_fresh(&dir) {
+            return;
+        }
+        let pending = VOLUME_SPACE_PENDING.get_or_init(|| Mutex::new(HashSet::new()));
+        if !pending.lock().unwrap().insert(dir.clone()) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let d = dir.clone();
+            let space = cx.background_spawn(async move { volume_space_at_mount(&d) }).await;
+            let _ = this.update(cx, |_, cx| {
+                volume_space_store(dir.clone(), space);
+                VOLUME_SPACE_PENDING.get_or_init(|| Mutex::new(HashSet::new())).lock().unwrap().remove(&dir);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -18719,6 +18762,25 @@ fn items_label(n: usize) -> String {
     if n == 1 { "1 item".to_string() } else { format!("{n} items") }
 }
 
+/// The status-bar text at a drive's root with nothing selected.
+fn volume_status(items: usize, space: VolumeSpace) -> String {
+    format!(
+        "{}, {} available of {}",
+        items_label(items),
+        format_size(false, space.available),
+        format_size(false, space.total)
+    )
+}
+
+/// The status-bar text for a folder with nothing selected: its item count and,
+/// once the background walk has summed it, the size of everything below it.
+fn folder_status(items: usize, total_size: Option<u64>) -> String {
+    match total_size {
+        Some(bytes) if bytes != u64::MAX => format!("{}, {}", items_label(items), format_size(false, bytes)),
+        _ => items_label(items),
+    }
+}
+
 // --- no-clobber primitives (macOS) ---
 
 /// Prefix of staged, not-yet-published copies.
@@ -20466,6 +20528,68 @@ const FOLDER_SIZE_CACHE_CAP: usize = 4096;
 
 fn folder_sizes() -> std::sync::MutexGuard<'static, Lru<PathBuf, (Option<SystemTime>, u64)>> {
     FOLDER_SIZE.get_or_init(|| Mutex::new(Lru::new(FOLDER_SIZE_CACHE_CAP))).lock().unwrap()
+}
+
+/// Drive space per possible drive root, with when it was read; None for a
+/// path that turned out not to be a mount point.
+static VOLUME_SPACE: OnceLock<Mutex<HashMap<PathBuf, (Instant, Option<VolumeSpace>)>>> = OnceLock::new();
+static VOLUME_SPACE_PENDING: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
+/// How long a drive's free space is shown before it is read again.
+const VOLUME_SPACE_TTL: Duration = Duration::from_secs(5);
+
+fn volume_spaces() -> std::sync::MutexGuard<'static, HashMap<PathBuf, (Instant, Option<VolumeSpace>)>> {
+    VOLUME_SPACE.get_or_init(|| Mutex::new(HashMap::new())).lock().unwrap()
+}
+
+/// The last space read for `path`: outer None if never read, inner None if
+/// it is not a mount point.
+fn volume_space_lookup(path: &Path) -> Option<Option<VolumeSpace>> {
+    volume_spaces().get(path).map(|(_, space)| *space)
+}
+
+fn volume_space_is_fresh(path: &Path) -> bool {
+    volume_spaces().get(path).is_some_and(|(read_at, _)| read_at.elapsed() < VOLUME_SPACE_TTL)
+}
+
+fn volume_space_store(path: PathBuf, space: Option<VolumeSpace>) {
+    volume_spaces().insert(path, (Instant::now(), space));
+}
+
+/// Free and total bytes of a drive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct VolumeSpace {
+    available: u64,
+    total: u64,
+}
+
+/// Whether `path` could be a drive's root: `/` or an entry of `/Volumes`.
+/// No I/O, so it can gate the `statfs` that confirms it.
+fn may_be_volume_root(path: &Path) -> bool {
+    path == Path::new("/") || path.parent() == Some(Path::new("/Volumes"))
+}
+
+/// The drive's space if `path` is where it is mounted (a `/Volumes` link to
+/// the boot disk counts), else None. Blocking: call it off the main thread.
+fn volume_space_at_mount(path: &Path) -> Option<VolumeSpace> {
+    use std::os::unix::ffi::OsStrExt;
+    let stat = file_system_stats(path)?;
+    // SAFETY: statfs fills f_mntonname with a NUL-terminated path.
+    let mount = unsafe { std::ffi::CStr::from_ptr(stat.f_mntonname.as_ptr()) };
+    let is_mount_point = fs::canonicalize(path).ok()? == Path::new(std::ffi::OsStr::from_bytes(mount.to_bytes()));
+    is_mount_point.then(|| {
+        let block = u64::from(stat.f_bsize);
+        VolumeSpace { available: stat.f_bavail * block, total: stat.f_blocks * block }
+    })
+}
+
+/// `statfs` for the file system holding `path`; None if it can't be stat'd.
+fn file_system_stats(path: &Path) -> Option<libc::statfs> {
+    use std::os::unix::ffi::OsStrExt;
+    let c_path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: c_path is NUL-terminated and outlives the call; stat is a
+    // zeroed, writable statfs that the call fills in.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    (unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } == 0).then_some(stat)
 }
 
 fn folder_size_lookup(path: &Path) -> Option<u64> {
@@ -27600,5 +27724,35 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn folder_status_shows_count_and_total_size_once_known() {
+        assert_eq!(folder_status(3, Some(2_500_000)), "3 items, 2.5 MB");
+        assert_eq!(folder_status(1, None), "1 item");
+        // Past the walk cap the total is unknown, so only the count shows.
+        assert_eq!(folder_status(5, Some(u64::MAX)), "5 items");
+    }
+
+    #[test]
+    fn volume_status_shows_available_and_total_space() {
+        let space = VolumeSpace { available: 7_700_000_000, total: 494_400_000_000 };
+        assert_eq!(volume_status(4, space), "4 items, 7.7 GB available of 494.4 GB");
+    }
+
+    #[test]
+    fn volume_space_is_read_only_at_a_mount_point() {
+        let root = volume_space_at_mount(Path::new("/")).expect("/ is a mount point");
+        assert!(root.total > 0 && root.available <= root.total);
+        assert!(volume_space_at_mount(Path::new("/usr")).is_none());
+        assert!(volume_space_at_mount(Path::new("/no/such/dir")).is_none());
+    }
+
+    #[test]
+    fn only_root_and_volumes_entries_can_be_drive_roots() {
+        assert!(may_be_volume_root(Path::new("/")));
+        assert!(may_be_volume_root(Path::new("/Volumes/STICK")));
+        assert!(!may_be_volume_root(Path::new("/Volumes/STICK/photos")));
+        assert!(!may_be_volume_root(Path::new("/Users")));
     }
 }
