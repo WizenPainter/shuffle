@@ -3853,6 +3853,9 @@ struct Entry {
     created: Option<SystemTime>,
     /// Whether size/dates have been read (the fast first pass leaves them empty).
     loaded: bool,
+    /// A folder macOS shows as one file (an app, a Pages document). It is
+    /// listed with `is_dir: false`, so opening it launches it like Finder does.
+    package: bool,
 }
 
 /// A file's cloud-storage materialization state. Detected from the kernel's
@@ -5623,12 +5626,15 @@ impl Shuffle {
     }
 
     fn open_path(&mut self, pane: usize, path: PathBuf, is_dir: bool, cx: &mut Context<Self>) {
-        // App bundles are directories, but double-clicking one should *launch*
-        // it like Finder — browse inside via right-click → Show Package Contents.
-        let is_app = is_dir && path.extension().is_some_and(|e| e == "app");
-        if is_dir && !is_app {
+        // Packages (apps, Pages documents…) are directories, but opening one
+        // should *launch* it like Finder — browse inside via right-click →
+        // Show Package Contents. Listed entries already say `is_dir: false`
+        // for them; this catches callers that pass a plain folder check.
+        let local = self.tab(pane).remote.is_none();
+        let package = is_dir && local && is_package(&path);
+        if is_dir && !package {
             self.navigate_in(pane, path, cx);
-        } else if !is_app && self.tab(pane).remote.is_some() {
+        } else if !package && !local {
             // Remote file → download to ~/Downloads, then open it.
             self.download_remote(pane, path, None, true, cx);
         } else {
@@ -7776,7 +7782,7 @@ impl Shuffle {
                         this.extract_archive(pane, p.clone(), cx);
                     }));
                 }
-                if is_dir && path.extension().is_some_and(|e| e == "app") {
+                if self.tab(pane).remote.is_none() && is_package(&path) {
                     let p = path.clone();
                     nodes.push(mi("Show Package Contents", move |this, _, cx| {
                         this.close_context_menu(cx);
@@ -16387,12 +16393,14 @@ impl Shuffle {
                             let cloud = this.cloud_state(&target, is_dir);
                             // Folder sizes: look up the cached total, kicking off
                             // a background sum on first sight (List view only).
-                            let folder_size = if is_dir && tab.remote.is_none() {
+                            // Packages show their total size too ("--" until summed).
+                            let package = entry.package;
+                            let folder_size = if (is_dir || package) && tab.remote.is_none() {
                                 let fs = folder_size_lookup(&target);
                                 if fs.is_none() {
                                     this.ensure_folder_size(target.clone(), cx);
                                 }
-                                fs
+                                if package { Some(fs.unwrap_or(u64::MAX)) } else { fs }
                             } else {
                                 None
                             };
@@ -19829,8 +19837,8 @@ fn file_row(
                 .text_color(meta_color)
                 .child(if !loaded {
                     "--".to_string()
-                } else if is_dir {
-                    // Folder size once summed; sentinel/none → "--".
+                } else if is_dir || folder_size.is_some() {
+                    // Folder (or package) size once summed; sentinel/none → "--".
                     match folder_size {
                         Some(s) if s != u64::MAX => format_size(false, s),
                         _ => "--".to_string(),
@@ -20143,6 +20151,10 @@ fn icon_key(path: &Path) -> Option<String> {
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_lowercase())?;
+    // Every app has its own icon, so apps are cached by path, not by type.
+    if key == "app" {
+        return Some(path.to_string_lossy().into_owned());
+    }
     if key.is_empty() {
         None
     } else {
@@ -21321,6 +21333,7 @@ fn parse_sftp_ls(out: &str) -> Vec<Entry> {
             modified: None,
             created: None,
             loaded: true,
+            package: false,
         });
     }
     sort_default(&mut entries);
@@ -21942,7 +21955,7 @@ fn build_preview_content(path: &Path, dark: bool) -> PreviewContent {
     let Ok(md) = fs::metadata(path) else { return PreviewContent::Nothing };
     if md.is_dir() {
         // App bundles and other packages read better as their icon/thumbnail.
-        if path.extension().is_some_and(|e| e == "app") {
+        if is_package(path) {
             return ql_thumbnail(path, PREVIEW_IMAGE_PX).map(PreviewContent::Image).unwrap_or(PreviewContent::Nothing);
         }
         return folder_listing(path);
@@ -23073,6 +23086,23 @@ fn listed_name(name: &std::ffi::OsStr) -> bool {
     SHOW_HIDDEN.load(Ordering::Relaxed) || name.as_encoded_bytes().first() != Some(&b'.')
 }
 
+/// Whether the folder `path` is a package: an app, a `.bundle`, a Pages
+/// document… anything macOS shows as one file. Packages practically always
+/// carry an extension, so folders without one skip the system call.
+fn is_package(path: &Path) -> bool {
+    use objc2_foundation::{NSNumber, NSURLIsPackageKey};
+    if path.extension().is_none() {
+        return false;
+    }
+    objc2::rc::autoreleasepool(|_| {
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        let mut value = None;
+        // SAFETY: NSURLIsPackageKey's value is an NSNumber, checked by the downcast.
+        let read = unsafe { url.getResourceValue_forKey_error(&mut value, NSURLIsPackageKey) };
+        read.is_ok() && value.and_then(|v| v.downcast::<NSNumber>().ok()).is_some_and(|n| n.boolValue())
+    })
+}
+
 fn read_entries(dir: &Path) -> Vec<Entry> {
     let names: Vec<OsString> = match fs::read_dir(dir) {
         Ok(rd) => rd.flatten().map(|e| e.file_name()).filter(|n| listed_name(n)).take(LISTING_CAP).collect(),
@@ -23084,9 +23114,12 @@ fn read_entries(dir: &Path) -> Vec<Entry> {
         .map(|n| {
             // One stat, following symlinks: gives is_dir, size, and mtime.
             let md = fs::metadata(dir.join(n)).ok();
+            let is_dir = md.as_ref().is_some_and(|m| m.is_dir());
+            let package = is_dir && is_package(&dir.join(n));
             Entry {
                 name: n.to_string_lossy().into_owned(),
-                is_dir: md.as_ref().map(|m| m.is_dir()).unwrap_or(false),
+                is_dir: is_dir && !package,
+                package,
                 size: md.as_ref().map(|m| m.len()).unwrap_or(0),
                 modified: md.as_ref().and_then(|m| m.modified().ok()),
                 created: md.as_ref().and_then(|m| m.created().ok()),
@@ -23112,13 +23145,15 @@ fn read_entries_fast(dir: &Path) -> Vec<Entry> {
                 Ok(t) if t.is_symlink() => entry.path().is_dir(),
                 _ => false,
             };
+            let package = is_dir && is_package(&entry.path());
             entries.push(Entry {
                 name,
-                is_dir,
+                is_dir: is_dir && !package,
                 size: 0,
                 modified: None,
                 created: None,
                 loaded: false,
+                package,
             });
         }
     }
@@ -26415,7 +26450,7 @@ mod tests {
     }
 
     fn entry(name: &str, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Entry {
-        Entry { name: name.into(), is_dir, size, modified, created: None, loaded: true }
+        Entry { name: name.into(), is_dir, size, modified, created: None, loaded: true, package: false }
     }
 
     fn names(entries: &[Entry]) -> Vec<&str> {
@@ -27600,5 +27635,33 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn packages_are_listed_as_files_and_plain_folders_as_folders() {
+        let d = std::env::temp_dir().join(format!("shuffle-packages-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        for dir in ["Demo.app/Contents", "Notes.rtfd", "release.v2", "Plain"] {
+            fs::create_dir_all(d.join(dir)).unwrap();
+        }
+        fs::write(d.join("a.txt"), "x").unwrap();
+        for entries in [read_entries(&d), read_entries_fast(&d)] {
+            let kind = |n: &str| entries.iter().find(|e| e.name == n).map(|e| (e.is_dir, e.package)).unwrap();
+            assert_eq!(kind("Demo.app"), (false, true), "an app opens, it isn't browsed");
+            assert_eq!(kind("Notes.rtfd"), (false, true), "other package types too");
+            assert_eq!(kind("release.v2"), (true, false), "a dot in a folder name doesn't make a package");
+            assert_eq!(kind("Plain"), (true, false));
+            assert_eq!(kind("a.txt"), (false, false));
+        }
+        assert!(!is_package(&d.join("missing.app")), "nothing on disk, no package");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn each_app_gets_its_own_icon_while_documents_share_one_per_type() {
+        let a = icon_key(Path::new("/Applications/Safari.app"));
+        let b = icon_key(Path::new("/Applications/Mail.app"));
+        assert_ne!(a, b);
+        assert_eq!(icon_key(Path::new("/x/one.pdf")), icon_key(Path::new("/y/two.PDF")));
     }
 }
