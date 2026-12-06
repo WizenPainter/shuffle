@@ -4215,9 +4215,37 @@ impl Tab {
     }
 }
 
-/// Items picked up in a phone or server tab (dragged). Their paths don't
-/// exist on the Mac, so they are fetched from `remote`, wherever its tab is
-/// by then.
+/// Where a paste's items come from, and so what it does.
+#[derive(PartialEq)]
+enum PasteSource {
+    /// Mac files on the clipboard into a Mac folder: the usual copy or move.
+    Mac(Vec<PathBuf>),
+    /// Mac files on the clipboard into a phone or server folder.
+    Upload(Vec<PathBuf>),
+    /// Items copied in a remote tab, into a Mac folder.
+    Download(Remote, Vec<PathBuf>),
+    /// Items copied in a remote tab, into a remote folder: not supported.
+    RemoteToRemote,
+    Nothing,
+}
+
+/// What a paste into a remote (`into_remote`) or Mac folder takes. Mac files
+/// on the clipboard win over items copied in a remote tab, since copying in
+/// Finder afterwards replaces them; copying in a remote tab empties the
+/// clipboard for that reason.
+fn paste_source(into_remote: bool, mac_files: Vec<PathBuf>, remote_copied: Option<&RemoteItems>) -> PasteSource {
+    match (mac_files.is_empty(), remote_copied, into_remote) {
+        (false, _, false) => PasteSource::Mac(mac_files),
+        (false, _, true) => PasteSource::Upload(mac_files),
+        (true, Some(items), false) => PasteSource::Download(items.remote.clone(), items.paths.clone()),
+        (true, Some(_), true) => PasteSource::RemoteToRemote,
+        (true, None, _) => PasteSource::Nothing,
+    }
+}
+
+/// Items picked up (dragged or copied) in a phone or server tab. Their paths
+/// don't exist on the Mac, so they are fetched from `remote`, wherever its
+/// tab is by then.
 struct RemoteItems {
     remote: Remote,
     paths: Vec<PathBuf>,
@@ -4437,6 +4465,8 @@ struct Shuffle {
     drag_candidate: Option<(usize, PathBuf, (f32, f32))>,
     /// The last drag, when it started in a phone or server tab.
     remote_drag: Option<RemoteItems>,
+    /// Items last copied (⌘C) in a phone or server tab.
+    remote_copied: Option<RemoteItems>,
     /// Open "Connect to Server" dialog: the URL being typed (None = closed).
     server_dialog: Option<ServerForm>,
     /// First-run SSH prompt (choose ~/.ssh vs. credentials) — shown once.
@@ -4885,6 +4915,7 @@ impl Shuffle {
             marquee: None,
             drag_candidate: None,
             remote_drag: None,
+            remote_copied: None,
             server_dialog: None,
             ssh_ask: false,
             server_history: read_string_list("servers.txt"),
@@ -10574,7 +10605,20 @@ impl Shuffle {
             }
             KeyAction::CopyFiles | KeyAction::CutFiles => {
                 let targets = self.action_targets(pane);
-                if !targets.is_empty() && self.tab(pane).remote.is_none() {
+                if let (Some(remote), false) = (self.tab(pane).remote.clone(), targets.is_empty()) {
+                    if action == KeyAction::CutFiles {
+                        self.set_notice("Cut works on the Mac only — copy, paste, then delete".into(), cx);
+                        return;
+                    }
+                    // Phone paths mean nothing to Finder: Shuffle keeps them, and
+                    // the emptied clipboard lets a later Finder copy take over.
+                    copy_files_to_pasteboard(&[]);
+                    self.clipboard_cut = None;
+                    let n = targets.len();
+                    self.remote_copied = Some(RemoteItems { remote, paths: targets });
+                    self.set_notice(format!("Copied {} — paste in a Mac folder", items_label(n)), cx);
+                } else if !targets.is_empty() && self.tab(pane).remote.is_none() {
+                    self.remote_copied = None;
                     copy_files_to_pasteboard(&targets);
                     let cut = action == KeyAction::CutFiles;
                     let n = targets.len();
@@ -10584,15 +10628,17 @@ impl Shuffle {
                 }
             }
             KeyAction::PasteFiles | KeyAction::PasteMove => {
-                if self.tab(pane).remote.is_some() {
-                    return;
-                }
-                let srcs = pasteboard_file_paths();
-                if srcs.is_empty() {
-                    self.set_notice("Nothing to paste".into(), cx);
-                    return;
-                }
                 let dest = self.paste_destination(pane);
+                let into_remote = self.tab(pane).remote.is_some();
+                let srcs = match paste_source(into_remote, pasteboard_file_paths(), self.remote_copied.as_ref()) {
+                    PasteSource::Mac(srcs) => srcs,
+                    PasteSource::Upload(srcs) => return self.upload_to_remote(pane, dest, srcs, cx),
+                    PasteSource::Download(remote, paths) => return self.download_remote_into(remote, paths, dest, cx),
+                    PasteSource::RemoteToRemote => {
+                        return self.set_notice("Paste these in a Mac folder — not from one phone or server to another".into(), cx);
+                    }
+                    PasteSource::Nothing => return self.set_notice("Nothing to paste".into(), cx),
+                };
                 // A paste after ⌘X (same items still on the pasteboard), or
                 // ⌥⌘V, moves; otherwise it copies.
                 let was_cut = self.clipboard_cut.as_ref().is_some_and(|c| {
@@ -27971,5 +28017,19 @@ mod tests {
         assert!(drag.are(&same_in_other_order));
         assert!(!drag.are(&[PathBuf::from("/Internal shared storage/DCIM/a.jpg")]), "a different drop, e.g. from Finder");
         assert!(!drag.are(&[PathBuf::from("/Users/me/a.jpg"), PathBuf::from("/Users/me/b.jpg")]));
+    }
+
+    #[test]
+    fn paste_downloads_copied_phone_items_and_uploads_mac_files_to_a_phone() {
+        let phone = Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() });
+        let phone_items = RemoteItems { remote: phone.clone(), paths: vec![PathBuf::from("/Internal shared storage/DCIM/a.jpg")] };
+        let mac_files = vec![PathBuf::from("/Users/me/song.mp3")];
+
+        assert!(paste_source(false, mac_files.clone(), None) == PasteSource::Mac(mac_files.clone()), "Mac to Mac as before");
+        assert!(paste_source(true, mac_files.clone(), None) == PasteSource::Upload(mac_files.clone()));
+        assert!(paste_source(false, vec![], Some(&phone_items)) == PasteSource::Download(phone, phone_items.paths.clone()));
+        assert!(paste_source(false, mac_files.clone(), Some(&phone_items)) == PasteSource::Mac(mac_files), "files copied in Finder later win");
+        assert!(paste_source(true, vec![], Some(&phone_items)) == PasteSource::RemoteToRemote);
+        assert!(paste_source(false, vec![], None) == PasteSource::Nothing);
     }
 }
