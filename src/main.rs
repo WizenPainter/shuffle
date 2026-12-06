@@ -4195,6 +4195,15 @@ impl Tab {
         self.remote.is_none().then_some(self.current_dir.as_path())
     }
 
+    /// Whether `path` is a folder: from the listing in a phone or server tab
+    /// (the Mac can't stat remote paths), from the disk otherwise.
+    fn is_folder(&self, path: &Path) -> bool {
+        if self.remote.is_none() {
+            return path.is_dir();
+        }
+        self.entries.iter().any(|e| e.is_dir && self.current_dir.join(&e.name) == path)
+    }
+
     /// Turn a phone or server tab into a Mac tab showing `dir`: a fresh start
     /// (the remote's paths mean nothing here), keeping the view and sort order.
     fn leave_remote(&mut self, dir: PathBuf) {
@@ -10469,7 +10478,7 @@ impl Shuffle {
             }
             KeyAction::Open => {
                 if let Some(p) = anchor {
-                    let is_dir = p.is_dir();
+                    let is_dir = self.tab(pane).is_folder(&p);
                     self.open_path(pane, p, is_dir, cx);
                 }
             }
@@ -27883,5 +27892,18 @@ mod tests {
         assert_eq!(tab.history, vec![PathBuf::from("/Users/me/Documents")], "Back must not lead to phone paths");
         assert!(tab.selection.is_empty());
         assert!(tab.view == ViewMode::Icons && tab.sort_key == SortKey::Size, "view and sort stay as chosen");
+    }
+
+    #[test]
+    fn a_phone_folder_counts_as_a_folder_though_the_mac_has_no_such_path() {
+        let mut tab = Tab::new(PathBuf::from("/Internal shared storage/DCIM"));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        tab.entries = vec![entry("Camera", true, 0, None), entry("a.jpg", false, 3, None)];
+
+        assert!(tab.is_folder(Path::new("/Internal shared storage/DCIM/Camera")), "Enter must go into it, not download it");
+        assert!(!tab.is_folder(Path::new("/Internal shared storage/DCIM/a.jpg")));
+
+        let mac = Tab::new(std::env::temp_dir());
+        assert!(mac.is_folder(&std::env::temp_dir()), "a Mac tab asks the disk");
     }
 }
