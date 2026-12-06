@@ -1686,6 +1686,33 @@ impl Render for Settings {
 }
 
 impl Settings {
+    /// One switch per default Favorite; right-click → Remove from Favorites in
+    /// the sidebar turns one off.
+    fn favorite_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let hidden = hidden_favorites();
+        SIDEBAR_FAVORITES
+            .iter()
+            .enumerate()
+            .map(|(i, (label, slug))| {
+                let shown = !hidden.iter().any(|h| h == slug);
+                // The row's own id keeps the switch ids ("tg-fav") apart.
+                div()
+                    .id(("fav-row", i))
+                    .child(toggle_row(
+                        "tg-fav",
+                        &format!("Show {label} in Favorites"),
+                        &display_path(&fav_path(slug)),
+                        shown,
+                        cx.listener(move |_, _: &ClickEvent, _, cx| {
+                            set_favorite_hidden(slug, shown);
+                            cx.refresh_windows();
+                        }),
+                    ))
+                    .into_any_element()
+            })
+            .collect()
+    }
+
     /// The search-window-opacity row: title/description on the left, and on the
     /// right a −/+ stepper around a **typable** value. Click the number to edit
     /// it and just type (e.g. "30" → 30%); Enter/Esc/click-away commit.
@@ -2181,7 +2208,10 @@ impl Settings {
                         }),
                     )
                     .into_any_element(),
-                ],
+                ]
+                .into_iter()
+                .chain(self.favorite_rows(cx))
+                .collect(),
             ),
             settings_section(
                 "Connections",
@@ -3828,6 +3858,8 @@ enum SidebarTarget {
     NavBar(usize),
     /// A mounted volume (USB drive, disk image, network share) → Open / Eject.
     Volume(PathBuf),
+    /// A default Favorite, by slug → Open / Remove from Favorites.
+    Favorite(String),
 }
 
 /// One row in the command palette: a title, a gray subtitle (full path), and
@@ -9352,6 +9384,25 @@ impl Shuffle {
                     ctx_item("Eject", cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.eject_volume(p.clone(), cx);
+                    }))
+                    .into_any_element(),
+                );
+            }
+            SidebarTarget::Favorite(slug) => {
+                let open = fav_path(&slug);
+                items.push(
+                    ctx_item("Open", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.close_sidebar_menu(cx);
+                        this.navigate_to(open.clone(), cx);
+                    }))
+                    .into_any_element(),
+                );
+                items.push(ctx_separator().into_any_element());
+                items.push(
+                    ctx_item("Remove from Favorites", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.close_sidebar_menu(cx);
+                        set_favorite_hidden(&slug, true);
+                        cx.notify();
                     }))
                     .into_any_element(),
                 );
@@ -15065,7 +15116,7 @@ impl Shuffle {
 
         // --- Favorites (Applications, Documents, …) ---
         if self.begin_section(&mut items, "FAVORITES", collapsed, cx) {
-            for (label, slug) in SIDEBAR_FAVORITES {
+            for (label, slug) in shown_favorites(&hidden_favorites()) {
                 let path = fav_path(slug);
                 if !cached_is_dir(&path) {
                     continue;
@@ -15079,6 +15130,7 @@ impl Shuffle {
                     path,
                     current,
                     collapsed,
+                    Some(SidebarTarget::Favorite(slug.to_string())),
                 );
             }
         }
@@ -15220,6 +15272,7 @@ impl Shuffle {
                         p.clone(),
                         current,
                         collapsed,
+                        None,
                     );
                 }
             }
@@ -15230,7 +15283,7 @@ impl Shuffle {
         if !cloud.is_empty() && self.begin_section(&mut items, "CLOUD", collapsed, cx) {
             for (label, path) in cloud {
                 let icon_key = path.to_string_lossy().into_owned();
-                push_nav(&mut items, cx, &mut key, label, icon_key, path, current, collapsed);
+                push_nav(&mut items, cx, &mut key, label, icon_key, path, current, collapsed, None);
             }
         }
 
@@ -17319,6 +17372,7 @@ fn push_nav(
     target: PathBuf,
     current: &Path,
     collapsed: bool,
+    menu: Option<SidebarTarget>,
 ) {
     *key += 1;
     let active = target.as_path() == current;
@@ -17341,7 +17395,13 @@ fn push_nav(
         cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.navigate_to(nav_target.clone(), cx);
         }),
-        |_, _, _| {},
+        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+            if let Some(menu) = &menu {
+                let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+                this.open_sidebar_menu(x, y, menu.clone(), cx);
+                cx.stop_propagation();
+            }
+        }),
     );
     items.push(item.into_any_element());
 }
@@ -20213,6 +20273,37 @@ const SIDEBAR_FAVORITES: &[(&str, &str)] = &[
     ("Music", "music"),
     ("Movies", "movies"),
 ];
+
+thread_local! {
+    static HIDDEN_FAVORITES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+}
+
+/// Slugs of the Favorites the user removed from the sidebar (right-click →
+/// Remove from Favorites; Settings › General › Sidebar shows them again).
+/// Saved as hidden_favorites.txt, one slug per line.
+fn hidden_favorites() -> Vec<String> {
+    HIDDEN_FAVORITES.with(|h| h.borrow_mut().get_or_insert_with(|| read_string_list("hidden_favorites.txt")).clone())
+}
+
+fn set_favorite_hidden(slug: &str, hidden: bool) {
+    let list = with_favorite_hidden(hidden_favorites(), slug, hidden);
+    write_string_list("hidden_favorites.txt", &list);
+    HIDDEN_FAVORITES.with(|h| *h.borrow_mut() = Some(list));
+}
+
+/// `list` with `slug` added (once) or removed.
+fn with_favorite_hidden(mut list: Vec<String>, slug: &str, hidden: bool) -> Vec<String> {
+    list.retain(|s| s != slug);
+    if hidden {
+        list.push(slug.to_string());
+    }
+    list
+}
+
+/// The Favorites to list, in their fixed order, without the hidden ones.
+fn shown_favorites(hidden: &[String]) -> Vec<(&'static str, &'static str)> {
+    SIDEBAR_FAVORITES.iter().copied().filter(|(_, slug)| !hidden.iter().any(|h| h == slug)).collect()
+}
 
 /// The path a favorite/location slug points at (used for navigation and to fetch
 /// the real macOS special-folder icon when no pack overrides it).
@@ -27600,5 +27691,18 @@ mod tests {
             t.push(r, 4, i);
         }
         assert_eq!(t.into_sorted(), vec![(9, 1), (9, 3), (7, 4)]);
+    }
+
+    #[test]
+    fn removed_favorites_drop_out_in_order_and_come_back() {
+        let all: Vec<&str> = shown_favorites(&[]).iter().map(|(_, s)| *s).collect();
+        assert_eq!(all, SIDEBAR_FAVORITES.iter().map(|(_, s)| *s).collect::<Vec<_>>(), "nothing hidden by default");
+        let hidden = with_favorite_hidden(with_favorite_hidden(Vec::new(), "music", true), "movies", true);
+        let hidden = with_favorite_hidden(hidden, "music", true);
+        assert_eq!(hidden, vec!["movies".to_string(), "music".to_string()], "hiding twice keeps one entry");
+        let shown: Vec<&str> = shown_favorites(&hidden).iter().map(|(l, _)| *l).collect();
+        assert_eq!(shown, ["Applications", "Desktop", "Documents", "Downloads", "Pictures"]);
+        let hidden = with_favorite_hidden(hidden, "music", false);
+        assert!(shown_favorites(&hidden).iter().any(|(l, _)| *l == "Music"), "shown again");
     }
 }
