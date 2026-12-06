@@ -43,6 +43,8 @@ use rayon::prelude::*;
 
 mod remote;
 use remote::*;
+mod mtp;
+use mtp::*;
 
 const RECENTS_CAP: usize = 12;
 
@@ -27693,5 +27695,73 @@ mod tests {
         // Default prefs use ~/.ssh config, so the explicit key is left out.
         assert!(prefs().ssh_use_system);
         assert!(!ssh_options(&server.for_connect()).iter().any(|o| o == "-i"));
+    }
+
+    /// A virtual phone (mtp-rs's in-process MTP device) whose one storage,
+    /// "Internal shared storage", is the folder `dir`.
+    fn virtual_phone(name: &str, dir: &Path) -> Remote {
+        let phone = MtpPhone { serial: Some(format!("virtual-{name}")), location: 0, name: "Test phone".into() };
+        mtp_attach_virtual(&phone, dir);
+        Remote::Mtp(phone)
+    }
+
+    #[test]
+    fn a_phone_lists_its_storages_at_the_root_and_their_files_below() {
+        let dir = scratch("mtp-list");
+        fs::create_dir(dir.join("DCIM")).unwrap();
+        fs::write(dir.join("DCIM/a.jpg"), b"jpg").unwrap();
+        fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        let phone = virtual_phone("list", &dir);
+
+        let root = phone.list("/").unwrap();
+        assert_eq!(root.iter().map(|e| (e.name.as_str(), e.is_dir)).collect::<Vec<_>>(), [("Internal shared storage", true)]);
+        let top = phone.list("/Internal shared storage").unwrap();
+        let mut seen: Vec<_> = top.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
+        seen.sort();
+        assert_eq!(seen, [("DCIM", true, 0), ("notes.txt", false, 5)]);
+        let dcim = phone.list("/Internal shared storage/DCIM").unwrap();
+        assert_eq!(dcim.iter().map(|e| (e.name.as_str(), e.size)).collect::<Vec<_>>(), [("a.jpg", 3)]);
+        assert!(phone.list("/Internal shared storage/Nope").is_err());
+    }
+
+    #[test]
+    fn files_and_folders_travel_to_and_from_a_phone() {
+        let dir = scratch("mtp-phone");
+        let local = scratch("mtp-local");
+        fs::create_dir_all(local.join("Album/Live")).unwrap();
+        fs::write(local.join("Album/song.mp3"), vec![7u8; 300_000]).unwrap();
+        fs::write(local.join("Album/Live/encore.mp3"), b"encore").unwrap();
+        let phone = virtual_phone("travel", &dir);
+        let st = "/Internal shared storage";
+
+        phone.make_folder(&format!("{st}/Music")).unwrap();
+        phone.upload(&local.join("Album"), &format!("{st}/Music")).unwrap();
+        assert_eq!(fs::read(dir.join("Music/Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
+        assert_eq!(fs::read(dir.join("Music/Album/Live/encore.mp3")).unwrap(), b"encore");
+
+        // A second upload of the same file is refused instead of overwriting it.
+        let again = phone.upload(&local.join("Album/song.mp3"), &format!("{st}/Music/Album"));
+        assert!(again.unwrap_err().contains("already"), "upload over an existing file must fail");
+
+        let back = scratch("mtp-back");
+        phone.download(&format!("{st}/Music/Album"), &back.join("Album")).unwrap();
+        assert_eq!(fs::read(back.join("Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
+        assert_eq!(fs::read(back.join("Album/Live/encore.mp3")).unwrap(), b"encore");
+
+        phone.make_file(&format!("{st}/Music/empty.txt")).unwrap();
+        assert_eq!(fs::read(dir.join("Music/empty.txt")).unwrap(), b"");
+        phone.rename(&format!("{st}/Music/empty.txt"), &format!("{st}/Music/blank.txt")).unwrap();
+        assert!(dir.join("Music/blank.txt").exists() && !dir.join("Music/empty.txt").exists());
+
+        phone.delete(&format!("{st}/Music/Album")).unwrap();
+        assert!(!dir.join("Music/Album").exists());
+        let names: Vec<_> = phone.list(&format!("{st}/Music")).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["blank.txt"]);
+    }
+
+    #[test]
+    fn a_phone_tab_is_named_after_the_phone() {
+        let phone = Remote::Mtp(MtpPhone { serial: Some("x".into()), location: 0, name: "Pixel 9".into() });
+        assert_eq!(phone.name(), "Pixel 9");
     }
 }

@@ -5136,6 +5136,7 @@ name = "shuffle"
 version = "0.5.5"
 dependencies = [
  "block2",
+ "bytes",
  "chrono",
  "futures",
  "gpui",

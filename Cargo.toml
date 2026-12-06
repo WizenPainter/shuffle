@@ -39,6 +39,8 @@ notify = "8"
 futures = "0.3"
 # Android phones (MTP) over USB, pure Rust on top of nusb: nothing for users to install.
 mtp-rs = "0.41"
+# Byte chunks mtp-rs uploads take.
+bytes = "1"
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVAsset"] }
 objc2-av-kit = { version = "0.3", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
 
