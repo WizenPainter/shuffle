@@ -4215,6 +4215,25 @@ impl Tab {
     }
 }
 
+/// Items picked up in a phone or server tab (dragged). Their paths don't
+/// exist on the Mac, so they are fetched from `remote`, wherever its tab is
+/// by then.
+struct RemoteItems {
+    remote: Remote,
+    paths: Vec<PathBuf>,
+}
+
+impl RemoteItems {
+    /// Whether `paths` are exactly these items (in any order).
+    fn are(&self, paths: &[PathBuf]) -> bool {
+        let mut paths = paths.to_vec();
+        paths.sort();
+        let mut ours = self.paths.clone();
+        ours.sort();
+        paths == ours
+    }
+}
+
 /// A pane: a column in the canvas holding a stack of tabs.
 struct Pane {
     tabs: Vec<Tab>,
@@ -4416,6 +4435,8 @@ struct Shuffle {
     /// A left-press on a draggable row: (pane, path, press position). Promoted to
     /// a native OS drag once the cursor moves past a small threshold.
     drag_candidate: Option<(usize, PathBuf, (f32, f32))>,
+    /// The last drag, when it started in a phone or server tab.
+    remote_drag: Option<RemoteItems>,
     /// Open "Connect to Server" dialog: the URL being typed (None = closed).
     server_dialog: Option<ServerForm>,
     /// First-run SSH prompt (choose ~/.ssh vs. credentials) — shown once.
@@ -4863,6 +4884,7 @@ impl Shuffle {
             watch_dirs: Vec::new(),
             marquee: None,
             drag_candidate: None,
+            remote_drag: None,
             server_dialog: None,
             ssh_ask: false,
             server_history: read_string_list("servers.txt"),
@@ -5725,6 +5747,32 @@ impl Shuffle {
                     }
                     Err(e) => this.remote_error = Some(format!("Download failed: {e}")),
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Copy items on `remote` (files or, from a phone, whole folders) into
+    /// the local folder `dest`, keeping both when a name is taken there. The
+    /// folder watcher refreshes whichever pane shows `dest`.
+    fn download_remote_into(&mut self, remote: Remote, paths: Vec<PathBuf>, dest: PathBuf, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        let remote = remote.for_connect();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    for p in &paths {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        remote.download(&p.to_string_lossy(), &unique_child(&dest, &name))?;
+                    }
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.remote_error = result.err().map(|e| format!("Download failed: {e}"));
                 cx.notify();
             });
         })
@@ -6852,11 +6900,16 @@ impl Shuffle {
         Some(panel.into_any_element())
     }
 
-    /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
-    /// the pane is remote, otherwise move locally. Dropped `ExternalPaths` are
-    /// always local (from Finder or another pane), so remote = upload.
+    /// Handle files dropped onto `dest_dir` in `pane`. A drag that started in a
+    /// phone or server tab downloads into a local pane; any other drop holds
+    /// Mac files, which upload to a remote pane and move into a local one.
     fn drop_files(&mut self, pane: usize, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
-        if self.tab(pane).remote.is_some() {
+        let from_remote = self.remote_drag.take_if(|drag| drag.are(&srcs));
+        if let Some(drag) = from_remote {
+            if self.tab(pane).remote.is_none() {
+                self.download_remote_into(drag.remote, srcs, dest_dir, cx);
+            }
+        } else if self.tab(pane).remote.is_some() {
             let locals: Vec<PathBuf> = srcs.into_iter().filter(|p| p.exists()).collect();
             if !locals.is_empty() {
                 self.upload_to_remote(pane, dest_dir, locals, cx);
@@ -13019,6 +13072,7 @@ impl Shuffle {
             vec![path.clone()]
         };
         paths.sort();
+        self.remote_drag = self.tab(pane).remote.clone().map(|remote| RemoteItems { remote, paths: paths.clone() });
 
         if let Some(view) = ns_view_ptr(window) {
             start_os_file_drag(view, &paths);
@@ -27905,5 +27959,17 @@ mod tests {
 
         let mac = Tab::new(std::env::temp_dir());
         assert!(mac.is_folder(&std::env::temp_dir()), "a Mac tab asks the disk");
+    }
+
+    #[test]
+    fn a_drop_is_recognised_as_the_phone_drag_that_started_it() {
+        let drag = RemoteItems {
+            remote: Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }),
+            paths: vec![PathBuf::from("/Internal shared storage/DCIM/a.jpg"), PathBuf::from("/Internal shared storage/DCIM/b.jpg")],
+        };
+        let same_in_other_order = [PathBuf::from("/Internal shared storage/DCIM/b.jpg"), PathBuf::from("/Internal shared storage/DCIM/a.jpg")];
+        assert!(drag.are(&same_in_other_order));
+        assert!(!drag.are(&[PathBuf::from("/Internal shared storage/DCIM/a.jpg")]), "a different drop, e.g. from Finder");
+        assert!(!drag.are(&[PathBuf::from("/Users/me/a.jpg"), PathBuf::from("/Users/me/b.jpg")]));
     }
 }
