@@ -4188,6 +4188,12 @@ impl Tab {
             remote: None,
         }
     }
+
+    /// The Mac folder this tab shows, for the sidebar to highlight. A remote
+    /// tab's paths are on the server or phone, so they match no sidebar row.
+    fn sidebar_folder(&self) -> Option<&Path> {
+        self.remote.is_none().then_some(self.current_dir.as_path())
+    }
 }
 
 /// A pane: a column in the canvas holding a stack of tabs.
@@ -4433,6 +4439,8 @@ struct Shuffle {
     drop_hover: Option<(usize, Option<usize>)>,
     /// Last SFTP error (connection/listing), shown as a banner until cleared.
     remote_error: Option<String>,
+    /// Android phones (MTP) plugged in over USB, listed under Devices.
+    phones: Vec<MtpPhone>,
     /// Waterfall sidebar tree: which folders are expanded, their cached child
     /// subfolders, and which are being loaded (to avoid duplicate reads).
     waterfall_expanded: HashSet<PathBuf>,
@@ -4619,6 +4627,25 @@ impl Shuffle {
                         break;
                     }
                 }
+            }
+        })
+        .detach();
+        // Phones come and go over USB without touching /Volumes. Listing USB
+        // devices reads the IOKit registry only; no session is opened. As often
+        // as the sidebar rescans drives.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let phones = cx.background_spawn(async { mtp_phones() }).await;
+                let changed = this.update(cx, |this, cx| {
+                    if this.phones != phones {
+                        this.phones = phones;
+                        cx.notify();
+                    }
+                });
+                if changed.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
             }
         })
         .detach();
@@ -4839,6 +4866,7 @@ impl Shuffle {
             hovered: None,
             drop_hover: None,
             remote_error: None,
+            phones: Vec::new(),
             waterfall_expanded: HashSet::new(),
             waterfall_children: HashMap::new(),
             waterfall_pending: HashSet::new(),
@@ -8009,10 +8037,12 @@ impl Shuffle {
         nodes
     }
 
-    /// The right-click menu for a remote (SFTP) tab: only actions that work
-    /// over the network.
+    /// The right-click menu for a remote tab (SFTP server or phone): only
+    /// actions that work there.
     fn menu_nodes_remote(&self, pane: usize, target: Option<(PathBuf, bool)>) -> Vec<MenuNode> {
         let mut nodes: Vec<MenuNode> = Vec::new();
+        // Phone downloads copy folders whole (DCIM, a camera folder); SFTP's only files.
+        let on_phone = matches!(self.tab(pane).remote, Some(Remote::Mtp(_)));
         if let Some((path, is_dir)) = target {
             let p = path.clone();
             let label = if is_dir { "Open" } else { "Open (Download)" };
@@ -8020,7 +8050,7 @@ impl Shuffle {
                 this.close_context_menu(cx);
                 this.open_path(pane, p.clone(), is_dir, cx);
             }));
-            if !is_dir {
+            if !is_dir || on_phone {
                 let p = path.clone();
                 nodes.push(mi("Download to Downloads", move |this, _, cx| {
                     this.close_context_menu(cx);
@@ -8040,7 +8070,8 @@ impl Shuffle {
             }));
             nodes.push(MenuNode::Sep);
             let p = path.clone();
-            nodes.push(mi_danger("Delete from Server", Some("⌫"), move |this, _, cx| {
+            let delete_label = if on_phone { "Delete from Phone" } else { "Delete from Server" };
+            nodes.push(mi_danger(delete_label, Some("⌫"), move |this, _, cx| {
                 this.close_context_menu(cx);
                 this.confirm_delete = Some((pane, vec![p.clone()]));
                 this.delete_permanent = false;
@@ -12180,6 +12211,24 @@ impl Shuffle {
         self.reload_pane(pane, cx);
     }
 
+    /// Open a phone's storages in a new tab of the active pane. The listing
+    /// opens the MTP session; a locked phone shows its error in the banner.
+    fn open_phone(&mut self, phone: MtpPhone, cx: &mut Context<Self>) {
+        let pane = self.active_pane;
+        let mut tab = Tab::new(home_dir()); // temporary local dir; replaced below
+        tab.remote = Some(Remote::Mtp(phone));
+        tab.current_dir = PathBuf::from("/");
+        tab.deepest = Some(PathBuf::from("/"));
+        tab.history = vec![PathBuf::from("/")];
+        tab.hist_pos = 0;
+        tab.entries.clear();
+        let p = self.pane_mut(pane);
+        p.tabs.push(tab);
+        p.active = p.tabs.len() - 1;
+        self.remote_error = None;
+        self.reload_pane(pane, cx);
+    }
+
     /// Connect to a saved SFTP server: open a new tab, resolve the remote home
     /// directory in the background, and browse it. Errors surface in the banner.
     fn connect_sftp(&mut self, server: SftpServer, cx: &mut Context<Self>) {
@@ -15019,7 +15068,7 @@ impl Shuffle {
     }
 
     fn render_sidebar(&self, cx: &Context<Self>) -> impl IntoElement {
-        let current = self.active_tab().current_dir.clone();
+        let current = self.active_tab().sidebar_folder().map(Path::to_path_buf).unwrap_or_default();
         let current = current.as_path();
         let collapsed = prefs().sidebar_collapsed;
         let mut items: Vec<AnyElement> = Vec::new();
@@ -15078,6 +15127,9 @@ impl Shuffle {
             push_nav(&mut items, cx, &mut key, label, icon_key, path, current, collapsed);
             for (label, path) in locations.devices {
                 push_volume_nav(&mut items, cx, &mut key, label, path, current, collapsed);
+            }
+            for phone in &self.phones {
+                push_phone_nav(&mut items, cx, &mut key, phone.clone(), collapsed);
             }
         }
 
@@ -17337,6 +17389,26 @@ fn push_nav(
         collapsed,
         cx.listener(move |this, _: &ClickEvent, _, cx| {
             this.navigate_to(nav_target.clone(), cx);
+        }),
+        |_, _, _| {},
+    );
+    items.push(item.into_any_element());
+}
+
+/// A phone's sidebar row: click opens its storages in a new tab.
+fn push_phone_nav(items: &mut Vec<AnyElement>, cx: &Context<Shuffle>, key: &mut usize, phone: MtpPhone, collapsed: bool) {
+    *key += 1;
+    let label = phone.name.clone();
+    let icon = div().w(px(16.0)).flex().justify_center().child("📱").into_any_element();
+    let item = nav_item(
+        label.clone(),
+        format!("{label}\nAndroid phone (MTP) on USB"),
+        icon,
+        *key,
+        false,
+        collapsed,
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_phone(phone.clone(), cx);
         }),
         |_, _, _| {},
     );
@@ -27763,5 +27835,13 @@ mod tests {
     fn a_phone_tab_is_named_after_the_phone() {
         let phone = Remote::Mtp(MtpPhone { serial: Some("x".into()), location: 0, name: "Pixel 9".into() });
         assert_eq!(phone.name(), "Pixel 9");
+    }
+
+    #[test]
+    fn a_phone_tab_at_its_root_does_not_light_up_the_boot_disk() {
+        let mut tab = Tab::new(PathBuf::from("/"));
+        assert_eq!(tab.sidebar_folder(), Some(Path::new("/")));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        assert_eq!(tab.sidebar_folder(), None, "a phone's `/` is not the Mac's `/`");
     }
 }
