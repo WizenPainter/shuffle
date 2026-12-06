@@ -41,6 +41,9 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSFileManager, NSObject, NSString, NSURL};
 use rayon::prelude::*;
 
+mod remote;
+use remote::*;
+
 const RECENTS_CAP: usize = 12;
 
 // Menu-bar actions. OpenSettings/Quit are app-level; the rest are dispatched to
@@ -4135,7 +4138,7 @@ struct Tab {
     col_sigs: HashMap<PathBuf, DirSig>,
     /// When `Some`, this tab browses a remote SFTP server; `current_dir` is a
     /// remote absolute path on that host. `None` = a normal local tab.
-    remote: Option<SftpServer>,
+    remote: Option<Remote>,
 }
 
 impl Tab {
@@ -5295,7 +5298,7 @@ impl Shuffle {
     /// Load a remote SFTP directory listing on a background thread, then swap
     /// it in if the tab is still on that path.
     fn reload_remote_pane(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let dir = self.tab(pane).current_dir.clone();
@@ -5306,12 +5309,11 @@ impl Shuffle {
         // Show a placeholder (empty) immediately; the listing arrives async.
         self.tab_mut(pane).entries.clear();
         cx.notify();
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let p = path.clone();
             let result = cx
-                .background_spawn(async move { sftp_list(&s, &p, use_system) })
+                .background_spawn(async move { remote.list(&p) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if pane >= this.panes.len()
@@ -5386,23 +5388,22 @@ impl Shuffle {
     /// Make a new folder (or empty file) on the remote server; the new item is
     /// selected when the listing refreshes (press Enter to rename it).
     fn new_remote_item(&mut self, pane: usize, is_dir: bool, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let base = if is_dir { "untitled folder" } else { "untitled file" };
         let name = self.unique_remote_name(pane, base);
         let path = self.tab(pane).current_dir.join(&name);
         let remote_path = path.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let rp = remote_path.clone();
             let r = cx
                 .background_spawn(async move {
                     if is_dir {
-                        sftp_mkdir(&s, &rp, use_system)
+                        remote.make_folder(&rp)
                     } else {
-                        sftp_touch(&s, &rp, use_system)
+                        remote.make_file(&rp)
                     }
                 })
                 .await;
@@ -5429,16 +5430,16 @@ impl Shuffle {
 
     /// Upload local file(s) into a remote directory on `pane`.
     fn upload_to_remote(&mut self, pane: usize, remote_dir: PathBuf, locals: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let dir = remote_dir.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         self.run_remote(
             pane,
             move || {
                 for local in &locals {
-                    sftp_upload(&server, local, &dir, use_system)?;
+                    remote.upload(local, &dir)?;
                 }
                 Ok(())
             },
@@ -5646,7 +5647,7 @@ impl Shuffle {
         open_after: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let name = remote_path
@@ -5655,22 +5656,14 @@ impl Shuffle {
             .unwrap_or_else(|| "download".into());
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
         let local = unique_child(&dest_dir, &name);
-        let remote = remote_path.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
+        let path = remote_path.to_string_lossy().into_owned();
+        let remote = remote.for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
-            let r = remote.clone();
             let l = local.clone();
             let result = cx
                 .background_spawn(async move {
                     let _ = fs::create_dir_all(l.parent().unwrap_or(&l));
-                    // sftp `get "remote" "local"`.
-                    let script = format!(
-                        "get \"{}\" \"{}\"",
-                        r.replace('"', ""),
-                        l.to_string_lossy().replace('"', "")
-                    );
-                    sftp_batch(&s, &script, use_system).map(|_| l)
+                    remote.download(&path, &l).map(|_| l)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -5715,15 +5708,14 @@ impl Shuffle {
                 tab.selection.clear();
                 tab.anchor = None;
             }
-            if let Some(server) = self.tab(pane).remote.clone() {
-                let use_system = prefs().ssh_use_system;
+            if let Some(remote) = self.tab(pane).remote.as_ref().map(Remote::for_connect) {
                 let remote_paths: Vec<String> =
                     paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 self.run_remote(
                     pane,
                     move || {
                         for rp in &remote_paths {
-                            sftp_delete(&server, rp, use_system)?;
+                            remote.delete(rp)?;
                         }
                         Ok(())
                     },
@@ -6897,14 +6889,13 @@ impl Shuffle {
                         return;
                     }
                     // Remote rename runs over SFTP on a background thread.
-                    if let Some(server) = self.tab(r.pane).remote.clone() {
-                        let use_system = prefs().ssh_use_system;
+                    if let Some(remote) = self.tab(r.pane).remote.as_ref().map(Remote::for_connect) {
                         let from = r.path.to_string_lossy().into_owned();
                         let to = dest.to_string_lossy().into_owned();
                         let pane = r.pane;
                         self.run_remote(
                             pane,
-                            move || sftp_rename(&server, &from, &to, use_system),
+                            move || remote.rename(&from, &to),
                             cx,
                         );
                         cx.notify();
@@ -12193,7 +12184,7 @@ impl Shuffle {
         // Open a placeholder remote tab in the active pane immediately.
         let pane = self.active_pane;
         let mut tab = Tab::new(home_dir()); // temporary local dir; replaced below
-        tab.remote = Some(server.clone());
+        tab.remote = Some(Remote::Sftp(server.clone()));
         tab.current_dir = PathBuf::from("/");
         tab.history = vec![PathBuf::from("/")];
         tab.hist_pos = 0;
@@ -12206,11 +12197,10 @@ impl Shuffle {
         self.remote_error = None;
         cx.notify();
 
-        let use_system = prefs().ssh_use_system;
+        let remote = Remote::Sftp(server.clone()).for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let home = cx
-                .background_spawn(async move { sftp_home(&s, use_system) })
+                .background_spawn(async move { remote.home() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if pane >= this.panes.len() || tab_ix >= this.panes[pane].tabs.len() {
@@ -13296,7 +13286,7 @@ impl Shuffle {
         if !prefs().preview || lookup_preview(&remote_path).is_some() {
             return;
         }
-        let Some(server) = self.active_tab().remote.clone() else {
+        let Some(remote) = self.active_tab().remote.clone() else {
             return;
         };
         // Only fetch types worth previewing.
@@ -13310,10 +13300,9 @@ impl Shuffle {
             cx.notify();
             return;
         }
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         let want_pdf = is_pdf(&remote_path);
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let rp = remote_path.clone();
             let built = cx
                 .background_spawn(async move {
@@ -13322,10 +13311,7 @@ impl Shuffle {
                         let _ = fs::create_dir_all(parent);
                     }
                     // Fetch a fresh copy (the remote file may have changed).
-                    let r = rp.to_string_lossy().replace('"', "");
-                    let l = local.to_string_lossy().replace('"', "");
-                    let script = format!("get \"{r}\" \"{l}\"");
-                    match sftp_batch(&s, &script, use_system) {
+                    match remote.download(&rp.to_string_lossy(), &local) {
                         Ok(_) => {
                             let img = build_preview(&local);
                             let pdf = if want_pdf { render_pdf_page(&local, 0) } else { None };
@@ -15664,7 +15650,7 @@ impl Shuffle {
 
         // A remote tab's root is the server, not the local disk.
         let root_label = match &tab.remote {
-            Some(s) => s.name.clone(),
+            Some(r) => r.name(),
             None => "Macintosh HD".to_string(),
         };
         let mut segs: Vec<AnyElement> = Vec::new();
@@ -15962,7 +15948,7 @@ impl Shuffle {
             // A remote tab at its root shows the server name, not "Macintosh HD".
             let label = match &tab.remote {
                 _ if tab.settings => "⚙ Settings".to_string(),
-                Some(s) if tab.current_dir == Path::new("/") => s.name.clone(),
+                Some(r) if tab.current_dir == Path::new("/") => r.name(),
                 _ => path_label(&tab.current_dir),
             };
             let drag_label = label.clone();
@@ -20834,6 +20820,18 @@ struct SftpServer {
 }
 
 impl SftpServer {
+    /// This server as the ssh/sftp calls should use it: in "use my ~/.ssh
+    /// config" mode (the default) its in-app key is left out. Reads the
+    /// thread-local prefs, so call it on the main thread before handing the
+    /// server to a background task.
+    fn for_connect(&self) -> SftpServer {
+        let mut s = self.clone();
+        if prefs().ssh_use_system {
+            s.key.clear();
+        }
+        s
+    }
+
     /// The `[user@]host` target passed to ssh/sftp.
     fn target(&self) -> String {
         if self.user.trim().is_empty() {
@@ -21161,8 +21159,8 @@ fn ssh_control_path(s: &SftpServer) -> PathBuf {
 
 /// Common `ssh`/`sftp` options for a server: multiplexing, non-interactive
 /// (fail fast instead of hanging on a password prompt), trust-on-first-use host
-/// keys, and an explicit key when in "configure in-app" mode.
-fn ssh_options(s: &SftpServer, use_system: bool) -> Vec<String> {
+/// keys, and the server's explicit key if it has one (see `for_connect`).
+fn ssh_options(s: &SftpServer) -> Vec<String> {
     let cp = ssh_control_path(s);
     let mut o = vec![
         "-o".into(),
@@ -21187,7 +21185,7 @@ fn ssh_options(s: &SftpServer, use_system: bool) -> Vec<String> {
         o.push("ControlPersist=120".into());
         o.push("-o".into());
         o.push("BatchMode=yes".into());
-        if !use_system && !s.key.trim().is_empty() {
+        if !s.key.trim().is_empty() {
             o.push("-o".into());
             o.push("IdentitiesOnly=yes".into());
             o.push("-i".into());
@@ -21204,10 +21202,10 @@ fn shell_quote(s: &str) -> String {
 
 /// Run a shell command over ssh on `server` (reusing the multiplexed
 /// connection). Used for operations sftp lacks (recursive delete, touch).
-fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<String, String> {
+fn ssh_exec(server: &SftpServer, remote_cmd: &str) -> Result<String, String> {
     ensure_master(server)?;
     let mut cmd = Command::new("ssh");
-    for opt in ssh_options(server, use_system) {
+    for opt in ssh_options(server) {
         cmd.arg(opt);
     }
     if server.port != 0 {
@@ -21230,14 +21228,13 @@ fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<S
 }
 
 /// Run a batch of sftp commands against `server`, returning stdout on success.
-/// `use_system` selects auth mode (delegate to ~/.ssh vs. explicit key).
-fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<String, String> {
+fn sftp_batch(server: &SftpServer, script: &str) -> Result<String, String> {
     use std::io::Write;
     // Password servers: make sure the authenticated master is up first.
     ensure_master(server)?;
     let mut cmd = Command::new("sftp");
     cmd.arg("-b").arg("-"); // read commands from stdin
-    for opt in ssh_options(server, use_system) {
+    for opt in ssh_options(server) {
         cmd.arg(opt);
     }
     if server.port != 0 {
@@ -21267,8 +21264,8 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
 }
 
 /// The server's default remote directory (the login home), via `sftp pwd`.
-fn sftp_home(server: &SftpServer, use_system: bool) -> Result<String, String> {
-    let out = sftp_batch(server, "pwd", use_system)?;
+fn sftp_home(server: &SftpServer) -> Result<String, String> {
+    let out = sftp_batch(server, "pwd")?;
     // sftp prints: "Remote working directory: /home/user"
     for line in out.lines() {
         if let Some(p) = line.split_once("working directory:") {
@@ -21282,24 +21279,23 @@ fn sftp_home(server: &SftpServer, use_system: bool) -> Result<String, String> {
 }
 
 /// List a remote directory, returning entries parsed from sftp's `ls -l`.
-fn sftp_list(server: &SftpServer, path: &str, use_system: bool) -> Result<Vec<Entry>, String> {
+fn sftp_list(server: &SftpServer, path: &str) -> Result<Vec<Entry>, String> {
     // Quote the path so spaces work; sftp treats the argument as a glob-free path.
     let script = format!("ls -la \"{}\"", path.replace('"', ""));
-    let out = sftp_batch(server, &script, use_system)?;
+    let out = sftp_batch(server, &script)?;
     Ok(parse_sftp_ls(&out))
 }
 
 /// Create a remote directory.
-fn sftp_mkdir(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    sftp_batch(server, &format!("mkdir \"{}\"", path.replace('"', "")), use_system).map(|_| ())
+fn sftp_mkdir(server: &SftpServer, path: &str) -> Result<(), String> {
+    sftp_batch(server, &format!("mkdir \"{}\"", path.replace('"', ""))).map(|_| ())
 }
 
 /// Rename/move a remote path (same server).
-fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system: bool) -> Result<(), String> {
+fn sftp_rename(server: &SftpServer, from: &str, to: &str) -> Result<(), String> {
     sftp_batch(
         server,
         &format!("rename \"{}\" \"{}\"", from.replace('"', ""), to.replace('"', "")),
-        use_system,
     )
     .map(|_| ())
 }
@@ -21309,7 +21305,6 @@ fn sftp_upload(
     server: &SftpServer,
     local: &Path,
     remote_dir: &str,
-    use_system: bool,
 ) -> Result<(), String> {
     let l = local.to_string_lossy().replace('"', "");
     let name = local
@@ -21318,17 +21313,27 @@ fn sftp_upload(
         .unwrap_or_default();
     let dest = format!("{}/{}", remote_dir.trim_end_matches('/'), name).replace('"', "");
     let recurse = if local.is_dir() { "-r " } else { "" };
-    sftp_batch(server, &format!("put {recurse}\"{l}\" \"{dest}\""), use_system).map(|_| ())
+    sftp_batch(server, &format!("put {recurse}\"{l}\" \"{dest}\"")).map(|_| ())
+}
+
+/// Download a remote file to `local` (sftp `get`).
+fn sftp_download(server: &SftpServer, remote: &str, local: &Path) -> Result<(), String> {
+    let script = format!(
+        "get \"{}\" \"{}\"",
+        remote.replace('"', ""),
+        local.to_string_lossy().replace('"', "")
+    );
+    sftp_batch(server, &script).map(|_| ())
 }
 
 /// Permanently delete a remote path (files or folders, recursively) via ssh.
-fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    ssh_exec(server, &format!("rm -rf {}", shell_quote(path)), use_system).map(|_| ())
+fn sftp_delete(server: &SftpServer, path: &str) -> Result<(), String> {
+    ssh_exec(server, &format!("rm -rf {}", shell_quote(path))).map(|_| ())
 }
 
 /// Create an empty remote file via ssh `touch`.
-fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    ssh_exec(server, &format!("touch {}", shell_quote(path)), use_system).map(|_| ())
+fn sftp_touch(server: &SftpServer, path: &str) -> Result<(), String> {
+    ssh_exec(server, &format!("touch {}", shell_quote(path))).map(|_| ())
 }
 
 /// Parse sftp `ls -l` output into entries. Lines look like:
@@ -25948,11 +25953,11 @@ fn main() {
             eprintln!("(password mode: stored in Keychain, using expect+ControlMaster)");
         }
         let path = args.get(3).cloned().unwrap_or_else(|| ".".into());
-        match sftp_home(&srv, true) {
+        match sftp_home(&srv) {
             Ok(h) => eprintln!("home: {h}"),
             Err(e) => eprintln!("home error: {e}"),
         }
-        match sftp_list(&srv, &path, true) {
+        match sftp_list(&srv, &path) {
             Ok(es) => {
                 eprintln!("{} entries:", es.len());
                 for e in es.iter().take(20) {
@@ -25995,7 +26000,7 @@ fn main() {
         let r = remote.to_string_lossy().replace('"', "");
         let l = local.to_string_lossy().replace('"', "");
         eprintln!("fetching {r} -> {l}");
-        match sftp_batch(&srv, &format!("get \"{r}\" \"{l}\""), true) {
+        match sftp_batch(&srv, &format!("get \"{r}\" \"{l}\"")) {
             Ok(_) => {
                 let bytes = fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
                 eprintln!("downloaded {bytes} bytes");
@@ -27675,5 +27680,18 @@ mod tests {
         let (devices, shares) = split_local_volumes(vols, |p| p.ends_with("STICK"));
         assert_eq!(devices, [("STICK".to_string(), PathBuf::from("/Volumes/STICK"))]);
         assert_eq!(shares, [("NAS".to_string(), PathBuf::from("/Volumes/NAS"))]);
+    }
+
+    #[test]
+    fn ssh_mode_drops_the_in_app_key_before_connecting() {
+        let server = SftpServer {
+            host: "example.org".into(),
+            key: "/keys/id_test".into(),
+            ..Default::default()
+        };
+        assert!(ssh_options(&server).contains(&"/keys/id_test".to_string()));
+        // Default prefs use ~/.ssh config, so the explicit key is left out.
+        assert!(prefs().ssh_use_system);
+        assert!(!ssh_options(&server.for_connect()).iter().any(|o| o == "-i"));
     }
 }
