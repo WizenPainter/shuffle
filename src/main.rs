@@ -4194,6 +4194,16 @@ impl Tab {
     fn sidebar_folder(&self) -> Option<&Path> {
         self.remote.is_none().then_some(self.current_dir.as_path())
     }
+
+    /// Turn a phone or server tab into a Mac tab showing `dir`: a fresh start
+    /// (the remote's paths mean nothing here), keeping the view and sort order.
+    fn leave_remote(&mut self, dir: PathBuf) {
+        let mut local = Tab::new(dir);
+        local.view = self.view;
+        local.sort_key = self.sort_key;
+        local.sort_asc = self.sort_asc;
+        *self = local;
+    }
 }
 
 /// A pane: a column in the canvas holding a stack of tabs.
@@ -11571,7 +11581,18 @@ impl Shuffle {
 
     /// Navigate the active pane (used by the palette).
     fn navigate_to(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.navigate_in(self.active_pane, dir, cx);
+        let pane = self.active_pane;
+        // `dir` is a Mac folder (sidebar, toolbar, palette): a phone or server
+        // tab would look for it on the remote, so it becomes a Mac tab instead.
+        if self.tab(pane).remote.is_some() {
+            if dir.is_dir() {
+                self.tab_mut(pane).leave_remote(dir);
+                self.remote_error = None;
+                self.reload_pane(pane, cx);
+            }
+            return;
+        }
+        self.navigate_in(pane, dir, cx);
     }
 
     /// Go to the previous directory in a pane's history (the back arrow).
@@ -27843,5 +27864,24 @@ mod tests {
         assert_eq!(tab.sidebar_folder(), Some(Path::new("/")));
         tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
         assert_eq!(tab.sidebar_folder(), None, "a phone's `/` is not the Mac's `/`");
+    }
+
+    #[test]
+    fn a_phone_tab_sent_to_a_mac_folder_becomes_a_mac_tab() {
+        let mut tab = Tab::new(PathBuf::from("/Internal shared storage/DCIM"));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        tab.history.push(PathBuf::from("/Internal shared storage/DCIM/Camera"));
+        tab.hist_pos = 1;
+        tab.selection.insert(PathBuf::from("/Internal shared storage/DCIM/Camera/a.jpg"));
+        tab.view = ViewMode::Icons;
+        tab.sort_key = SortKey::Size;
+
+        tab.leave_remote(PathBuf::from("/Users/me/Documents"));
+
+        assert!(tab.remote.is_none());
+        assert_eq!(tab.current_dir, PathBuf::from("/Users/me/Documents"));
+        assert_eq!(tab.history, vec![PathBuf::from("/Users/me/Documents")], "Back must not lead to phone paths");
+        assert!(tab.selection.is_empty());
+        assert!(tab.view == ViewMode::Icons && tab.sort_key == SortKey::Size, "view and sort stay as chosen");
     }
 }
