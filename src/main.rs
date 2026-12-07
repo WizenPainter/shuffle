@@ -17162,9 +17162,8 @@ impl Shuffle {
                                                     this.open_context_menu(pane, x, y, None, cx);
                                                 }),
                                             )
-                                            // Press on blank space, or on a row's
-                                            // Kind/Date/Size area (only the name
-                                            // cell stops propagation), → start a
+                                            // Press on blank space (not on a row,
+                                            // which arms a file drag) → start a
                                             // marquee. Skip modified presses so
                                             // Cmd/Shift-click keep their toggle /
                                             // range-extend meaning (a marquee
@@ -17175,7 +17174,7 @@ impl Shuffle {
                                                     if ev.modifiers.platform || ev.modifiers.shift {
                                                         return;
                                                     }
-                                                    // A press on a row's NAME cell armed a
+                                                    // A press on a row armed a
                                                     // file drag (runs first, it's deeper);
                                                     // that gesture is a click-or-drag, never
                                                     // a marquee. drag_candidate is cleared on
@@ -20939,14 +20938,15 @@ fn file_row(
         // Instant press feedback (the click action lands on mouse-up).
         .active(|s| s.bg(rgb(t.selected)))
         .on_hover(on_hover_row)
+        // A press anywhere on the row (any column) arms a file drag: moving
+        // past the threshold drags the row, or the whole selection when the
+        // row is part of it. A marquee starts from the blank area below the
+        // rows (or with nothing under the cursor).
+        .on_mouse_down(MouseButton::Left, on_press)
         // Name (icon + label). Long names truncate with an ellipsis. Only this
         // cell is the "drop into this folder" target — dropping further along
         // the row (Kind/Date/Size) falls through to the pane and lands in the
-        // current directory instead, like Finder. It's also the only cell whose
-        // press starts a FILE drag (candidate promoted to a native OS drag on
-        // move); presses on Kind/Date/Size fall through to the list behind, so
-        // a rubber-band marquee can start from a row's non-name area even in a
-        // folder whose rows fill the whole viewport — like Finder.
+        // current directory instead, like Finder.
         .child(
             div()
                 .flex_none()
@@ -20955,7 +20955,6 @@ fn file_row(
                 .items_center()
                 .gap_2()
                 .pr_2()
-                .on_mouse_down(MouseButton::Left, on_press)
                 .when(accept_drop, |c| c.rounded_sm().on_drop(on_drop_file))
                 .when(drop_hilite, |c| c.bg(rgb(theme().selected)))
                 .child(
