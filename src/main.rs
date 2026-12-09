@@ -6376,7 +6376,7 @@ impl Shuffle {
 
     /// The slim status bar under the panes: shortcut hint, clipboard state,
     /// and what's selected (with its size) — like Strata's footer.
-    fn render_footer(&self, cx: &Context<Self>) -> AnyElement {
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let t = theme();
         let pane = self.active_pane;
         let tab = self.tab(pane);
@@ -6384,6 +6384,13 @@ impl Shuffle {
         let sel = tab.selection.len();
         let summary = if tab.settings {
             "Settings".to_string()
+        } else if sel == 0 && tab.remote.is_none() {
+            let dir = tab.current_dir.clone();
+            let size = folder_size_lookup(&dir);
+            if size.is_none() {
+                self.ensure_folder_size(dir, cx);
+            }
+            folder_status(total, size)
         } else if sel == 0 {
             items_label(total)
         } else {
@@ -19301,6 +19308,15 @@ fn transfer_done_label(kind: TransferKind, count: usize) -> String {
     format!("{verb} {}", items_label(count))
 }
 
+/// The status-bar text for a folder with nothing selected: its item count and,
+/// once the background walk has summed it, the size of everything below it.
+fn folder_status(items: usize, total_size: Option<u64>) -> String {
+    match total_size {
+        Some(bytes) if bytes != u64::MAX => format!("{}, {}", items_label(items), format_size(false, bytes)),
+        _ => items_label(items),
+    }
+}
+
 // --- no-clobber primitives (macOS) ---
 
 /// Prefix of staged, not-yet-published copies.
@@ -28379,5 +28395,13 @@ mod tests {
         let (devices, shares) = split_local_volumes(vols, |p| p.ends_with("STICK"));
         assert_eq!(devices, [("STICK".to_string(), PathBuf::from("/Volumes/STICK"))]);
         assert_eq!(shares, [("NAS".to_string(), PathBuf::from("/Volumes/NAS"))]);
+    }
+
+    #[test]
+    fn folder_status_shows_count_and_total_size_once_known() {
+        assert_eq!(folder_status(3, Some(2_500_000)), "3 items, 2.5 MB");
+        assert_eq!(folder_status(1, None), "1 item");
+        // Past the walk cap the total is unknown, so only the count shows.
+        assert_eq!(folder_status(5, Some(u64::MAX)), "5 items");
     }
 }
