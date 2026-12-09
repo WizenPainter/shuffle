@@ -119,6 +119,17 @@ const fn clamp8(x: u32) -> u32 {
     }
 }
 
+/// Selected file rows in themes that don't pick their own colour, as in
+/// Windows Explorer: light blue on light backgrounds, dark blue on dark ones.
+const SELECTION_BLUE_LIGHT: u32 = 0xcce8ff;
+const SELECTION_BLUE_DARK: u32 = 0x264f78;
+
+/// The selection blue that suits background `bg`.
+const fn selection_blue(bg: u32) -> u32 {
+    let (r, g, b) = ((bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff);
+    if r * 299 + g * 587 + b * 114 > 128 * 1000 { SELECTION_BLUE_LIGHT } else { SELECTION_BLUE_DARK }
+}
+
 /// Scale every channel of an 0xRRGGBB color by `num/den` (lighten if >1, darken
 /// if <1), clamping each channel. Used to derive coherent shades from one base.
 const fn scale(c: u32, num: u32, den: u32) -> u32 {
@@ -143,7 +154,7 @@ const fn dark_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 7, 10),
         text_dim: scale(text, 5, 10),
         accent,
-        row_selected: scale(bg, 19, 10),
+        row_selected: SELECTION_BLUE_DARK,
         row_selected_text: None,
     }
 }
@@ -163,7 +174,7 @@ const fn light_theme(bg: u32, text: u32, accent: u32) -> Theme {
         text_muted: scale(text, 13, 10),
         text_dim: scale(text, 16, 10),
         accent,
-        row_selected: scale(bg, 84, 100),
+        row_selected: SELECTION_BLUE_LIGHT,
         row_selected_text: None,
     }
 }
@@ -26542,7 +26553,7 @@ fn parse_theme(s: &str) -> Option<Theme> {
         .collect();
     // 11 colors: saved before the selected-row fields existed.
     let (row_selected, row_selected_text) = match v.len() {
-        11 => (v[4], None),
+        11 => (selection_blue(v[0]), None),
         12 => (v[11], None),
         13 => (v[11], Some(v[12])),
         _ => return None,
@@ -28746,10 +28757,10 @@ mod tests {
     }
 
     #[test]
-    fn theme_file_from_before_row_fields_keeps_old_look() {
+    fn dark_theme_file_from_before_row_fields_selects_in_dark_blue() {
         let old = "1e1e22\n17171a\n2f2f3a\n2a2a30\n33334a\n303036\n3a3a44\nf0f0f4\n8a8a92\n6b6b73\n7aa2f7\n";
         let t = parse_theme(old).unwrap();
-        assert_eq!(t.row_selected, t.selected);
+        assert_eq!(t.row_selected, SELECTION_BLUE_DARK);
         assert_eq!(t.row_selected_text, None);
         assert_eq!(t.row_text(true, t.accent), t.accent);
     }
@@ -28761,5 +28772,17 @@ mod tests {
             assert_eq!(t.row_text(true, t.accent), 0xffffff);
             assert_eq!(t.row_text(false, t.accent), t.accent);
         }
+    }
+
+    #[test]
+    fn light_theme_file_from_before_row_fields_selects_in_light_blue() {
+        let old = "ffffff\nf2f2f2\ne5e5e5\nededed\nd6d6d6\ne0e0e0\ncccccc\n24292f\n2e353d\n39414b\n0969da\n";
+        assert_eq!(parse_theme(old).unwrap().row_selected, SELECTION_BLUE_LIGHT);
+    }
+
+    #[test]
+    fn generated_themes_select_in_blue() {
+        assert_eq!(light_theme(0xfafafa, 0x202020, 0x0969da).row_selected, SELECTION_BLUE_LIGHT);
+        assert_eq!(dark_theme(0x1e1e22, 0xf0f0f4, 0x7aa2f7).row_selected, SELECTION_BLUE_DARK);
     }
 }
