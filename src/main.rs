@@ -2559,12 +2559,40 @@ impl Settings {
 
     fn render_customization(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let t = theme();
+        let follow = theme_follow();
+        let follow_row = toggle_row(
+            "tg-follow-appearance",
+            "Match macOS appearance",
+            &format!(
+                "Switch between a light and a dark preset when macOS does. Click a preset to use it for its mode. Light: {}, Dark: {}.",
+                follow.light, follow.dark
+            ),
+            follow.enabled,
+            cx.listener(|_, _: &ClickEvent, window, cx| {
+                let mut f = theme_follow();
+                f.enabled = !f.enabled;
+                // The preset in use now keeps its mode.
+                if let Some((name, _)) = PRESETS.iter().find(|(_, p)| *p == theme()) {
+                    f.assign(name);
+                }
+                save_theme_follow(f);
+                follow_appearance(appearance_is_dark(window.appearance()), cx);
+                cx.notify();
+            }),
+        )
+        .into_any_element();
 
         // Preset palette cards.
         let mut presets: Vec<AnyElement> = Vec::new();
         for (i, (name, preset)) in PRESETS.iter().enumerate() {
             let preset = *preset;
             let selected = preset == t;
+            let mode = match () {
+                _ if !follow.enabled => None,
+                _ if *name == follow.light => Some("Light mode"),
+                _ if *name == follow.dark => Some("Dark mode"),
+                _ => None,
+            };
             presets.push(
                 div()
                     .id(("preset", i))
@@ -2589,8 +2617,16 @@ impl Settings {
                             .child(swatch_dot(preset.text)),
                     )
                     .child(div().text_color(rgb(preset.text)).child(name.to_string()))
-                    .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
-                        apply_theme(preset, cx);
+                    .children(mode.map(|m| div().text_xs().text_color(rgb(preset.text_muted)).child(m)))
+                    .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {
+                        let mut f = theme_follow();
+                        if f.enabled {
+                            f.assign(name);
+                            save_theme_follow(f);
+                            follow_appearance(appearance_is_dark(window.appearance()), cx);
+                        } else {
+                            apply_theme(preset, cx);
+                        }
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -2812,7 +2848,7 @@ impl Settings {
             settings_section(
                 "Theme",
                 Some("Pick a starting palette, then fine-tune the colors below."),
-                vec![presets_grid],
+                vec![follow_row, presets_grid],
             ),
             settings_section(
                 "Colors",
@@ -24034,9 +24070,7 @@ fn media_hide() {
 
 /// Whether the active theme is dark (picks the code-highlighting palette).
 fn theme_is_dark() -> bool {
-    let bg = theme().bg;
-    let (r, g, b) = ((bg >> 16) & 0xff, (bg >> 8) & 0xff, bg & 0xff);
-    (r * 299 + g * 587 + b * 114) / 1000 < 128
+    is_dark_theme(&theme())
 }
 
 /// A centered frame for image-like previews. Documents (PDF pages) get a
@@ -26903,6 +26937,108 @@ fn write_path_list(name: &str, paths: &[PathBuf]) {
     }
 }
 
+// ----- following the macOS light/dark appearance -----------------------------
+
+/// "Match macOS appearance" (Settings › Customization): one light and one dark
+/// preset, by name, switched with the system. Saved as theme_follow.toml.
+#[derive(Clone, PartialEq, Debug)]
+struct ThemeFollow {
+    enabled: bool,
+    light: String,
+    dark: String,
+}
+
+impl Default for ThemeFollow {
+    fn default() -> Self {
+        ThemeFollow { enabled: false, light: "GitHub Light".into(), dark: "Shuffle Dark".into() }
+    }
+}
+
+impl ThemeFollow {
+    /// The preset for a dark or a light system, if its name still exists.
+    fn theme_for(&self, dark: bool) -> Option<Theme> {
+        preset_named(if dark { &self.dark } else { &self.light })
+    }
+
+    /// Use preset `name` for light or dark mode, whichever its background suits.
+    fn assign(&mut self, name: &str) {
+        if let Some(t) = preset_named(name) {
+            let slot = if is_dark_theme(&t) { &mut self.dark } else { &mut self.light };
+            *slot = name.to_string();
+        }
+    }
+}
+
+fn preset_named(name: &str) -> Option<Theme> {
+    PRESETS.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
+}
+
+/// Whether a theme reads as dark: its background's perceived brightness is
+/// below half.
+fn is_dark_theme(t: &Theme) -> bool {
+    let (r, g, b) = ((t.bg >> 16) & 0xff, (t.bg >> 8) & 0xff, t.bg & 0xff);
+    (299 * r + 587 * g + 114 * b) / 1000 < 128
+}
+
+fn appearance_is_dark(a: gpui::WindowAppearance) -> bool {
+    matches!(a, gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark)
+}
+
+/// `enabled = true` / `light = "Name"` / `dark = "Name"`, one per line (valid
+/// TOML). Missing or unreadable keys keep their defaults.
+fn parse_theme_follow(s: &str) -> ThemeFollow {
+    let mut f = ThemeFollow::default();
+    for line in s.lines() {
+        let Some((key, value)) = line.split_once('=') else { continue };
+        let value = value.trim().trim_matches('"');
+        match key.trim() {
+            "enabled" => f.enabled = value == "true",
+            "light" => f.light = value.to_string(),
+            "dark" => f.dark = value.to_string(),
+            _ => {}
+        }
+    }
+    f
+}
+
+fn format_theme_follow(f: &ThemeFollow) -> String {
+    format!("enabled = {}\nlight = \"{}\"\ndark = \"{}\"\n", f.enabled, f.light, f.dark)
+}
+
+thread_local! {
+    static THEME_FOLLOW: RefCell<Option<ThemeFollow>> = const { RefCell::new(None) };
+}
+
+fn theme_follow() -> ThemeFollow {
+    THEME_FOLLOW.with(|f| {
+        f.borrow_mut()
+            .get_or_insert_with(|| {
+                let file = config_file("theme_follow.toml");
+                parse_theme_follow(&file.and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default())
+            })
+            .clone()
+    })
+}
+
+fn save_theme_follow(f: ThemeFollow) {
+    if let Some(file) = config_file("theme_follow.toml") {
+        if let Some(parent) = file.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&file, format_theme_follow(&f));
+    }
+    THEME_FOLLOW.with(|c| *c.borrow_mut() = Some(f));
+}
+
+/// With "Match macOS appearance" on, switch to the preset for a dark or light
+/// system.
+fn follow_appearance(dark: bool, cx: &mut App) {
+    let f = theme_follow();
+    if let Some(t) = f.theme_for(dark).filter(|t| f.enabled && *t != theme()) {
+        apply_theme(t, cx);
+    }
+}
+
 /// Persist the active theme (see `format_theme`).
 fn save_theme(t: &Theme) {
     if let Some(file) = config_file("theme.txt") {
@@ -27779,6 +27915,10 @@ fn open_main_window(cx: &mut App) {
             // Focus the root so it receives keystrokes (Cmd+P) immediately.
             window.focus(&view.read(cx).focus);
             MAIN_VIEW.with(|v| *v.borrow_mut() = Some(view.downgrade()));
+            follow_appearance(appearance_is_dark(window.appearance()), cx);
+            window
+                .observe_window_appearance(|window, cx| follow_appearance(appearance_is_dark(window.appearance()), cx))
+                .detach();
             view
         },
     );
@@ -29261,5 +29401,33 @@ mod tests {
         let b = icon_key(Path::new("/Applications/Mail.app"));
         assert_ne!(a, b);
         assert_eq!(icon_key(Path::new("/x/one.pdf")), icon_key(Path::new("/y/two.PDF")));
+    }
+
+    #[test]
+    fn following_the_system_picks_the_light_or_dark_preset() {
+        let mut f = ThemeFollow::default();
+        assert!(!f.enabled, "off until turned on");
+        assert!(f.theme_for(false).is_some_and(|t| Some(t) == preset_named("GitHub Light")), "default light preset exists");
+        assert!(f.theme_for(true).is_some_and(|t| Some(t) == preset_named("Shuffle Dark")), "default dark preset exists");
+        f.assign("Nord");
+        f.assign("Mint");
+        assert_eq!((f.light.as_str(), f.dark.as_str()), ("Mint", "Nord"), "each preset lands in its own mode");
+        f.assign("No Such Theme");
+        assert_eq!((f.light.as_str(), f.dark.as_str()), ("Mint", "Nord"));
+        assert!(appearance_is_dark(gpui::WindowAppearance::VibrantDark) && !appearance_is_dark(gpui::WindowAppearance::Light));
+    }
+
+    #[test]
+    fn every_preset_has_a_mode_and_follow_settings_round_trip() {
+        for (name, t) in PRESETS {
+            let named_dark = name.contains("Dark") || name.contains("Night");
+            let named_light = name.contains("Light") || name.contains("Dawn") || name.contains("Latte");
+            assert!(!(named_dark && !is_dark_theme(t)), "{name} has a light background");
+            assert!(!(named_light && is_dark_theme(t)), "{name} has a dark background");
+        }
+        let f = ThemeFollow { enabled: true, light: "Rosé Pine Dawn".into(), dark: "Nord".into() };
+        assert_eq!(parse_theme_follow(&format_theme_follow(&f)), f);
+        assert_eq!(parse_theme_follow("enabled = true\n"), ThemeFollow { enabled: true, ..ThemeFollow::default() }, "missing keys keep defaults");
+        assert_eq!(parse_theme_follow("not toml"), ThemeFollow::default());
     }
 }
