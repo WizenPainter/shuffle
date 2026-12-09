@@ -18757,14 +18757,41 @@ fn installed_terminals() -> Vec<(&'static str, PathBuf)> {
 }
 
 /// Applications that can open `path`, via LaunchServices (Finder's "Open With").
+/// A text file no app claims (e.g. `.rs` without an IDE installed) gets the
+/// plain-text editors instead of an empty list.
 fn apps_for_file(path: &Path) -> Vec<(String, PathBuf)> {
     let Some(s) = path.to_str() else {
         return Vec::new();
     };
-    let ns = NSString::from_str(s);
-    let url = NSURL::fileURLWithPath(&ns);
     let ws = NSWorkspace::sharedWorkspace();
-    let arr = ws.URLsForApplicationsToOpenURL(&url);
+    let url = NSURL::fileURLWithPath(&NSString::from_str(s));
+    let apps = app_names(&ws.URLsForApplicationsToOpenURL(&url));
+    if apps.is_empty() && looks_like_text(path) {
+        // SAFETY: an immutable framework constant, valid for the process lifetime.
+        let plain_text = unsafe { objc2_uniform_type_identifiers::UTTypePlainText };
+        return app_names(&ws.URLsForApplicationsToOpenContentType(plain_text));
+    }
+    apps
+}
+
+/// True when the start of the file is UTF-8 without NUL bytes.
+fn looks_like_text(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 4096];
+    let Ok(n) = fs::File::open(path).and_then(|mut f| f.read(&mut head)) else {
+        return false;
+    };
+    let head = &head[..n];
+    // A multi-byte char cut off at the 4 KiB boundary is still text.
+    let valid = match std::str::from_utf8(head) {
+        Ok(_) => true,
+        Err(e) => e.error_len().is_none(),
+    };
+    valid && !head.contains(&0)
+}
+
+/// (name, bundle path) for up to 16 app URLs, de-duplicated by name and sorted.
+fn app_names(arr: &objc2_foundation::NSArray<NSURL>) -> Vec<(String, PathBuf)> {
     let mut out: Vec<(String, PathBuf)> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
     for i in 0..arr.count() {
@@ -28130,5 +28157,16 @@ mod tests {
             "this version of macOS doesn\u{2019}t let apps replace Finder for folders. Open With and dropping folders on Shuffle\u{2019}s Dock icon still work."
         );
         assert_eq!(folder_app_refusal(-10814), "macOS refused the change (error -10814)");
+    }
+
+    #[test]
+    fn open_with_suggests_apps_for_source_files() {
+        let d = std::env::temp_dir().join(format!("shuffle-openwith-{}", std::process::id()));
+        fs::create_dir_all(&d).unwrap();
+        let f = d.join("main.rs");
+        fs::write(&f, "fn main() {}\n").unwrap();
+        let apps = apps_for_file(&f);
+        let _ = fs::remove_dir_all(&d);
+        assert!(!apps.is_empty(), "no Open With suggestions for a .rs file");
     }
 }
