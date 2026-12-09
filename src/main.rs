@@ -1385,8 +1385,10 @@ impl Settings {
         .detach();
     }
 
-    /// Route key events: opacity/hex entry first, then keybind recording.
-    fn handle_settings_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+    /// Route key events: opacity/hex entry first, then keybind recording;
+    /// otherwise a bare Esc closes the Settings window (not the Settings tab,
+    /// where Esc keeps its browser meaning).
+    fn handle_settings_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.opacity_edit.is_some() {
             self.handle_opacity_key(ev, cx);
         } else if self.color_edit.is_some() {
@@ -1394,6 +1396,13 @@ impl Settings {
         } else if self.recording.is_some() {
             self.handle_keybind_key(ev, cx);
         } else {
+            let ks = &ev.keystroke;
+            let m = &ks.modifiers;
+            let bare = !(m.platform || m.control || m.alt || m.shift || m.function);
+            let own_window = window.root::<Settings>().flatten().is_some();
+            if ks.key == "escape" && bare && own_window {
+                window.remove_window();
+            }
             return;
         }
         // Embedded as a tab, the browser's key handler sits above us —
@@ -1660,8 +1669,8 @@ impl Render for Settings {
             .text_sm()
             .text_color(rgb(t.text))
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                this.handle_settings_key(ev, cx);
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                this.handle_settings_key(ev, window, cx);
             }))
             .child(rail)
             .child(
