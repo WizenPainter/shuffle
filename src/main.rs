@@ -43,9 +43,9 @@ use rayon::prelude::*;
 
 const RECENTS_CAP: usize = 12;
 
-// Menu-bar actions. OpenSettings/Quit are app-level; the rest are dispatched to
+// Menu-bar actions. About/OpenSettings/Quit are app-level; the rest are dispatched to
 // the focused explorer window and handled in `Shuffle::render`'s root.
-actions!(shuffle, [OpenSettings, Quit]);
+actions!(shuffle, [About, OpenSettings, Quit]);
 actions!(
     shuffle,
     [
@@ -2462,11 +2462,7 @@ impl Settings {
                             .child(format!(
                                 "Version {} ({})",
                                 env!("CARGO_PKG_VERSION"),
-                                // Build stamp (git short SHA) baked in at compile
-                                // time so "which build am I actually running?"
-                                // is answerable from Settings. "dev" when built
-                                // without the stamp.
-                                option_env!("SHUFFLE_BUILD_SHA").unwrap_or("dev")
+                                build_id()
                             )),
                     )
                     .child(div().text_xs().text_color(rgb(t.text_muted)).child(
@@ -27814,6 +27810,8 @@ fn main() {
             Menu {
                 name: "Shuffle".into(),
                 items: vec![
+                    MenuItem::action("About Shuffle", About),
+                    MenuItem::separator(),
                     MenuItem::action("Settings…", OpenSettings),
                     MenuItem::separator(),
                     MenuItem::action("Quit Shuffle", Quit),
@@ -27854,6 +27852,7 @@ fn main() {
             },
         ]);
         cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &About, _: &mut App| show_about_panel());
         cx.on_action(|_: &OpenSettings, cx: &mut App| open_settings(cx));
 
         open_main_window(cx);
@@ -27914,6 +27913,30 @@ fn default_folder_app_cached() -> bool {
 /// The content type macOS uses for folders, and the bundle ids that can own it.
 const FOLDER_UTI: &str = "public.folder";
 const SHUFFLE_BUNDLE_ID: &str = "com.shuffle.app";
+
+/// The build stamp (git short SHA) that release builds bake in at compile time,
+/// so "which build am I actually running?" is answerable; "dev" without it.
+fn build_id() -> &'static str {
+    option_env!("SHUFFLE_BUILD_SHA").unwrap_or("dev")
+}
+
+/// Shuffle › About Shuffle: the standard macOS About panel, showing the
+/// version and the build ID.
+fn show_about_panel() {
+    use objc2_app_kit::{NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionVersion, NSApplication};
+    use objc2_foundation::{MainThreadMarker, NSDictionary};
+    let Some(mtm) = MainThreadMarker::new() else { return };
+    let version = NSString::from_str(env!("CARGO_PKG_VERSION"));
+    let build = NSString::from_str(build_id());
+    // SAFETY: AppKit's key constants; both values are strings, as the keys expect.
+    unsafe {
+        let options = NSDictionary::<NSString, objc2::runtime::AnyObject>::from_slices(
+            &[NSAboutPanelOptionApplicationVersion, NSAboutPanelOptionVersion],
+            &[version.as_ref(), build.as_ref()],
+        );
+        NSApplication::sharedApplication(mtm).orderFrontStandardAboutPanelWithOptions(&options);
+    }
+}
 const FINDER_BUNDLE_ID: &str = "com.apple.finder";
 const LS_ROLES_ALL: u32 = 0xFFFF_FFFF;
 
