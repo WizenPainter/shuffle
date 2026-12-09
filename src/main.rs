@@ -15231,8 +15231,8 @@ impl Shuffle {
             }
         }
         roots.extend(self.recents.iter().take(prefs().recent_limit).cloned());
-        let (cloud, volumes) = sidebar_locations();
-        roots.extend(cloud.into_iter().chain(volumes).map(|(_, p)| p));
+        let loc = sidebar_locations();
+        roots.extend(loc.cloud.into_iter().chain(loc.devices).chain(loc.shares).map(|(_, p)| p));
         roots.extend(this_mac_roots().into_iter().map(|(_, _, p)| p));
         roots
     }
@@ -15495,6 +15495,20 @@ impl Shuffle {
             }
         }
 
+        // --- Devices (the boot disk and local drives, like Finder's Locations) ---
+        let locations = sidebar_locations();
+        if self.begin_section(&mut items, "DEVICES", collapsed, cx) {
+            let (label, icon_key, path) = boot_disk_location();
+            let lead = self.tree_slot("DEVICES", &path, cx);
+            push_nav(&mut items, cx, &mut key, label, icon_key, path.clone(), current, collapsed, lead);
+            self.push_tree_children(&mut items, &mut key, "DEVICES", &path, current, cx);
+            for (label, path) in locations.devices {
+                let lead = self.tree_slot("DEVICES", &path, cx);
+                push_volume_nav(&mut items, cx, &mut key, label, path.clone(), current, collapsed, lead);
+                self.push_tree_children(&mut items, &mut key, "DEVICES", &path, current, cx);
+            }
+        }
+
         // --- Bookmarks (with a "+" to pin the current folder) ---
         let show_bookmarks = if collapsed {
             push_divider(&mut items);
@@ -15646,9 +15660,8 @@ impl Shuffle {
         }
 
         // --- Cloud (Dropbox, Google Drive, iCloud, …) ---
-        let (cloud, volumes) = sidebar_locations();
-        if !cloud.is_empty() && self.begin_section(&mut items, "CLOUD", collapsed, cx) {
-            for (label, path) in cloud {
+        if !locations.cloud.is_empty() && self.begin_section(&mut items, "CLOUD", collapsed, cx) {
+            for (label, path) in locations.cloud {
                 let icon_key = path.to_string_lossy().into_owned();
                 let lead = self.tree_slot("CLOUD", &path, cx);
                 push_nav(&mut items, cx, &mut key, label, icon_key, path.clone(), current, collapsed, lead);
@@ -15669,12 +15682,12 @@ impl Shuffle {
             }
         }
 
-        // --- Servers (the Mac, mounted volumes/shares, Connect to Server) ---
+        // --- Servers (mounted network shares, SFTP, Connect to Server) ---
         if self.begin_section(&mut items, "SERVERS", collapsed, cx) {
-            // Servers holds real servers/shares: mounted (browseable) volumes,
-            // saved SFTP servers, and Connect to Server. The boot disk and home
-            // live in Favorites, so they aren't duplicated here.
-            for (label, path) in volumes {
+            // Servers holds real servers/shares: mounted network shares, saved
+            // SFTP servers, and Connect to Server. Local drives are listed
+            // under Devices.
+            for (label, path) in locations.shares {
                 let lead = self.tree_slot("SERVERS", &path, cx);
                 push_volume_nav(&mut items, cx, &mut key, label, path.clone(), current, collapsed, lead);
                 self.push_tree_children(&mut items, &mut key, "SERVERS", &path, current, cx);
@@ -20913,33 +20926,76 @@ fn fps_overlay() -> AnyElement {
 /// Snapshot of the sidebar's cloud + volume scans, refreshed off-thread.
 static SIDEBAR_SCAN: OnceLock<Mutex<Option<SidebarScan>>> = OnceLock::new();
 static SIDEBAR_SCANNING: AtomicBool = AtomicBool::new(false);
-type SidebarScan = (Instant, Vec<(String, PathBuf)>, Vec<(String, PathBuf)>);
+type SidebarScan = (Instant, SidebarLocations);
+
+/// What the sidebar lists besides fixed folders: cloud providers, local drives
+/// (internal and USB) and network shares, each as (label, mount path).
+#[derive(Clone)]
+struct SidebarLocations {
+    cloud: Vec<(String, PathBuf)>,
+    devices: Vec<(String, PathBuf)>,
+    shares: Vec<(String, PathBuf)>,
+}
+
+impl SidebarLocations {
+    /// Scan now. Blocking (a stale network mount can stall it).
+    fn scan() -> Self {
+        let (devices, shares) = split_local_volumes(mounted_volumes(), is_local_volume);
+        SidebarLocations { cloud: cloud_locations(), devices, shares }
+    }
+}
+
+/// Split mounted volumes into local drives and network shares, keeping order.
+fn split_local_volumes(
+    volumes: Vec<(String, PathBuf)>,
+    is_local: impl Fn(&Path) -> bool,
+) -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
+    volumes.into_iter().partition(|(_, path)| is_local(path))
+}
+
+/// Whether a mount point lives on a local disk (internal, USB, disk image)
+/// rather than a network share. A path that can't be stat'd is not local.
+fn is_local_volume(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: c_path is NUL-terminated and outlives the call; stat is a
+    // zeroed, writable statfs that the call fills in.
+    let mut stat: libc::statfs = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::statfs(c_path.as_ptr(), &mut stat) } == 0;
+    ok && stat.f_flags & libc::MNT_LOCAL as u32 != 0
+}
+
+/// The boot disk ("Macintosh HD", `/`) as a sidebar row: label, icon key, path.
+fn boot_disk_location() -> (String, String, PathBuf) {
+    (path_label(Path::new("/")), fav_key("computer"), PathBuf::from("/"))
+}
 
 /// The sidebar's cloud providers + mounted volumes, from a short-lived cache.
 /// `render` calls this every frame; the actual `read_dir`/`stat` walk (which
 /// can block for seconds on a stale network mount) runs at most every couple of
 /// seconds, on a background thread. The very first call scans synchronously so
 /// the sidebar is complete on first paint.
-fn sidebar_locations() -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
+fn sidebar_locations() -> SidebarLocations {
     const TTL: Duration = Duration::from_secs(2);
     let cell = SIDEBAR_SCAN.get_or_init(|| Mutex::new(None));
     let cached = cell.lock().unwrap().clone();
     match cached {
-        Some((at, cloud, vols)) => {
+        Some((at, locations)) => {
             if at.elapsed() > TTL && !SIDEBAR_SCANNING.swap(true, Ordering::SeqCst) {
                 std::thread::spawn(|| {
-                    let fresh = (Instant::now(), cloud_locations(), mounted_volumes());
+                    let fresh = (Instant::now(), SidebarLocations::scan());
                     *SIDEBAR_SCAN.get().unwrap().lock().unwrap() = Some(fresh);
                     SIDEBAR_SCANNING.store(false, Ordering::SeqCst);
                 });
             }
-            (cloud, vols)
+            locations
         }
         None => {
-            let cloud = cloud_locations();
-            let vols = mounted_volumes();
-            *cell.lock().unwrap() = Some((Instant::now(), cloud.clone(), vols.clone()));
-            (cloud, vols)
+            let locations = SidebarLocations::scan();
+            *cell.lock().unwrap() = Some((Instant::now(), locations.clone()));
+            locations
         }
     }
 }
@@ -20947,7 +21003,7 @@ fn sidebar_locations() -> (Vec<(String, PathBuf)>, Vec<(String, PathBuf)>) {
 /// Rescan cloud locations and volumes and store them for the sidebar. Blocking
 /// (a stale network mount can stall it), so call it off the main thread.
 fn rescan_sidebar_now() {
-    let fresh = (Instant::now(), cloud_locations(), mounted_volumes());
+    let fresh = (Instant::now(), SidebarLocations::scan());
     *SIDEBAR_SCAN.get_or_init(|| Mutex::new(None)).lock().unwrap() = Some(fresh);
 }
 
@@ -28300,5 +28356,28 @@ mod tests {
     fn transfer_done_label_says_what_happened() {
         assert_eq!(transfer_done_label(TransferKind::Copy, 3), "Copied 3 items");
         assert_eq!(transfer_done_label(TransferKind::Move, 1), "Moved 1 item");
+    }
+
+    #[test]
+    fn boot_disk_location_is_macintosh_hd_at_root() {
+        let (label, icon_key, path) = boot_disk_location();
+        assert_eq!((label.as_str(), path), ("Macintosh HD", PathBuf::from("/")));
+        assert_eq!(icon_key, fav_key("computer"));
+    }
+    #[test]
+    fn boot_disk_is_a_local_volume_and_a_missing_path_is_not() {
+        assert!(is_local_volume(Path::new("/")));
+        assert!(!is_local_volume(Path::new("/no/such/mount")));
+    }
+
+    #[test]
+    fn split_local_volumes_puts_drives_in_devices_and_shares_in_servers() {
+        let vols = vec![
+            ("NAS".to_string(), PathBuf::from("/Volumes/NAS")),
+            ("STICK".to_string(), PathBuf::from("/Volumes/STICK")),
+        ];
+        let (devices, shares) = split_local_volumes(vols, |p| p.ends_with("STICK"));
+        assert_eq!(devices, [("STICK".to_string(), PathBuf::from("/Volumes/STICK"))]);
+        assert_eq!(shares, [("NAS".to_string(), PathBuf::from("/Volumes/NAS"))]);
     }
 }
