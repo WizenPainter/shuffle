@@ -8,7 +8,7 @@
 //! Clicking any item navigates the main listing. The active location is
 //! highlighted. State lives in ~/Library/Application Support/Shuffle/.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
@@ -377,6 +377,10 @@ struct Prefs {
     ssh_configured: bool,
     /// Show the expandable "waterfall" folder tree at the bottom of the sidebar.
     waterfall: bool,
+    /// Explorer-style sidebar: every folder row gets a disclosure triangle to
+    /// expand its subfolders in place, plus a "This Mac" section (home + boot
+    /// disk) that reveals the open folder — like the Windows Explorer nav pane.
+    explorer_tree: bool,
     /// Command palette / search window opacity, as a percent (20–100). Lower is
     /// more see-through; the default is nearly opaque so it doesn't read as a
     /// confusing floating pane over the explorer.
@@ -415,6 +419,7 @@ impl Default for Prefs {
             ssh_use_system: true,
             ssh_configured: false,
             waterfall: false,
+            explorer_tree: false,
             palette_opacity: 92,
             show_hidden: false,
             settings_in_tab: false,
@@ -447,6 +452,7 @@ thread_local! {
         ssh_use_system: true,
         ssh_configured: false,
         waterfall: false,
+        explorer_tree: false,
         palette_opacity: 92,
         show_hidden: false,
         settings_in_tab: false,
@@ -2140,6 +2146,19 @@ impl Settings {
                         cx.listener(|_, _: &ClickEvent, _, cx| {
                             let mut np = prefs();
                             np.groups_enabled = !np.groups_enabled;
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                    toggle_row(
+                        "tg-explorer-tree",
+                        "Explorer folder tree",
+                        "Turn the sidebar into a navigation tree like Windows Explorer: every folder gets a \u{25b8} to expand its subfolders in place, and a This Mac section adds your home folder and disk, with the open folder revealed automatically.",
+                        p.explorer_tree,
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.explorer_tree = !np.explorer_tree;
                             apply_prefs(np, cx);
                             cx.notify();
                         }),
@@ -4436,6 +4455,25 @@ struct Shuffle {
     /// Each cached waterfall folder's mtime, so the folder watcher can spot an
     /// outside change and invalidate just that folder for a live refresh.
     waterfall_mtime: HashMap<PathBuf, SystemTime>,
+    /// Explorer folder tree: expanded nodes, keyed by (sidebar section, folder)
+    /// so the same folder under Favorites and This Mac opens independently.
+    /// Child listings share the waterfall cache above.
+    tree_expanded: HashSet<(String, PathBuf)>,
+    /// The folder the tree last revealed under This Mac. Revealing happens once
+    /// per navigation, so the user can still collapse the path afterwards.
+    tree_revealed: Option<PathBuf>,
+    /// Sidebar scroll position, so a newly revealed folder can be scrolled
+    /// into view once (`tree_scroll_pending`). `tree_active_ix` is the revealed
+    /// row's index among the sidebar's children, found while rendering.
+    sidebar_scroll: ScrollHandle,
+    tree_scroll_pending: Cell<bool>,
+    tree_active_ix: Cell<Option<usize>>,
+    /// The tree node the last single click in the sidebar hit, so the second
+    /// click of a double-click toggles it even if rows moved in between.
+    tree_last_click: Option<(String, PathBuf)>,
+    /// A folder just opened from the sidebar itself: revealing it under This
+    /// Mac must not scroll the sidebar away from the row that was clicked.
+    tree_quiet_reveal: Option<PathBuf>,
     /// Cloud files with a download/evict in flight — shown with the syncing
     /// badge until the operation finishes and the listing is re-read.
     cloud_busy: HashSet<PathBuf>,
@@ -4838,6 +4876,13 @@ impl Shuffle {
             waterfall_children: HashMap::new(),
             waterfall_pending: HashSet::new(),
             waterfall_mtime: HashMap::new(),
+            tree_expanded: HashSet::new(),
+            tree_revealed: None,
+            sidebar_scroll: ScrollHandle::new(),
+            tree_scroll_pending: Cell::new(false),
+            tree_active_ix: Cell::new(None),
+            tree_last_click: None,
+            tree_quiet_reveal: None,
             cloud_busy: HashSet::new(),
             notice: None,
             notice_gen: 0,
@@ -14865,7 +14910,7 @@ impl Shuffle {
     /// whose mtime changed, so the tree live-refreshes when files appear or
     /// disappear. Runs off the main thread; returns true if anything changed.
     fn refresh_waterfall(&mut self, cx: &mut Context<Self>) {
-        if !prefs().waterfall || self.waterfall_mtime.is_empty() {
+        if !(prefs().waterfall || prefs().explorer_tree) || self.waterfall_mtime.is_empty() {
             return;
         }
         let paths: Vec<PathBuf> = self.waterfall_mtime.keys().cloned().collect();
@@ -14895,6 +14940,7 @@ impl Shuffle {
                             this.waterfall_children.remove(&dir);
                             this.waterfall_mtime.remove(&dir);
                             this.waterfall_expanded.remove(&dir);
+                            this.tree_expanded.retain(|(_, p)| p != &dir);
                             dirty = true;
                         }
                         _ => {}
@@ -15015,6 +15061,215 @@ impl Shuffle {
         }
     }
 
+    // ----- Explorer folder tree (Settings › Sidebar › Explorer folder tree) -----
+
+    /// True when sidebar rows should carry tree disclosure triangles.
+    fn tree_on(&self) -> bool {
+        prefs().explorer_tree && !prefs().sidebar_collapsed
+    }
+
+    /// Every folder the sidebar shows as a top-level row. The tree needs each
+    /// one's subfolders loaded to know whether it gets a ▸.
+    fn tree_roots(&self) -> Vec<PathBuf> {
+        let mut roots: Vec<PathBuf> = SIDEBAR_FAVORITES.iter().map(|(_, slug)| fav_path(slug)).collect();
+        roots.extend(self.bookmarks.iter().cloned());
+        if prefs().groups_enabled {
+            for g in &self.groups {
+                roots.extend(g.paths.iter().cloned());
+            }
+        }
+        roots.extend(self.recents.iter().take(prefs().recent_limit).cloned());
+        let (cloud, volumes) = sidebar_locations();
+        roots.extend(cloud.into_iter().chain(volumes).map(|(_, p)| p));
+        roots.extend(this_mac_roots().into_iter().map(|(_, _, p)| p));
+        roots
+    }
+
+    /// Load what the tree is about to render: each root's subfolders, plus, for
+    /// every expanded folder, its children's subfolders (one level ahead, so
+    /// each visible row knows whether to show a triangle). Also reveals the open
+    /// folder under This Mac once per navigation, like Explorer's "Expand to
+    /// open folder". Called each render, before the sidebar is built.
+    fn ensure_tree_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.tree_on() {
+            return;
+        }
+        if self.active_tab().remote.is_none() {
+            let cur = self.active_tab().current_dir.clone();
+            if self.tree_revealed.as_ref() != Some(&cur) {
+                let home = home_dir();
+                let root = if cur.starts_with(&home) { home } else { PathBuf::from("/") };
+                for dir in cur.ancestors().skip(1).take_while(|a| a.starts_with(&root)) {
+                    self.tree_expanded.insert((THIS_MAC.to_string(), dir.to_path_buf()));
+                }
+                let quiet = self.tree_quiet_reveal.as_ref() == Some(&cur);
+                self.tree_revealed = Some(cur);
+                self.tree_scroll_pending.set(!quiet);
+            }
+        }
+        self.tree_quiet_reveal = None;
+        let mut want: Vec<PathBuf> = self.tree_roots();
+        let expanded: HashSet<&PathBuf> = self.tree_expanded.iter().map(|(_, p)| p).collect();
+        for dir in expanded {
+            want.push(dir.clone());
+            if let Some(children) = self.waterfall_children.get(dir) {
+                want.extend(children.iter().cloned());
+            }
+        }
+        want.retain(|d| !self.waterfall_children.contains_key(d) && !self.waterfall_pending.contains(d));
+        for dir in want {
+            self.ensure_waterfall_children(dir, cx);
+        }
+    }
+
+    /// Handle a click on a sidebar folder row before it opens `target`. With
+    /// the tree on, a double-click toggles the folder in the tree, as in
+    /// Windows Explorer; the first click has already opened it. The toggle goes
+    /// to the node that first click hit, since opening a folder can shift rows
+    /// (Recents reorder, This Mac expands). Returns true when the click is
+    /// fully handled and the row must not open anything.
+    fn sidebar_click(
+        &mut self,
+        ev: &ClickEvent,
+        node: Option<(String, PathBuf)>,
+        target: &Path,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !self.tree_on() {
+            return false;
+        }
+        if ev.click_count() >= 2 {
+            if let Some((scope, dir)) = self.tree_last_click.take() {
+                self.toggle_tree(scope, dir, cx);
+            }
+            return true;
+        }
+        self.tree_last_click = node;
+        self.tree_quiet_reveal = Some(target.to_path_buf());
+        false
+    }
+
+    /// Expand or collapse `dir` in the given sidebar section's tree.
+    fn toggle_tree(&mut self, scope: String, dir: PathBuf, cx: &mut Context<Self>) {
+        let node = (scope, dir);
+        if !self.tree_expanded.remove(&node) {
+            self.ensure_waterfall_children(node.1.clone(), cx);
+            self.tree_expanded.insert(node);
+        }
+        cx.notify();
+    }
+
+    /// The tree slot for a folder row in `scope`: its disclosure triangle, or
+    /// a same-width spacer when it has no subfolders (or they haven't loaded
+    /// yet) so names stay aligned. `None` when the tree is off: rows keep their
+    /// usual layout and click behavior.
+    fn tree_slot(&self, scope: &str, dir: &Path, cx: &Context<Self>) -> Option<TreeSlot> {
+        if !self.tree_on() {
+            return None;
+        }
+        if !self.waterfall_children.get(dir).is_some_and(|v| !v.is_empty()) {
+            let spacer = div().flex_none().w(px(12.0)).into_any_element();
+            return Some(TreeSlot { lead: spacer, node: None });
+        }
+        let t = theme();
+        let node = (scope.to_string(), dir.to_path_buf());
+        let arrow = if self.tree_expanded.contains(&node) { "▾" } else { "▸" };
+        let toggle = node.clone();
+        let lead = div()
+            .id(SharedString::from(format!("tree-tri:{scope}:{}", dir.display())))
+            .flex_none()
+            .w(px(12.0))
+            .flex()
+            .justify_center()
+            .text_color(rgb(t.text_dim))
+            .hover(|s| s.text_color(rgb(t.text)))
+            .child(arrow)
+            // Toggle only; keep the row's own click (navigate) from firing.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                this.toggle_tree(toggle.0.clone(), toggle.1.clone(), cx);
+            }))
+            .into_any_element();
+        Some(TreeSlot { lead, node: Some(node) })
+    }
+
+    /// If `dir` is expanded in `scope`, append its subfolder rows (recursively)
+    /// right under the row just pushed for it.
+    fn push_tree_children(
+        &self,
+        items: &mut Vec<AnyElement>,
+        key: &mut usize,
+        scope: &str,
+        dir: &Path,
+        current: &Path,
+        cx: &Context<Self>,
+    ) {
+        if self.tree_on() && self.tree_expanded.contains(&(scope.to_string(), dir.to_path_buf())) {
+            self.tree_rows(scope, dir, 1, key, current, items, cx);
+        }
+    }
+
+    /// Depth-first subfolder rows of `dir`, styled like the sidebar's own rows
+    /// and indented one step per level.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_rows(
+        &self,
+        scope: &str,
+        dir: &Path,
+        depth: usize,
+        key: &mut usize,
+        current: &Path,
+        out: &mut Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) {
+        let Some(children) = self.waterfall_children.get(dir) else {
+            return;
+        };
+        let t = theme();
+        for child in children {
+            *key += 1;
+            let active = child.as_path() == current;
+            if active && scope == THIS_MAC {
+                self.tree_active_ix.set(Some(out.len()));
+            }
+            let nav_target = child.clone();
+            let mut row = div()
+                .id(("tree", *key))
+                .flex()
+                .items_center()
+                .gap_2()
+                .mx_2()
+                .py_1()
+                .pr_2()
+                .pl(px(8.0 + depth as f32 * 16.0))
+                .rounded_md()
+                .cursor_pointer()
+                .text_color(rgb(if active { t.text } else { t.text_muted }));
+            row = if active {
+                row.bg(rgb(t.surface))
+            } else {
+                row.hover(|s| s.bg(rgb(t.hover))).active(|s| s.bg(rgb(t.selected)))
+            };
+            let (lead, node) = TreeSlot::split(self.tree_slot(scope, child, cx));
+            out.push(
+                row.children(lead)
+                    .child(icon_element(child, true))
+                    .child(div().flex_1().min_w_0().truncate().child(path_label(child)))
+                    .tooltip(tip(display_path(child)))
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if !this.sidebar_click(ev, node.clone(), &nav_target, cx) {
+                            this.navigate_to(nav_target.clone(), cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+            if self.tree_expanded.contains(&(scope.to_string(), child.clone())) {
+                self.tree_rows(scope, child, depth + 1, key, current, out, cx);
+            }
+        }
+    }
+
     fn begin_section(
         &self,
         items: &mut Vec<AnyElement>,
@@ -15034,8 +15289,10 @@ impl Shuffle {
         let current = self.active_tab().current_dir.clone();
         let current = current.as_path();
         let collapsed = prefs().sidebar_collapsed;
+        let tree_on = self.tree_on();
         let mut items: Vec<AnyElement> = Vec::new();
         let mut key = 0usize;
+        self.tree_active_ix.set(None);
 
         // --- Collapse / expand toggle (always present) ---
         let chevron = if collapsed { "»" } else { "«" };
@@ -15070,16 +15327,19 @@ impl Shuffle {
                 if !cached_is_dir(&path) {
                     continue;
                 }
+                let lead = self.tree_slot("FAVORITES", &path, cx);
                 push_nav(
                     &mut items,
                     cx,
                     &mut key,
                     label.to_string(),
                     fav_key(slug),
-                    path,
+                    path.clone(),
                     current,
                     collapsed,
+                    lead,
                 );
+                self.push_tree_children(&mut items, &mut key, "FAVORITES", &path, current, cx);
             }
         }
 
@@ -15129,7 +15389,9 @@ impl Shuffle {
                 }
             } else {
                 for (i, p) in self.bookmarks.iter().enumerate() {
-                    push_bookmark_nav(&mut items, cx, &mut key, i, p.clone(), current, collapsed);
+                    let lead = self.tree_slot("BOOKMARKS", p, cx);
+                    push_bookmark_nav(&mut items, cx, &mut key, i, p.clone(), current, collapsed, lead);
+                    self.push_tree_children(&mut items, &mut key, "BOOKMARKS", p, current, cx);
                 }
             }
         }
@@ -15140,7 +15402,7 @@ impl Shuffle {
                 if collapsed {
                     push_divider(&mut items);
                     for p in &g.paths {
-                        push_group_member(&mut items, cx, &mut key, gidx, p.clone(), current, true);
+                        push_group_member(&mut items, cx, &mut key, gidx, p.clone(), current, true, None);
                     }
                     continue;
                 }
@@ -15195,7 +15457,9 @@ impl Shuffle {
                         items.push(empty_hint("Right-click a file to add it").into_any_element());
                     } else {
                         for p in &g.paths {
-                            push_group_member(&mut items, cx, &mut key, gidx, p.clone(), current, false);
+                            let lead = self.tree_slot(&ckey, p, cx);
+                            push_group_member(&mut items, cx, &mut key, gidx, p.clone(), current, false, lead);
+                            self.push_tree_children(&mut items, &mut key, &ckey, p, current, cx);
                         }
                     }
                 }
@@ -15211,6 +15475,7 @@ impl Shuffle {
                 }
             } else {
                 for p in self.recents.iter().take(recent_limit) {
+                    let lead = self.tree_slot("RECENTS", p, cx);
                     push_nav(
                         &mut items,
                         cx,
@@ -15220,7 +15485,9 @@ impl Shuffle {
                         p.clone(),
                         current,
                         collapsed,
+                        lead,
                     );
+                    self.push_tree_children(&mut items, &mut key, "RECENTS", p, current, cx);
                 }
             }
         }
@@ -15230,7 +15497,22 @@ impl Shuffle {
         if !cloud.is_empty() && self.begin_section(&mut items, "CLOUD", collapsed, cx) {
             for (label, path) in cloud {
                 let icon_key = path.to_string_lossy().into_owned();
-                push_nav(&mut items, cx, &mut key, label, icon_key, path, current, collapsed);
+                let lead = self.tree_slot("CLOUD", &path, cx);
+                push_nav(&mut items, cx, &mut key, label, icon_key, path.clone(), current, collapsed, lead);
+                self.push_tree_children(&mut items, &mut key, "CLOUD", &path, current, cx);
+            }
+        }
+
+        // --- This Mac (Explorer tree only): home + boot disk as tree roots,
+        // like "This PC" in Windows Explorer. The open folder is revealed here.
+        if prefs().explorer_tree && self.begin_section(&mut items, THIS_MAC, collapsed, cx) {
+            for (label, icon_key, path) in this_mac_roots() {
+                if path.as_path() == current {
+                    self.tree_active_ix.set(Some(items.len()));
+                }
+                let lead = self.tree_slot(THIS_MAC, &path, cx);
+                push_nav(&mut items, cx, &mut key, label, icon_key, path.clone(), current, collapsed, lead);
+                self.push_tree_children(&mut items, &mut key, THIS_MAC, &path, current, cx);
             }
         }
 
@@ -15240,7 +15522,9 @@ impl Shuffle {
             // saved SFTP servers, and Connect to Server. The boot disk and home
             // live in Favorites, so they aren't duplicated here.
             for (label, path) in volumes {
-                push_volume_nav(&mut items, cx, &mut key, label, path, current, collapsed);
+                let lead = self.tree_slot("SERVERS", &path, cx);
+                push_volume_nav(&mut items, cx, &mut key, label, path.clone(), current, collapsed, lead);
+                self.push_tree_children(&mut items, &mut key, "SERVERS", &path, current, cx);
             }
             // Saved SFTP servers — click to connect and browse remotely.
             for server in sftp_servers() {
@@ -15263,6 +15547,7 @@ impl Shuffle {
                         .px_2()
                         .py_1()
                         .gap_2()
+                        .when(tree_on, |d| d.child(div().flex_none().w(px(12.0))))
                         .child(div().w(px(16.0)).flex().justify_center().child("🖧"))
                         .child(div().min_w_0().truncate().child(label))
                 };
@@ -15302,6 +15587,7 @@ impl Shuffle {
                     .px_2()
                     .py_1()
                     .gap_2()
+                    .when(tree_on, |d| d.child(div().flex_none().w(px(12.0))))
                     .child(div().w(px(16.0)).flex().justify_center().child("🌐"))
                     .child("Connect to Server…")
             };
@@ -15319,9 +15605,19 @@ impl Shuffle {
             self.render_waterfall(&mut items, &mut key, current, cx);
         }
 
+        // Scroll a just-revealed folder into view, once its row exists (its
+        // ancestors' listings may still be loading for a frame or two).
+        if self.tree_scroll_pending.get() {
+            if let Some(ix) = self.tree_active_ix.get() {
+                self.sidebar_scroll.scroll_to_item(ix);
+                self.tree_scroll_pending.set(false);
+            }
+        }
+
         let groups_on = prefs().groups_enabled;
         div()
             .id("sidebar")
+            .track_scroll(&self.sidebar_scroll)
             .flex_none()
             .w(px(if collapsed { SIDEBAR_COLLAPSED_W } else { SIDEBAR_W }))
             .h_full()
@@ -17046,6 +17342,7 @@ impl Render for Shuffle {
         let t = theme();
         // Kick off any pending waterfall folder reads before rendering the tree.
         self.ensure_waterfall_loaded(cx);
+        self.ensure_tree_loaded(cx);
         // Leaving a Settings tab (focus was inside it): hand the keyboard back
         // to the browser, or keystrokes would go nowhere.
         if !self.active_tab().settings {
@@ -17319,8 +17616,10 @@ fn push_nav(
     target: PathBuf,
     current: &Path,
     collapsed: bool,
+    tree: Option<TreeSlot>,
 ) {
     *key += 1;
+    let (leading, node) = TreeSlot::split(tree);
     let active = target.as_path() == current;
     let nav_target = target.clone();
     // Tooltip: the friendly path (`~/Documents/Projects`). When expanded the
@@ -17338,10 +17637,13 @@ fn push_nav(
         *key,
         active,
         collapsed,
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.navigate_to(nav_target.clone(), cx);
+        cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if !this.sidebar_click(ev, node.clone(), &nav_target, cx) {
+                this.navigate_to(nav_target.clone(), cx);
+            }
         }),
         |_, _, _| {},
+        leading,
     );
     items.push(item.into_any_element());
 }
@@ -17357,8 +17659,10 @@ fn push_volume_nav(
     target: PathBuf,
     current: &Path,
     collapsed: bool,
+    tree: Option<TreeSlot>,
 ) {
     *key += 1;
+    let (leading, node) = TreeSlot::split(tree);
     let t = theme();
     let active = target.as_path() == current;
     let tooltip = format!("{label}\n{}", display_path(&target));
@@ -17388,14 +17692,17 @@ fn push_volume_nav(
         *key,
         active,
         collapsed,
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.navigate_to(nav_target.clone(), cx);
+        cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if !this.sidebar_click(ev, node.clone(), &nav_target, cx) {
+                this.navigate_to(nav_target.clone(), cx);
+            }
         }),
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
             let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
             this.open_sidebar_menu(x, y, SidebarTarget::Volume(right_target.clone()), cx);
             cx.stop_propagation();
         }),
+        leading,
         Some(eject),
     );
     items.push(item.into_any_element());
@@ -17439,8 +17746,10 @@ fn push_bookmark_nav(
     target: PathBuf,
     current: &Path,
     collapsed: bool,
+    tree: Option<TreeSlot>,
 ) {
     *key += 1;
+    let (leading, node) = TreeSlot::split(tree);
     let is_dir = cached_is_dir(&target);
     let active = is_dir && target.as_path() == current;
     let label = path_label(&target);
@@ -17459,7 +17768,10 @@ fn push_bookmark_nav(
         *key,
         active,
         collapsed,
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if this.sidebar_click(ev, node.clone(), &nav_target, cx) {
+                return;
+            }
             if nav_target.is_dir() {
                 this.navigate_to(nav_target.clone(), cx);
             } else {
@@ -17471,6 +17783,7 @@ fn push_bookmark_nav(
             this.open_sidebar_menu(x, y, SidebarTarget::Bookmark(right_target.clone()), cx);
             cx.stop_propagation();
         }),
+        leading,
     );
     // Drag a bookmark onto another to move it there.
     let drag_label = path_label(&target);
@@ -17499,8 +17812,10 @@ fn push_group_member(
     target: PathBuf,
     current: &Path,
     collapsed: bool,
+    tree: Option<TreeSlot>,
 ) {
     *key += 1;
+    let (leading, node) = TreeSlot::split(tree);
     let is_dir = cached_is_dir(&target);
     let active = is_dir && target.as_path() == current;
     let label = path_label(&target);
@@ -17519,7 +17834,10 @@ fn push_group_member(
         *key,
         active,
         collapsed,
-        cx.listener(move |this, _: &ClickEvent, _, cx| {
+        cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            if this.sidebar_click(ev, node.clone(), &nav_target, cx) {
+                return;
+            }
             if nav_target.is_dir() {
                 this.navigate_to(nav_target.clone(), cx);
             } else {
@@ -17536,6 +17854,7 @@ fn push_group_member(
             );
             cx.stop_propagation();
         }),
+        leading,
     );
     items.push(item.into_any_element());
 }
@@ -19567,12 +19886,14 @@ fn nav_item(
     collapsed: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_right: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    leading: Option<AnyElement>,
 ) -> impl IntoElement {
-    nav_item_with(label, tooltip, icon, key, active, collapsed, on_click, on_right, None)
+    nav_item_with(label, tooltip, icon, key, active, collapsed, on_click, on_right, leading, None)
 }
 
 /// [`nav_item`] with an optional element pinned to the row's right edge (the
-/// ⏏ button on volumes). It's dropped in the collapsed rail.
+/// ⏏ button on volumes) and one before the icon (the Explorer tree's
+/// disclosure triangle). Both are dropped in the collapsed rail.
 #[allow(clippy::too_many_arguments)]
 fn nav_item_with(
     label: String,
@@ -19583,6 +19904,7 @@ fn nav_item_with(
     collapsed: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_right: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
+    leading: Option<AnyElement>,
     trailing: Option<AnyElement>,
 ) -> impl IntoElement {
     let t = theme();
@@ -19604,7 +19926,7 @@ fn nav_item_with(
         base.hover(|s| s.bg(rgb(t.hover)))
             .active(|s| s.bg(rgb(t.selected)))
     };
-    let base = base.child(icon);
+    let base = base.children(leading.filter(|_| !collapsed)).child(icon);
     let base = if collapsed {
         base
     } else {
@@ -20234,6 +20556,36 @@ fn fav_path(slug: &str) -> PathBuf {
 
 fn fav_key(slug: &str) -> String {
     format!("fav:{slug}")
+}
+
+/// Sidebar section holding the Explorer tree's top-level roots.
+const THIS_MAC: &str = "THIS MAC";
+
+/// The Explorer tree's part of a sidebar row: the disclosure triangle (or a
+/// spacer that keeps names aligned) and, for a folder that can expand, the
+/// `(section, folder)` node a double-click toggles.
+struct TreeSlot {
+    lead: AnyElement,
+    node: Option<(String, PathBuf)>,
+}
+
+impl TreeSlot {
+    fn split(slot: Option<TreeSlot>) -> (Option<AnyElement>, Option<(String, PathBuf)>) {
+        match slot {
+            Some(s) => (Some(s.lead), s.node),
+            None => (None, None),
+        }
+    }
+}
+
+/// The This Mac roots (like "This PC" in Windows Explorer), as
+/// `(label, icon key, path)`: the home folder and the boot disk.
+fn this_mac_roots() -> Vec<(String, String, PathBuf)> {
+    let home = home_dir();
+    vec![
+        (path_label(&home), fav_key("home"), home),
+        (path_label(Path::new("/")), fav_key("computer"), PathBuf::from("/")),
+    ]
 }
 
 /// Build the special sidebar icons (Applications, Documents, the Mac, home, …)
@@ -25640,8 +25992,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree
         );
         let _ = fs::write(&file, body);
     }
@@ -25796,6 +26148,7 @@ fn load_prefs() -> Prefs {
                     "double_click_folders" => p.double_click_folders = on,
                     "enter_opens" => p.enter_opens = on,
                     "group_by_kind" => p.group_by_kind = on,
+                    "explorer_tree" => p.explorer_tree = on,
                     "palette_opacity" => {
                         if let Ok(n) = v.trim().parse::<u8>() {
                             p.palette_opacity = n.clamp(20, 100);
