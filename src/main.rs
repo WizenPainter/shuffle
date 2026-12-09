@@ -26823,7 +26823,20 @@ fn set_default_folder_app(on: bool) -> Result<(), String> {
             &*id as *const NSString as *const std::ffi::c_void,
         )
     };
-    if status == 0 { Ok(()) } else { Err(format!("macOS refused the change (error {status})")) }
+    if status == 0 { Ok(()) } else { Err(folder_app_refusal(status)) }
+}
+
+/// LaunchServices' paramErr: macOS 26 answers every request to change the
+/// folder handler with it, even one naming Finder.
+const LS_PARAM_ERR: i32 = -50;
+
+/// Why setting the folder app failed, in words for the Settings row.
+fn folder_app_refusal(status: i32) -> String {
+    if status == LS_PARAM_ERR {
+        "this version of macOS doesn\u{2019}t let apps replace Finder for folders. Open With and dropping folders on Shuffle\u{2019}s Dock icon still work.".to_string()
+    } else {
+        format!("macOS refused the change (error {status})")
+    }
 }
 
 /// Open the main explorer window.
@@ -28098,5 +28111,15 @@ mod tests {
         let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
         assert_eq!(create_failed_notice("file", dir, &read_only), "Couldn\u{2019}t create a file in \u{201c}STICK\u{201d}: the disk is read-only.");
         assert_eq!(create_failed_notice("folder", dir, &denied), "Couldn\u{2019}t create a folder in \u{201c}STICK\u{201d}: you don\u{2019}t have permission to write there.");
+    }
+
+    #[test]
+    fn folder_app_refusal_explains_that_macos_blocks_the_change() {
+        // -50 (paramErr) is what macOS 26 returns for every app, Finder included.
+        assert_eq!(
+            folder_app_refusal(-50),
+            "this version of macOS doesn\u{2019}t let apps replace Finder for folders. Open With and dropping folders on Shuffle\u{2019}s Dock icon still work."
+        );
+        assert_eq!(folder_app_refusal(-10814), "macOS refused the change (error -10814)");
     }
 }
