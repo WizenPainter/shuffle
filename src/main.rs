@@ -17748,21 +17748,27 @@ impl Shuffle {
         let pane_dir = tab.current_dir.clone();
         let sel = tab.anchor.clone();
 
-        // Top preview area (white page so documents stay readable).
+        // Top preview area (white page so documents stay readable). An image
+        // fills a card that shrinks with the pane (up to 600pt), so a narrow
+        // pane — e.g. with the inspector open — never lets it spill over.
+        let card = || div().p_2().rounded_md().bg(rgb(0xffffff));
         let preview: AnyElement = match &sel {
             Some(p) => match lookup_preview(p) {
-                Some(Some(handle)) => img(ImageSource::Render(handle))
-                    .max_w(px(560.0))
-                    .max_h(px(560.0))
-                    .object_fit(ObjectFit::Contain)
+                Some(Some(handle)) => card()
+                    .size_full()
+                    .max_w(px(600.0))
+                    .max_h(px(600.0))
+                    .child(
+                        div()
+                            .relative()
+                            .size_full()
+                            .child(img(ImageSource::Render(handle)).absolute().size_full().object_fit(ObjectFit::Contain)),
+                    )
                     .into_any_element(),
                 // Not ready yet or unavailable → show the file's large icon.
-                _ => icon_element_sized(p, false, 128.0),
+                _ => card().child(icon_element_sized(p, false, 128.0)).into_any_element(),
             },
-            None => div()
-                .text_color(rgb(t.text_dim))
-                .child("Select an item")
-                .into_any_element(),
+            None => card().text_color(rgb(t.text_dim)).child("Select an item").into_any_element(),
         };
 
         // Filmstrip (capped for very large directories).
@@ -17815,22 +17821,13 @@ impl Shuffle {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .justify_center()
                     .p_4()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .max_w(px(600.0))
-                            .max_h(px(600.0))
-                            .p_2()
-                            .rounded_md()
-                            .bg(rgb(0xffffff))
-                            .child(preview),
-                    ),
+                    .child(preview),
             )
             .child(
                 div()
