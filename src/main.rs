@@ -13115,6 +13115,13 @@ impl Shuffle {
         }
         cx.notify();
         self.prewarm_icons(cx);
+        // The moved tab is now visible. Like `select_tab`, re-list it: a tab
+        // that sat in the background (e.g. restored from the last session)
+        // may never have loaded, and would otherwise show an empty folder.
+        let pane = self.active_pane;
+        if self.tab(pane).remote.is_none() || self.tab(pane).listed.is_none() {
+            self.reload_pane(pane, cx);
+        }
     }
 
     // ----- selection -----
