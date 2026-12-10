@@ -24419,6 +24419,15 @@ fn is_package(path: &Path) -> bool {
     if path.extension().is_none() {
         return false;
     }
+    // A symlink (e.g. /Applications/Safari.app -> the Safari cryptex) isn't a
+    // package itself, so ask about the folder it points to.
+    let resolved;
+    let path = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        resolved = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        resolved.as_path()
+    } else {
+        path
+    };
     objc2::rc::autoreleasepool(|_| {
         let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
         let mut value = None;
@@ -29497,10 +29506,13 @@ mod tests {
             fs::create_dir_all(d.join(dir)).unwrap();
         }
         fs::write(d.join("a.txt"), "x").unwrap();
+        // Like /Applications/Safari.app, which links into the Safari cryptex.
+        std::os::unix::fs::symlink(d.join("Demo.app"), d.join("Linked.app")).unwrap();
         for entries in [read_entries(&d), read_entries_fast(&d)] {
             let kind = |n: &str| entries.iter().find(|e| e.name == n).map(|e| (e.is_dir, e.package)).unwrap();
             assert_eq!(kind("Demo.app"), (false, true), "an app opens, it isn't browsed");
             assert_eq!(kind("Notes.rtfd"), (false, true), "other package types too");
+            assert_eq!(kind("Linked.app"), (false, true), "a symlink to an app opens the app too");
             assert_eq!(kind("release.v2"), (true, false), "a dot in a folder name doesn't make a package");
             assert_eq!(kind("Plain"), (true, false));
             assert_eq!(kind("a.txt"), (false, false));
