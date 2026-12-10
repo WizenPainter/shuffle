@@ -471,6 +471,12 @@ struct Prefs {
     /// "Group by Kind" in the List view (sections per kind). Global: applies to
     /// every tab and pane, and survives restarts.
     group_by_kind: bool,
+    /// Open the window at the size it had when Shuffle last quit, instead of
+    /// the fixed `window_w` × `window_h` below.
+    window_remember: bool,
+    /// Launch window size in points (used when `window_remember` is off).
+    window_w: u16,
+    window_h: u16,
 }
 
 impl Default for Prefs {
@@ -499,6 +505,9 @@ impl Default for Prefs {
             double_click_folders: false,
             enter_opens: false,
             group_by_kind: false,
+            window_remember: false,
+            window_w: WINDOW_W_DEFAULT,
+            window_h: WINDOW_H_DEFAULT,
         }
     }
 }
@@ -532,6 +541,9 @@ thread_local! {
         double_click_folders: false,
         enter_opens: false,
         group_by_kind: false,
+        window_remember: false,
+        window_w: WINDOW_W_DEFAULT,
+        window_h: WINDOW_H_DEFAULT,
     }) };
 }
 
@@ -1429,6 +1441,92 @@ fn tab_sections(tab: usize) -> &'static [&'static str] {
 }
 
 impl Settings {
+    /// Settings › Window: remember the last size, or a fixed launch size set
+    /// with steppers or taken from the window as it is now.
+    fn window_size_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let p = prefs();
+        let mut rows = vec![toggle_row(
+            "tg-window-remember",
+            "Remember window size",
+            "Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below.",
+            p.window_remember,
+            cx.listener(|_, _: &ClickEvent, _, cx| {
+                let mut np = prefs();
+                np.window_remember = !np.window_remember;
+                apply_prefs(np, cx);
+                cx.notify();
+            }),
+        )
+        .into_any_element()];
+        if p.window_remember {
+            return rows;
+        }
+        let step = |v: u16, up: bool, lo: u16, hi: u16| {
+            if up { v.saturating_add(WINDOW_STEP).min(hi) } else { v.saturating_sub(WINDOW_STEP).max(lo) }
+        };
+        rows.push(
+            stepper_row(
+                "st-window-w",
+                "Width",
+                "Window width when Shuffle opens, in points.",
+                p.window_w.to_string(),
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.window_w = step(np.window_w, false, WINDOW_W_MIN, WINDOW_W_MAX);
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.window_w = step(np.window_w, true, WINDOW_W_MIN, WINDOW_W_MAX);
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        rows.push(
+            stepper_row(
+                "st-window-h",
+                "Height",
+                "Window height when Shuffle opens, in points.",
+                p.window_h.to_string(),
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.window_h = step(np.window_h, false, WINDOW_H_MIN, WINDOW_H_MAX);
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+                cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.window_h = step(np.window_h, true, WINDOW_H_MIN, WINDOW_H_MAX);
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        let (w, h) = MAIN_WINDOW_SIZE.get();
+        rows.push(
+            button_row(
+                "bt-window-current",
+                "Use current size",
+                &format!("Resize the window the way you like it, then click to open at that size ({} \u{d7} {} now).", w.round(), h.round()),
+                "Use current size",
+                cx.listener(|_, _: &ClickEvent, _, cx| {
+                    let (w, h) = MAIN_WINDOW_SIZE.get();
+                    let mut np = prefs();
+                    np.window_w = (w.round() as u16).clamp(WINDOW_W_MIN, WINDOW_W_MAX);
+                    np.window_h = (h.round() as u16).clamp(WINDOW_H_MIN, WINDOW_H_MAX);
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        rows
+    }
+
     fn new(cx: &mut Context<Self>) -> Self {
         // Repaint when the shared update-check state changes (the check runs
         // async; the main window may also drive it).
@@ -2182,6 +2280,11 @@ impl Settings {
                     )
                     .into_any_element(),
                 ],
+            ),
+            settings_section(
+                "Window",
+                Some("The size Shuffle opens at."),
+                self.window_size_rows(cx),
             ),
             settings_section(
                 "Inspector",
@@ -3536,6 +3639,49 @@ fn toggle_row(
         .child(switch)
 }
 
+/// A settings row with a single push button on the right.
+fn button_row(
+    id: &'static str,
+    title: &str,
+    desc: &str,
+    label: &str,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let t = theme();
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(rgb(t.text)).child(title.to_string()))
+                .child(div().text_xs().text_color(rgb(t.text_muted)).child(desc.to_string())),
+        )
+        .child(
+            div()
+                .id(id)
+                .flex_none()
+                .px_3()
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .bg(rgb(t.surface))
+                .text_color(rgb(t.text))
+                .hover(|s| s.bg(rgb(t.hover)))
+                .child(label.to_string())
+                .on_click(on_click),
+        )
+}
+
 /// A settings row with a −/+ stepper and a value label (used for numeric prefs).
 fn stepper_row(
     id: &'static str,
@@ -3614,6 +3760,15 @@ const PALETTE_MAX_ROWS: usize = 7;
 /// user can drag the edge between the min and max below; the sidebar also never
 /// takes more than `SIDEBAR_MAX_SHARE` of the window, so the listing keeps room.
 const SIDEBAR_W_DEFAULT: f32 = 220.0;
+/// Launch window size (Settings › Window): default, limits, and the step of
+/// its −/+ buttons, in points.
+const WINDOW_W_DEFAULT: u16 = 1100;
+const WINDOW_H_DEFAULT: u16 = 720;
+const WINDOW_W_MIN: u16 = 600;
+const WINDOW_W_MAX: u16 = 4000;
+const WINDOW_H_MIN: u16 = 400;
+const WINDOW_H_MAX: u16 = 3000;
+const WINDOW_STEP: u16 = 50;
 const SIDEBAR_W_MIN: f32 = 160.0;
 const SIDEBAR_W_MAX: f32 = 480.0;
 const SIDEBAR_MAX_SHARE: f32 = 0.4;
@@ -4686,6 +4841,9 @@ struct Shuffle {
     redo_stack: Vec<UndoEntry>,
     /// The tabs/split layout as last written to session.txt (skip rewrites).
     saved_session: String,
+    /// The window's size at the last render, saved in session.txt so
+    /// "Remember window size" can reopen at it.
+    window_size: (f32, f32),
     /// The open Get Info card, if any.
     info_panel: Option<InfoPanel>,
     /// The open "Rename N Items" dialog, if any.
@@ -5093,6 +5251,7 @@ impl Shuffle {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             saved_session: String::new(),
+            window_size: (0.0, 0.0),
             info_panel: None,
             batch_rename: None,
             clipboard_cut: None,
@@ -6243,6 +6402,10 @@ impl Shuffle {
             "ratio\t{}\nactive\t{}\npreview_w\t{}\nsidebar_w\t{}\n",
             self.split_ratio, self.active_pane, self.preview_w, self.sidebar_w
         );
+        let (w, h) = self.window_size;
+        if w > 0.0 && h > 0.0 {
+            out.push_str(&format!("window\t{}\t{}\n", w.round(), h.round()));
+        }
         for p in &self.panes {
             let locals: Vec<(usize, &Tab)> =
                 p.tabs.iter().enumerate().filter(|(_, t)| t.remote.is_none() && !t.settings && t.search.is_none()).collect();
@@ -17960,6 +18123,9 @@ impl EntityInputHandler for Shuffle {
 impl Render for Shuffle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = theme();
+        let size = window.bounds().size;
+        self.window_size = (f32::from(size.width), f32::from(size.height));
+        MAIN_WINDOW_SIZE.set(self.window_size);
         // Kick off any pending waterfall folder reads before rendering the tree.
         self.ensure_waterfall_loaded(cx);
         self.ensure_tree_loaded(cx);
@@ -27245,8 +27411,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h
         );
         let _ = fs::write(&file, body);
     }
@@ -27405,6 +27571,17 @@ fn load_prefs() -> Prefs {
                     "palette_opacity" => {
                         if let Ok(n) = v.trim().parse::<u8>() {
                             p.palette_opacity = n.clamp(20, 100);
+                        }
+                    }
+                    "window_remember" => p.window_remember = on,
+                    "window_w" => {
+                        if let Ok(n) = v.trim().parse::<u16>() {
+                            p.window_w = n.clamp(WINDOW_W_MIN, WINDOW_W_MAX);
+                        }
+                    }
+                    "window_h" => {
+                        if let Ok(n) = v.trim().parse::<u16>() {
+                            p.window_h = n.clamp(WINDOW_H_MIN, WINDOW_H_MAX);
                         }
                     }
                     _ => {}
@@ -27992,9 +28169,50 @@ fn folder_app_refusal(status: i32) -> String {
     }
 }
 
+thread_local! {
+    /// The main window's size at its last render (for Settings › Window).
+    static MAIN_WINDOW_SIZE: Cell<(f32, f32)> = const { Cell::new((0.0, 0.0)) };
+}
+
+/// The window size saved in session.txt at the last quit, if any.
+fn saved_window_size() -> Option<(f32, f32)> {
+    let text = fs::read_to_string(config_file("session.txt")?).ok()?;
+    parse_saved_window_size(&text)
+}
+
+fn parse_saved_window_size(session: &str) -> Option<(f32, f32)> {
+    session.lines().find_map(|line| {
+        let mut f = line.split('\t');
+        (f.next() == Some("window")).then_some(())?;
+        let w: f32 = f.next()?.parse().ok()?;
+        let h: f32 = f.next()?.parse().ok()?;
+        (w.is_finite() && h.is_finite()).then_some((w, h))
+    })
+}
+
+/// The size to open the main window at: the last run's size when "Remember
+/// window size" is on (and one was saved), else the size set in Settings.
+/// Never smaller than the minimum or larger than the display.
+fn launch_window_size(p: &Prefs, saved: Option<(f32, f32)>, display: Option<(f32, f32)>) -> (f32, f32) {
+    let (w, h) = match saved.filter(|_| p.window_remember) {
+        Some(size) => size,
+        None => (f32::from(p.window_w), f32::from(p.window_h)),
+    };
+    let (max_w, max_h) = display.unwrap_or((f32::from(WINDOW_W_MAX), f32::from(WINDOW_H_MAX)));
+    (
+        w.clamp(f32::from(WINDOW_W_MIN), max_w.max(f32::from(WINDOW_W_MIN))),
+        h.clamp(f32::from(WINDOW_H_MIN), max_h.max(f32::from(WINDOW_H_MIN))),
+    )
+}
+
 /// Open the main explorer window.
 fn open_main_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+    let display = cx.primary_display().map(|d| {
+        let s = d.bounds().size;
+        (f32::from(s.width), f32::from(s.height))
+    });
+    let (w, h) = launch_window_size(&prefs(), saved_window_size(), display);
+    let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
     let _ = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -29555,5 +29773,25 @@ mod tests {
         assert_eq!(shown, ["Applications", "Desktop", "Documents", "Downloads", "Pictures"]);
         let hidden = with_favorite_hidden(hidden, "music", false);
         assert!(shown_favorites(&hidden).iter().any(|(l, _)| *l == "Music"), "shown again");
+    }
+
+    #[test]
+    fn launch_window_size_uses_settings_or_the_last_run() {
+        let mut p = Prefs { window_w: 1300, window_h: 800, ..Prefs::default() };
+        let display = Some((1728.0, 1117.0));
+        assert_eq!(launch_window_size(&p, Some((900.0, 600.0)), display), (1300.0, 800.0));
+        p.window_remember = true;
+        assert_eq!(launch_window_size(&p, Some((900.0, 600.0)), display), (900.0, 600.0));
+        // Nothing saved yet: fall back to the set size.
+        assert_eq!(launch_window_size(&p, None, display), (1300.0, 800.0));
+        // Never larger than the display, never below the minimum.
+        assert_eq!(launch_window_size(&p, Some((3000.0, 100.0)), display), (1728.0, 400.0));
+    }
+
+    #[test]
+    fn saved_window_size_is_read_from_the_session_file() {
+        let session = "ratio\t0.5\nactive\t0\nwindow\t1240\t780\npane\t0\n";
+        assert_eq!(parse_saved_window_size(session), Some((1240.0, 780.0)));
+        assert_eq!(parse_saved_window_size("ratio\t0.5\n"), None);
     }
 }
