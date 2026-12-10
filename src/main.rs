@@ -16,20 +16,20 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use chrono::{DateTime, Local};
 use gpui::{
-    actions, anchored, div, ease_out_quint, img, point, prelude::*, px, relative, rgb, rgba, size, ElementInputHandler,
+    actions, anchored, div, ease_out_quint, img, point, prelude::*, relative, rgb, rgba, size, ElementInputHandler,
     EntityInputHandler, UTF16Selection,
     uniform_list, Animation, AnimationExt, AnyElement, App,
     Application, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId, Entity, ExternalPaths, FocusHandle, FontWeight, ImageSource,
     KeyBinding, KeyDownEvent, Menu, MenuItem, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit,
     PathPromptOptions, Rgba,
     HighlightStyle, RenderImage, ScrollHandle, ScrollStrategy, ScrollWheelEvent, SharedString, StyledText, TitlebarOptions,
-    UniformListScrollHandle, Window, WindowBounds, WindowOptions,
+    Pixels, UniformListScrollHandle, Window, WindowBounds, WindowOptions,
 };
 use objc2::runtime::NSObjectProtocol;
 use objc2::{define_class, AllocAnyThread, MainThreadOnly};
@@ -458,6 +458,9 @@ struct Prefs {
     /// more see-through; the default is nearly opaque so it doesn't read as a
     /// confusing floating pane over the explorer.
     palette_opacity: u8,
+    /// Interface size in percent (UI_SCALE_MIN–UI_SCALE_MAX): scales text,
+    /// rows, icons and spacing everywhere. 100 is the original size.
+    ui_scale: u8,
     /// Show dotfiles (.DS_Store, .git, …). Off by default, like Finder.
     show_hidden: bool,
     /// Open Settings as a tab in the main window instead of its own window.
@@ -494,6 +497,7 @@ impl Default for Prefs {
             waterfall: false,
             explorer_tree: false,
             palette_opacity: 92,
+            ui_scale: 100,
             show_hidden: false,
             settings_in_tab: false,
             double_click_folders: false,
@@ -527,12 +531,71 @@ thread_local! {
         waterfall: false,
         explorer_tree: false,
         palette_opacity: 92,
+        ui_scale: 100,
         show_hidden: false,
         settings_in_tab: false,
         double_click_folders: false,
         enter_opens: false,
         group_by_kind: false,
     }) };
+}
+
+// ----- interface size --------------------------------------------------------
+
+/// Interface size limits and step, in percent (Settings › Customization).
+const UI_SCALE_MIN: u8 = 70;
+const UI_SCALE_MAX: u8 = 130;
+const UI_SCALE_STEP: u8 = 5;
+
+/// The interface size as a factor (1.0 = 100%), mirrored from `Prefs::ui_scale`
+/// so every `px()` call can read it cheaply. Stored as f32 bits.
+static UI_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3F80_0000); // 1.0
+
+fn ui_scale() -> f32 {
+    f32::from_bits(UI_SCALE_BITS.load(Ordering::Relaxed))
+}
+
+fn set_ui_scale(pct: u8) {
+    let pct = pct.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
+    UI_SCALE_BITS.store((pct as f32 / 100.0).to_bits(), Ordering::Relaxed);
+}
+
+/// Layout pixels. Sizes in this file are written for 100% and scaled here, so
+/// the whole interface follows the Interface size setting. State that holds a
+/// size (sidebar width, column widths, scroll targets…) is in the same units.
+fn px(v: f32) -> Pixels {
+    gpui::px(v * ui_scale())
+}
+
+/// Window pixels as given, unscaled (window sizes, rem size).
+fn real_px(v: f32) -> Pixels {
+    gpui::px(v)
+}
+
+/// A window-pixel measurement (mouse position, element bounds, scroll offset)
+/// in layout units, so it can be mixed with sizes from `px()`.
+fn lu(p: Pixels) -> f32 {
+    f32::from(p) / ui_scale()
+}
+
+/// GPUI's default rem (16px), scaled, so `text_sm()`, `p_2()`, `gap_1()`… and
+/// other rem-based sizes follow the Interface size setting too.
+fn apply_ui_scale(window: &mut Window) {
+    window.set_rem_size(real_px(16.0 * ui_scale()));
+}
+
+/// Step the interface size by `dir` steps (±1), or back to 100% when `dir` is 0.
+fn step_ui_scale(dir: i16, cx: &mut App) {
+    let mut np = prefs();
+    let next = if dir == 0 {
+        100
+    } else {
+        (np.ui_scale as i16 + dir * UI_SCALE_STEP as i16).clamp(UI_SCALE_MIN as i16, UI_SCALE_MAX as i16) as u8
+    };
+    if next != np.ui_scale {
+        np.ui_scale = next;
+        apply_prefs(np, cx);
+    }
 }
 
 /// The active preferences. Read this anywhere in render code.
@@ -547,6 +610,7 @@ fn palette_alpha() -> u32 {
 }
 
 fn set_active_prefs(p: Prefs) {
+    set_ui_scale(p.ui_scale);
     ACTIVE_PREFS.with(|c| *c.borrow_mut() = p);
 }
 
@@ -898,6 +962,9 @@ enum KeyAction {
     PreviewZoomIn,
     PreviewZoomOut,
     PreviewZoomReset,
+    UiZoomIn,
+    UiZoomOut,
+    UiZoomReset,
     // Command-palette (Cmd+P) text editing. These act only while the palette is
     // open, so they're excluded from the normal (global) key dispatch.
     PaletteCursorStart,
@@ -963,6 +1030,9 @@ impl KeyAction {
         KeyAction::PreviewZoomIn,
         KeyAction::PreviewZoomOut,
         KeyAction::PreviewZoomReset,
+        KeyAction::UiZoomIn,
+        KeyAction::UiZoomOut,
+        KeyAction::UiZoomReset,
         KeyAction::PaletteCursorStart,
         KeyAction::PaletteCursorEnd,
         KeyAction::PaletteSelectAll,
@@ -1045,6 +1115,9 @@ impl KeyAction {
             KeyAction::PreviewZoomIn => "preview_zoom_in",
             KeyAction::PreviewZoomOut => "preview_zoom_out",
             KeyAction::PreviewZoomReset => "preview_zoom_reset",
+            KeyAction::UiZoomIn => "ui_zoom_in",
+            KeyAction::UiZoomOut => "ui_zoom_out",
+            KeyAction::UiZoomReset => "ui_zoom_reset",
             KeyAction::PaletteCursorStart => "palette_cursor_start",
             KeyAction::PaletteCursorEnd => "palette_cursor_end",
             KeyAction::PaletteSelectAll => "palette_select_all",
@@ -1120,6 +1193,9 @@ impl KeyAction {
             KeyAction::PreviewZoomIn => "Zoom preview in",
             KeyAction::PreviewZoomOut => "Zoom preview out",
             KeyAction::PreviewZoomReset => "Zoom preview to fit",
+            KeyAction::UiZoomIn => "Larger interface",
+            KeyAction::UiZoomOut => "Smaller interface",
+            KeyAction::UiZoomReset => "Interface to 100%",
             KeyAction::PaletteCursorStart => "Palette: cursor to start",
             KeyAction::PaletteCursorEnd => "Palette: cursor to end",
             KeyAction::PaletteSelectAll => "Palette: select all",
@@ -1180,6 +1256,9 @@ impl KeyAction {
             KeyAction::PreviewZoomIn => Some("cmd-="),
             KeyAction::PreviewZoomOut => Some("cmd--"),
             KeyAction::PreviewZoomReset => Some("cmd-0"),
+            KeyAction::UiZoomIn => Some("cmd-ctrl-="),
+            KeyAction::UiZoomOut => Some("cmd-ctrl--"),
+            KeyAction::UiZoomReset => Some("cmd-ctrl-0"),
             KeyAction::PaletteCursorStart => Some("cmd-left"),
             KeyAction::PaletteCursorEnd => Some("cmd-right"),
             KeyAction::PaletteSelectAll => Some("cmd-a"),
@@ -1423,7 +1502,7 @@ fn tab_sections(tab: usize) -> &'static [&'static str] {
             "Software Update",
             "Developer",
         ],
-        2 => &["Theme", "Colors", "Menu", "App Icon", "Icon Pack"],
+        2 => &["Theme", "Interface Size", "Colors", "Menu", "App Icon", "Icon Pack"],
         _ => &[],
     }
 }
@@ -1643,7 +1722,8 @@ impl Settings {
 }
 
 impl Render for Settings {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_ui_scale(window);
         let t = theme();
         let tabs = [("General", "\u{2699}"), ("Keybinds", "\u{2318}"), ("Customization", "\u{25d0}")];
 
@@ -1916,6 +1996,98 @@ impl Settings {
                     .child(step_btn("opacity-dec", "\u{2212}", -1))
                     .child(value)
                     .child(step_btn("opacity-inc", "+", 1)),
+            )
+            .into_any_element()
+    }
+
+    /// The interface-size row: a −/+ stepper (5% steps) and a Reset button
+    /// when the size isn't 100%. Applies live to every window.
+    fn render_ui_scale_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let pct = prefs().ui_scale;
+
+        let step_btn = |bid: &'static str, glyph: &'static str, delta: i16, enabled: bool| {
+            div()
+                .id(bid)
+                .flex_none()
+                .w(px(24.0))
+                .h(px(24.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .bg(rgb(t.surface))
+                .text_color(rgb(if enabled { t.text } else { t.text_muted }))
+                .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(rgb(t.hover))))
+                .child(glyph)
+                .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                    step_ui_scale(delta, cx);
+                    cx.notify();
+                }))
+        };
+
+        div()
+            .w_full()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_4()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_color(rgb(t.text)).child("Interface size"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(rgb(t.text_muted))
+                            .child(format!(
+                                "{UI_SCALE_MIN}\u{2013}{UI_SCALE_MAX}%. Also \u{2303}\u{2318}= / \u{2303}\u{2318}\u{2212} / \u{2303}\u{2318}0 (rebindable under Shortcuts)."
+                            )),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(pct != 100, |d| {
+                        d.child(
+                            div()
+                                .id("ui-scale-reset")
+                                .px_2()
+                                .h(px(24.0))
+                                .flex()
+                                .items_center()
+                                .rounded_md()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(rgb(t.text_muted))
+                                .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
+                                .child("Reset")
+                                .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
+                                    step_ui_scale(0, cx);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .child(step_btn("ui-scale-dec", "\u{2212}", -1, pct > UI_SCALE_MIN))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(px(52.0))
+                            .h(px(24.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(t.text))
+                            .child(format!("{pct}%")),
+                    )
+                    .child(step_btn("ui-scale-inc", "+", 1, pct < UI_SCALE_MAX)),
             )
             .into_any_element()
     }
@@ -2877,6 +3049,11 @@ impl Settings {
                 vec![follow_row, presets_grid],
             ),
             settings_section(
+                "Interface Size",
+                Some("Make everything smaller or larger: text, rows, icons, and spacing."),
+                vec![self.render_ui_scale_row(cx)],
+            ),
+            settings_section(
                 "Colors",
                 Some("Core interface colors. Type a hex value or pick from the swatches."),
                 vec![
@@ -3622,7 +3799,7 @@ const SIDEBAR_COLLAPSED_W: f32 = 52.0;
 
 /// Widest the expanded sidebar may be in this window (never below the minimum).
 fn sidebar_max_w(window: &Window) -> f32 {
-    let window_w = f32::from(window.viewport_size().width);
+    let window_w = lu(window.viewport_size().width);
     (window_w * SIDEBAR_MAX_SHARE).clamp(SIDEBAR_W_MIN, SIDEBAR_W_MAX)
 }
 
@@ -4952,8 +5129,8 @@ impl Shuffle {
                     let (top, bottom) = {
                         let st = this.tab(0).scroll_handle.0.borrow();
                         let b = st.base_handle.bounds();
-                        let top = f64::from(b.origin.y) as f32;
-                        (top, top + f64::from(b.size.height) as f32)
+                        let top = lu(b.origin.y);
+                        (top, top + lu(b.size.height))
                     };
                     eprintln!("[mq-sim] viewport top={top:.0} bottom={bottom:.0}");
                     let mid = (top + bottom) / 2.0;
@@ -4972,7 +5149,7 @@ impl Shuffle {
                     // Now hold 40px above the top edge — should scroll back up.
                     let top = {
                         let st = this.tab(0).scroll_handle.0.borrow();
-                        f64::from(st.base_handle.bounds().origin.y) as f32
+                        lu(st.base_handle.bounds().origin.y)
                     };
                     this.update_marquee(400.0, top - 40.0, cx);
                 });
@@ -8802,7 +8979,7 @@ impl Shuffle {
         // pushed the whole menu up, the pointer left the parent row, the
         // flyout closed, the menu dropped back… and looped (issue #15).
         let layout = menu_layout(
-            (f32::from(viewport.width), f32::from(viewport.height)),
+            (lu(viewport.width), lu(viewport.height)),
             (menu.x, menu.y),
             &menu.nodes,
             menu.open_sub,
@@ -10175,7 +10352,7 @@ impl Shuffle {
     /// Current scrolled distance from the top, in pixels.
     fn current_scrolled(&self, pane: usize) -> f32 {
         let state = self.tab(pane).scroll_handle.0.borrow();
-        (-(f64::from(state.base_handle.offset().y) as f32)).max(0.0)
+        (-(lu(state.base_handle.offset().y))).max(0.0)
     }
 
     fn begin_scroll_drag(&mut self, pane: usize, y: f32) {
@@ -10195,8 +10372,8 @@ impl Shuffle {
         }
         let state = self.tab(drag.pane).scroll_handle.0.borrow();
         let base = &state.base_handle;
-        let viewport = f64::from(base.bounds().size.height) as f32;
-        let max = f64::from(base.max_offset().height) as f32;
+        let viewport = lu(base.bounds().size.height);
+        let max = lu(base.max_offset().height);
         if viewport <= 1.0 || max <= 1.0 {
             return;
         }
@@ -10666,7 +10843,7 @@ impl Shuffle {
     /// Rows that fit in a pane's list viewport (for PgUp / PgDn).
     fn page_rows(&self, pane: usize) -> i32 {
         let st = self.tab(pane).scroll_handle.0.borrow();
-        let h = f32::from(st.base_handle.bounds().size.height);
+        let h = lu(st.base_handle.bounds().size.height);
         let per = if self.tab(pane).view == ViewMode::Icons { 108.0 } else { ROW_H };
         let rows = ((h / per).floor() as i32 - 1).max(1);
         if self.tab(pane).view == ViewMode::Icons {
@@ -10940,7 +11117,7 @@ impl Shuffle {
                 if !targets.is_empty() && self.tab(pane).remote.is_none() {
                     let m = window.mouse_position();
                     if let Some(view) = ns_view_ptr(window) {
-                        show_share_picker(view, (f32::from(m.x), f32::from(m.y)), &targets);
+                        show_share_picker(view, (lu(m.x), lu(m.y)), &targets);
                     }
                 }
             }
@@ -11058,6 +11235,9 @@ impl Shuffle {
             KeyAction::PreviewZoomIn => self.zoom_pdf(1, cx),
             KeyAction::PreviewZoomOut => self.zoom_pdf(-1, cx),
             KeyAction::PreviewZoomReset => self.zoom_pdf(0, cx),
+            KeyAction::UiZoomIn => step_ui_scale(1, cx),
+            KeyAction::UiZoomOut => step_ui_scale(-1, cx),
+            KeyAction::UiZoomReset => step_ui_scale(0, cx),
             KeyAction::Refresh => {
                 let dir = self.tab(pane).current_dir.clone();
                 if self.tab(pane).remote.is_none() && cloud_kind(&dir).is_some() && cloudctl_path().is_some() {
@@ -11872,12 +12052,12 @@ impl Shuffle {
     fn scrollbar_thumb(&self, pane: usize, cx: &Context<Self>) -> Option<AnyElement> {
         let state = self.tab(pane).scroll_handle.0.borrow();
         let base = &state.base_handle;
-        let viewport = f64::from(base.bounds().size.height) as f32;
-        let max = f64::from(base.max_offset().height) as f32;
+        let viewport = lu(base.bounds().size.height);
+        let max = lu(base.max_offset().height);
         if viewport <= 1.0 || max <= 1.0 {
             return None;
         }
-        let scrolled = (-(f64::from(base.offset().y) as f32)).clamp(0.0, max);
+        let scrolled = (-(lu(base.offset().y))).clamp(0.0, max);
         let content = viewport + max;
         let min_thumb = 28.0_f32;
         let thumb_h = (viewport * viewport / content).clamp(min_thumb, viewport);
@@ -11913,7 +12093,7 @@ impl Shuffle {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.begin_scroll_drag(pane, f64::from(ev.position.y) as f32);
+                    this.begin_scroll_drag(pane, lu(ev.position.y));
                     cx.notify();
                 }),
             );
@@ -11979,7 +12159,7 @@ impl Shuffle {
 
     /// The List-view column widths as laid out in this pane right now.
     fn fitted_widths(&self, pane: usize) -> ColumnWidths {
-        let vw = f64::from(self.tab(pane).h_scroll.bounds().size.width) as f32;
+        let vw = lu(self.tab(pane).h_scroll.bounds().size.width);
         // Rows are padded px_3 on both sides.
         self.pane(pane).widths.fit(vw - 24.0)
     }
@@ -13156,8 +13336,8 @@ impl Shuffle {
     /// the numbers needed to convert between window y and content y.
     fn list_geometry(&self, pane: usize) -> (f32, f32) {
         let st = self.tab(pane).scroll_handle.0.borrow();
-        let top = f64::from(st.base_handle.bounds().origin.y) as f32;
-        let scrolled = (-(f64::from(st.base_handle.offset().y) as f32)).max(0.0);
+        let top = lu(st.base_handle.bounds().origin.y);
+        let scrolled = (-(lu(st.base_handle.offset().y))).max(0.0);
         (top, scrolled)
     }
 
@@ -13231,10 +13411,10 @@ impl Shuffle {
         let (top, bottom, scrolled, max) = {
             let st = self.tab(pane).scroll_handle.0.borrow();
             let b = st.base_handle.bounds();
-            let top = f64::from(b.origin.y) as f32;
-            let bottom = top + f64::from(b.size.height) as f32;
-            let scrolled = (-(f64::from(st.base_handle.offset().y) as f32)).max(0.0);
-            let max = f64::from(st.base_handle.max_offset().height) as f32;
+            let top = lu(b.origin.y);
+            let bottom = top + lu(b.size.height);
+            let scrolled = (-(lu(st.base_handle.offset().y))).max(0.0);
+            let max = lu(st.base_handle.max_offset().height);
             (top, bottom, scrolled, max)
         };
         if max <= 1.0 {
@@ -13396,24 +13576,24 @@ impl Shuffle {
             let (origin, size, scrolled) = {
                 let st = tab.scroll_handle.0.borrow();
                 let b = st.base_handle.bounds();
-                let scr = (-(f64::from(st.base_handle.offset().y) as f32)).max(0.0);
+                let scr = (-(lu(st.base_handle.offset().y))).max(0.0);
                 (b.origin, b.size, scr)
             };
-            let (y0, h) = (f64::from(origin.y) as f32, f64::from(size.height) as f32);
+            let (y0, h) = (lu(origin.y), lu(size.height));
             // The pane's horizontal extent must come from the VIEWPORT (the
             // hscroll wrapper) — the list's own bounds grow to the full column
             // width, which can silently extend underneath the neighbor pane
             // when the columns are wider than a split pane.
             let vp = tab.h_scroll.bounds();
             let (mut x0, mut w) = (
-                f64::from(vp.origin.x) as f32,
-                f64::from(vp.size.width) as f32,
+                lu(vp.origin.x),
+                lu(vp.size.width),
             );
             if w <= 1.0 {
                 // Views that don't track the hscroll wrapper (Icons, …) use
                 // the list bounds, which don't overflow there.
-                x0 = f64::from(origin.x) as f32;
-                w = f64::from(size.width) as f32;
+                x0 = lu(origin.x);
+                w = lu(size.width);
             }
             if w <= 1.0 || x < x0 || x >= x0 + w {
                 continue;
@@ -13440,7 +13620,7 @@ impl Shuffle {
             }
             // Inside the name cell horizontally? (Row padding is px_3 = 12,
             // shifted by any horizontal column scroll.)
-            let hx = f64::from(tab.h_scroll.offset().x) as f32;
+            let hx = lu(tab.h_scroll.offset().x);
             let name_x0 = x0 + hx + 12.0;
             if x < name_x0 || x >= name_x0 + self.fitted_widths(pane).name {
                 return Some((pane, None));
@@ -13502,7 +13682,7 @@ impl Shuffle {
         let (ox, oy) = {
             let st = self.tab(pane).scroll_handle.0.borrow();
             let o = st.base_handle.bounds().origin;
-            (f64::from(o.x) as f32, f64::from(o.y) as f32)
+            (lu(o.x), lu(o.y))
         };
         // The anchor is content-space: convert to window y with the LIVE scroll
         // offset, so the box's fixed edge glides with the content when the list
@@ -13984,7 +14164,7 @@ impl Shuffle {
         for h in [&text, &pdf, &self.preview_scroll] {
             let o = h.offset();
             let max = h.max_offset();
-            let y = (f32::from(o.y) + step).clamp(-f32::from(max.height), 0.0);
+            let y = (lu(o.y) + step).clamp(-lu(max.height), 0.0);
             h.set_offset(point(o.x, px(y)));
         }
         cx.notify();
@@ -14395,7 +14575,7 @@ impl Shuffle {
         let page_h = page_w * (meta.h / meta.w) as f32;
         let item_h = page_h + 10.0;
         let width_px = pdf_width_bucket(page_w);
-        let scrolled = -f32::from(self.pdf_scroll.0.borrow().base_handle.offset().y);
+        let scrolled = -lu(self.pdf_scroll.0.borrow().base_handle.offset().y);
         let current = ((scrolled + item_h * 0.4) / item_h).floor().max(0.0) as usize + 1;
         let path = sel.to_path_buf();
         let list = uniform_list(
@@ -14441,7 +14621,7 @@ impl Shuffle {
             .overflow_hidden()
             // Measure the view so pages lay out at "fit width".
             .child(
-                gpui::canvas(move |b, _, _| PDF_VIEW_W.with(|w| w.set(f32::from(b.size.width))), |_, _, _, _| {})
+                gpui::canvas(move |b, _, _| PDF_VIEW_W.with(|w| w.set(lu(b.size.width))), |_, _, _, _| {})
                     .absolute()
                     .size_full(),
             )
@@ -14668,7 +14848,7 @@ impl Shuffle {
                                 if ev.click_count >= 2 {
                                     this.preview_w = PREVIEW_W_DEFAULT;
                                 } else {
-                                    this.preview_drag = Some((f32::from(ev.position.x), this.preview_w));
+                                    this.preview_drag = Some((lu(ev.position.x), this.preview_w));
                                 }
                                 cx.stop_propagation();
                                 cx.notify();
@@ -14737,7 +14917,7 @@ impl Shuffle {
                         } else {
                             // Continue from the width as shown (it may be held
                             // below the stored one by a narrow window).
-                            this.sidebar_drag = Some((f32::from(ev.position.x), width));
+                            this.sidebar_drag = Some((lu(ev.position.x), width));
                         }
                         cx.stop_propagation();
                         cx.notify();
@@ -16017,8 +16197,8 @@ impl Shuffle {
                                     MouseButton::Right,
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                         let (x, y) = (
-                                            f64::from(ev.position.x) as f32,
-                                            f64::from(ev.position.y) as f32,
+                                            lu(ev.position.x),
+                                            lu(ev.position.y),
                                         );
                                         this.open_sidebar_menu(
                                             x,
@@ -16162,8 +16342,8 @@ impl Shuffle {
                             MouseButton::Right,
                             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                 let (x, y) = (
-                                    f64::from(ev.position.x) as f32,
-                                    f64::from(ev.position.y) as f32,
+                                    lu(ev.position.x),
+                                    lu(ev.position.y),
                                 );
                                 this.open_sidebar_menu(x, y, SidebarTarget::Sftp(s2.clone()), cx);
                                 cx.stop_propagation();
@@ -16235,8 +16415,8 @@ impl Shuffle {
                     MouseButton::Right,
                     cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         let (x, y) = (
-                            f64::from(ev.position.x) as f32,
-                            f64::from(ev.position.y) as f32,
+                            lu(ev.position.x),
+                            lu(ev.position.y),
                         );
                         this.open_sidebar_menu(x, y, SidebarTarget::Empty, cx);
                     }),
@@ -16281,8 +16461,8 @@ impl Shuffle {
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     let (x, y) = (
-                        f64::from(ev.position.x) as f32,
-                        f64::from(ev.position.y) as f32,
+                        lu(ev.position.x),
+                        lu(ev.position.y),
                     );
                     this.open_sidebar_menu(x, y, SidebarTarget::NavBar(pane), cx);
                     cx.stop_propagation();
@@ -16418,8 +16598,8 @@ impl Shuffle {
                         MouseButton::Left,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             let (x, y) = (
-                                f64::from(ev.position.x) as f32,
-                                f64::from(ev.position.y) as f32,
+                                lu(ev.position.x),
+                                lu(ev.position.y),
                             );
                             this.sort_menu = Some((pane, x, y));
                             cx.stop_propagation();
@@ -16450,7 +16630,7 @@ impl Shuffle {
                             this.active_pane = pane;
                             let targets = this.action_targets(pane);
                             if let Some(view) = ns_view_ptr(window) {
-                                let at = (f32::from(ev.position.x), f32::from(ev.position.y));
+                                let at = (lu(ev.position.x), lu(ev.position.y));
                                 show_share_picker(view, at, &targets);
                             }
                             cx.stop_propagation();
@@ -16488,7 +16668,7 @@ impl Shuffle {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    let (x, y) = (f32::from(ev.position.x), f32::from(ev.position.y));
+                    let (x, y) = (lu(ev.position.x), lu(ev.position.y));
                     this.open_view_menu(pane, x, y, cx);
                     cx.stop_propagation();
                 }),
@@ -16820,7 +17000,7 @@ impl Shuffle {
                     // Remember where the grab started and the ratio at that
                     // moment, so the drag continues from the current size rather
                     // than snapping the divider to the cursor.
-                    this.divider_drag = Some((f64::from(ev.position.x) as f32, this.split_ratio));
+                    this.divider_drag = Some((lu(ev.position.x), this.split_ratio));
                     cx.notify();
                 }),
             )
@@ -16829,7 +17009,7 @@ impl Shuffle {
     /// Width of a pane's list viewport (≈ pane width), from its scroll state.
     fn pane_list_width(&self, pane: usize) -> f32 {
         let st = self.tab(pane).scroll_handle.0.borrow();
-        f64::from(st.base_handle.bounds().size.width) as f32
+        lu(st.base_handle.bounds().size.width)
     }
 
     /// Update the split ratio while dragging the divider. `x` is window-relative.
@@ -16899,8 +17079,8 @@ impl Shuffle {
                         MouseButton::Right,
                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                             let (x, y) = (
-                                f64::from(ev.position.x) as f32,
-                                f64::from(ev.position.y) as f32,
+                                lu(ev.position.x),
+                                lu(ev.position.y),
                             );
                             this.open_sidebar_menu(x, y, SidebarTarget::Tab(pane, i), cx);
                             cx.stop_propagation();
@@ -17013,7 +17193,7 @@ impl Shuffle {
             .child(
                 gpui::canvas(
                     move |bounds, _, _| {
-                        PANE_W.with(|w| w.borrow_mut()[pane.min(1)] = f64::from(bounds.size.width) as f32)
+                        PANE_W.with(|w| w.borrow_mut()[pane.min(1)] = lu(bounds.size.width))
                     },
                     |_, _, _, _| {},
                 )
@@ -17079,10 +17259,10 @@ impl Shuffle {
         // Only engage horizontal scrolling when the columns genuinely overflow
         // the pane — otherwise the small x component of a trackpad flick
         // jiggles the listing sideways while scrolling vertically.
-        let h_vw = f64::from(h_scroll.bounds().size.width) as f32;
+        let h_vw = lu(h_scroll.bounds().size.width);
         let h_overflows = h_vw > 1.0 && total_w > h_vw + 1.0;
         let h_max = (total_w - h_vw).max(0.0);
-        let hx = f64::from(h_scroll.offset().x) as f32;
+        let hx = lu(h_scroll.offset().x);
         if hx < -h_max || hx > 0.0 {
             let y = h_scroll.offset().y;
             h_scroll.set_offset(point(px(hx.clamp(-h_max, 0.0)), y));
@@ -17121,7 +17301,7 @@ impl Shuffle {
                             .when(h_overflows, |d| {
                                 d.on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, window, cx| {
                                     let delta = ev.delta.pixel_delta(window.line_height());
-                                    let (dx, dy) = (f32::from(delta.x), f32::from(delta.y));
+                                    let (dx, dy) = (lu(delta.x), lu(delta.y));
                                     let sideways = if ev.modifiers.shift && dx == 0.0 {
                                         dy
                                     } else if dx.abs() > dy.abs() * 1.5 {
@@ -17130,9 +17310,9 @@ impl Shuffle {
                                         return;
                                     };
                                     let h = this.tab(pane).h_scroll.clone();
-                                    let vw = f64::from(h.bounds().size.width) as f32;
+                                    let vw = lu(h.bounds().size.width);
                                     let max = (total_w - vw).max(0.0);
-                                    let cur = f64::from(h.offset().x) as f32;
+                                    let cur = lu(h.offset().x);
                                     let y = h.offset().y;
                                     h.set_offset(point(px((cur + sideways).clamp(-max, 0.0)), y));
                                     cx.notify();
@@ -17156,8 +17336,8 @@ impl Shuffle {
                                                 MouseButton::Right,
                                                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                                     let (x, y) = (
-                                                        f64::from(ev.position.x) as f32,
-                                                        f64::from(ev.position.y) as f32,
+                                                        lu(ev.position.x),
+                                                        lu(ev.position.y),
                                                     );
                                                     this.open_context_menu(pane, x, y, None, cx);
                                                 }),
@@ -17185,8 +17365,8 @@ impl Shuffle {
                                                     }
                                                     this.begin_marquee(
                                                         pane,
-                                                        f64::from(ev.position.x) as f32,
-                                                        f64::from(ev.position.y) as f32,
+                                                        lu(ev.position.x),
+                                                        lu(ev.position.y),
                                                         cx,
                                                     );
                                                 }),
@@ -17240,8 +17420,8 @@ impl Shuffle {
                                         // ".." → background (New Folder/File) menu.
                                         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                             let (x, y) = (
-                                                f64::from(ev.position.x) as f32,
-                                                f64::from(ev.position.y) as f32,
+                                                lu(ev.position.x),
+                                                lu(ev.position.y),
                                             );
                                             this.open_context_menu(pane, x, y, None, cx);
                                             cx.stop_propagation();
@@ -17351,8 +17531,8 @@ impl Shuffle {
                                     }),
                                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                                         let (x, y) = (
-                                            f64::from(ev.position.x) as f32,
-                                            f64::from(ev.position.y) as f32,
+                                            lu(ev.position.x),
+                                            lu(ev.position.y),
                                         );
                                         this.open_context_menu(
                                             pane,
@@ -17377,8 +17557,8 @@ impl Shuffle {
                                         // skips presses that armed a drag instead.
                                         if let Some(dp) = &drag_target {
                                             let (x, y) = (
-                                                f64::from(ev.position.x) as f32,
-                                                f64::from(ev.position.y) as f32,
+                                                lu(ev.position.x),
+                                                lu(ev.position.y),
                                             );
                                             this.drag_candidate = Some((pane, dp.clone(), (x, y)));
                                         }
@@ -17694,12 +17874,12 @@ impl Shuffle {
     /// thumb width, thumb left) — `None` when the columns fit.
     fn hbar_geometry(&self, pane: usize, total_w: f32) -> Option<(f32, f32, f32, f32)> {
         let base = &self.tab(pane).h_scroll;
-        let viewport = f64::from(base.bounds().size.width) as f32;
+        let viewport = lu(base.bounds().size.width);
         let max = total_w - viewport;
         if viewport <= 1.0 || max <= 1.0 {
             return None;
         }
-        let scrolled = (-(f64::from(base.offset().x) as f32)).clamp(0.0, max);
+        let scrolled = (-(lu(base.offset().x))).clamp(0.0, max);
         let thumb_w = (viewport * viewport / total_w).clamp(28.0, viewport);
         let thumb_left = (viewport - thumb_w) * (scrolled / max);
         Some((viewport, max, thumb_w, thumb_left))
@@ -17721,7 +17901,7 @@ impl Shuffle {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        this.begin_hbar_drag(pane, total_w, f32::from(ev.position.x), cx);
+                        this.begin_hbar_drag(pane, total_w, lu(ev.position.x), cx);
                     }),
                 )
                 .child(
@@ -17747,10 +17927,10 @@ impl Shuffle {
         };
         self.active_pane = pane;
         let h = self.tab(pane).h_scroll.clone();
-        let origin = f64::from(h.bounds().origin.x) as f32;
+        let origin = lu(h.bounds().origin.x);
         let local = x - origin;
         let travel = (viewport - thumb_w).max(1.0);
-        let mut scrolled = (-(f64::from(h.offset().x) as f32)).clamp(0.0, max);
+        let mut scrolled = (-(lu(h.offset().x))).clamp(0.0, max);
         if local < thumb_left || local > thumb_left + thumb_w {
             let left = (local - thumb_w / 2.0).clamp(0.0, travel);
             scrolled = left / travel * max;
@@ -17867,7 +18047,7 @@ fn header_cell(
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                        this.begin_resize(pane, col, f64::from(ev.position.x) as f32);
+                        this.begin_resize(pane, col, lu(ev.position.x));
                         cx.notify();
                     }),
                 ),
@@ -17960,6 +18140,7 @@ impl EntityInputHandler for Shuffle {
 
 impl Render for Shuffle {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        apply_ui_scale(window);
         let t = theme();
         // Kick off any pending waterfall folder reads before rendering the tree.
         self.ensure_waterfall_loaded(cx);
@@ -18073,8 +18254,8 @@ impl Render for Shuffle {
             // Track column drags anywhere in the window so the cursor can leave
             // the thin handle without dropping the resize.
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
-                let x = f64::from(ev.position.x) as f32;
-                let y = f64::from(ev.position.y) as f32;
+                let x = lu(ev.position.x);
+                let y = lu(ev.position.y);
                 // A press-then-move on a file row becomes a native OS drag (so
                 // files can be dropped into Finder or any other app).
                 this.maybe_start_os_drag(x, y, window, cx);
@@ -18274,7 +18455,7 @@ fn push_nav(
         }),
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
             if let Some(menu) = &menu {
-                let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+                let (x, y) = (lu(ev.position.x), lu(ev.position.y));
                 this.open_sidebar_menu(x, y, menu.clone(), cx);
                 cx.stop_propagation();
             }
@@ -18334,7 +18515,7 @@ fn push_volume_nav(
             }
         }),
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-            let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+            let (x, y) = (lu(ev.position.x), lu(ev.position.y));
             this.open_sidebar_menu(x, y, SidebarTarget::Volume(right_target.clone()), cx);
             cx.stop_propagation();
         }),
@@ -18415,7 +18596,7 @@ fn push_bookmark_nav(
             }
         }),
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-            let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+            let (x, y) = (lu(ev.position.x), lu(ev.position.y));
             this.open_sidebar_menu(x, y, SidebarTarget::Bookmark(right_target.clone()), cx);
             cx.stop_propagation();
         }),
@@ -18481,7 +18662,7 @@ fn push_group_member(
             }
         }),
         cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-            let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+            let (x, y) = (lu(ev.position.x), lu(ev.position.y));
             this.open_sidebar_menu(
                 x,
                 y,
@@ -18542,12 +18723,12 @@ const TITLE_STRIP_PAD: f32 = 80.0;
 /// measured in the strip's font (GPUI can only cut text at the end, which
 /// would hide the folder's own name).
 fn fitted_title(path: String, window: &Window) -> String {
-    let room = f32::from(window.viewport_size().width) - 2.0 * TITLE_STRIP_PAD;
+    let room = lu(window.viewport_size().width) - 2.0 * TITLE_STRIP_PAD;
     let font_size = window.rem_size() * 0.875; // text_sm
     let style = window.text_style();
     shorten_path_start(&path, |s| {
         let line = window.text_system().layout_line(s, font_size, &[style.to_run(s.len())], None);
-        f32::from(line.width) <= room
+        lu(line.width) <= room
     })
 }
 
@@ -18762,7 +18943,7 @@ fn longest_common_prefix<'a>(it: impl Iterator<Item = &'a str>) -> String {
 
 /// Open the Settings window (shared by the menu action and the palette).
 fn open_settings_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(760.0), px(560.0)), cx);
+    let bounds = Bounds::centered(None, size(real_px(760.0), real_px(560.0)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -21066,8 +21247,8 @@ fn icon_cell(
             MouseButton::Left,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let (x, y) = (
-                    f64::from(ev.position.x) as f32,
-                    f64::from(ev.position.y) as f32,
+                    lu(ev.position.x),
+                    lu(ev.position.y),
                 );
                 this.drag_candidate = Some((pane, press_t.clone(), (x, y)));
                 cx.stop_propagation();
@@ -21095,8 +21276,8 @@ fn icon_cell(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let (x, y) = (
-                    f64::from(ev.position.x) as f32,
-                    f64::from(ev.position.y) as f32,
+                    lu(ev.position.x),
+                    lu(ev.position.y),
                 );
                 this.open_context_menu(pane, x, y, Some((ctx_t.clone(), is_dir)), cx);
                 cx.stop_propagation();
@@ -21157,8 +21338,8 @@ fn column_row(
             MouseButton::Right,
             cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                 let (x, y) = (
-                    f64::from(ev.position.x) as f32,
-                    f64::from(ev.position.y) as f32,
+                    lu(ev.position.x),
+                    lu(ev.position.y),
                 );
                 this.open_context_menu(pane, x, y, Some((ctx_t.clone(), is_dir)), cx);
                 cx.stop_propagation();
@@ -22821,6 +23002,8 @@ thread_local! {
 /// extensions…) for `paths`, pointing at `at` (window coords, top-left origin).
 /// Picking a service runs it; the system handles everything from there.
 fn show_share_picker(view_ptr: *mut std::ffi::c_void, at: (f32, f32), paths: &[PathBuf]) {
+    // `at` is in layout units; AppKit wants window points.
+    let at = (at.0 * ui_scale(), at.1 * ui_scale());
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
     use objc2_app_kit::{NSSharingServicePicker, NSView};
@@ -22932,12 +23115,12 @@ fn col_scroll(pane: usize, col: usize) -> gpui::ScrollHandle {
 /// Used by the palette, Settings, and column view (the main list has its own
 /// richer draggable/fading bar).
 fn static_scrollbar_thumb(base: &gpui::ScrollHandle) -> Option<AnyElement> {
-    let viewport = f64::from(base.bounds().size.height) as f32;
-    let max = f64::from(base.max_offset().height) as f32;
+    let viewport = lu(base.bounds().size.height);
+    let max = lu(base.max_offset().height);
     if viewport <= 1.0 || max <= 1.0 {
         return None;
     }
-    let scrolled = (-(f64::from(base.offset().y) as f32)).clamp(0.0, max);
+    let scrolled = (-(lu(base.offset().y))).clamp(0.0, max);
     let content = viewport + max;
     let thumb_h = (viewport * viewport / content).clamp(20.0, viewport);
     let thumb_top = (viewport - thumb_h) * (scrolled / max);
@@ -27246,8 +27429,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nui_scale={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.ui_scale
         );
         let _ = fs::write(&file, body);
     }
@@ -27406,6 +27589,11 @@ fn load_prefs() -> Prefs {
                     "palette_opacity" => {
                         if let Ok(n) = v.trim().parse::<u8>() {
                             p.palette_opacity = n.clamp(20, 100);
+                        }
+                    }
+                    "ui_scale" => {
+                        if let Ok(n) = v.trim().parse::<u8>() {
+                            p.ui_scale = n.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
                         }
                     }
                     _ => {}
@@ -27995,7 +28183,7 @@ fn folder_app_refusal(status: i32) -> String {
 
 /// Open the main explorer window.
 fn open_main_window(cx: &mut App) {
-    let bounds = Bounds::centered(None, size(px(1100.0), px(720.0)), cx);
+    let bounds = Bounds::centered(None, size(real_px(1100.0), real_px(720.0)), cx);
     let _ = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
