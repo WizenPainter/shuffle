@@ -448,6 +448,8 @@ struct Prefs {
     ssh_use_system: bool,
     /// Whether the user has made the first-run SFTP auth choice yet.
     ssh_configured: bool,
+    /// List the hosts from ~/.ssh/config under Servers in the sidebar.
+    ssh_config_hosts: bool,
     /// Show the expandable "waterfall" folder tree at the bottom of the sidebar.
     waterfall: bool,
     /// Explorer-style sidebar: every folder row gets a disclosure triangle to
@@ -497,6 +499,7 @@ impl Default for Prefs {
             script_actions: false,
             ssh_use_system: true,
             ssh_configured: false,
+            ssh_config_hosts: true,
             waterfall: false,
             explorer_tree: false,
             palette_opacity: 92,
@@ -533,6 +536,7 @@ thread_local! {
         script_actions: false,
         ssh_use_system: true,
         ssh_configured: false,
+        ssh_config_hosts: true,
         waterfall: false,
         explorer_tree: false,
         palette_opacity: 92,
@@ -2082,6 +2086,22 @@ impl Settings {
                     let mut np = prefs();
                     np.ssh_use_system = !np.ssh_use_system;
                     np.ssh_configured = true;
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        connection_rows.push(
+            toggle_row(
+                "tg-ssh-config-hosts",
+                "Show ~/.ssh/config hosts in the sidebar",
+                "Every Host alias in your SSH config (and the files it includes) appears \
+                 under Servers, ready to click. Wildcard patterns are left out.",
+                p.ssh_config_hosts,
+                cx.listener(|_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.ssh_config_hosts = !np.ssh_config_hosts;
                     apply_prefs(np, cx);
                     cx.notify();
                 }),
@@ -4789,6 +4809,9 @@ struct Shuffle {
     drop_hover: Option<(usize, Option<usize>)>,
     /// Last SFTP error (connection/listing), shown as a banner until cleared.
     remote_error: Option<String>,
+    /// Remote files open for editing: local copies watched for saves, which
+    /// are uploaded back to the server.
+    remote_edits: Vec<RemoteEdit>,
     /// Waterfall sidebar tree: which folders are expanded, their cached child
     /// subfolders, and which are being loaded (to avoid duplicate reads).
     waterfall_expanded: HashSet<PathBuf>,
@@ -5227,6 +5250,7 @@ impl Shuffle {
             hovered: None,
             drop_hover: None,
             remote_error: None,
+            remote_edits: Vec::new(),
             waterfall_expanded: HashSet::new(),
             waterfall_children: HashMap::new(),
             waterfall_pending: HashSet::new(),
@@ -5882,8 +5906,18 @@ impl Shuffle {
         self.run_remote(
             pane,
             move || {
+                // Never overwrite: a taken name gets a Finder-style " 2"
+                // suffix, the same as a local copy.
+                let mut taken: HashSet<String> =
+                    sftp_list(&server, &dir, use_system)?.into_iter().map(|e| e.name).collect();
                 for local in &locals {
-                    sftp_upload(&server, local, &dir, use_system)?;
+                    let Some(name) = local.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                        continue;
+                    };
+                    let name = unique_name_among(&name, local.is_dir(), &taken);
+                    let dest = format!("{}/{}", dir.trim_end_matches('/'), name);
+                    sftp_upload(&server, local, &dest, use_system)?;
+                    taken.insert(name);
                 }
                 Ok(())
             },
@@ -6128,13 +6162,7 @@ impl Shuffle {
             let result = cx
                 .background_spawn(async move {
                     let _ = fs::create_dir_all(l.parent().unwrap_or(&l));
-                    // sftp `get "remote" "local"`.
-                    let script = format!(
-                        "get \"{}\" \"{}\"",
-                        r.replace('"', ""),
-                        l.to_string_lossy().replace('"', "")
-                    );
-                    sftp_batch(&s, &script, use_system).map(|_| l)
+                    sftp_get(&s, &r, &l, use_system).map(|_| l)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -8619,9 +8647,20 @@ impl Shuffle {
             }));
             if !is_dir {
                 let p = path.clone();
+                nodes.push(mi("Edit (Saves Back to Server)", move |this, _, cx| {
+                    this.close_context_menu(cx);
+                    this.edit_remote(pane, p.clone(), cx);
+                }));
+                let p = path.clone();
                 nodes.push(mi("Download to Downloads", move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.download_remote(pane, p.clone(), None, false, cx);
+                }));
+            } else {
+                let p = path.clone();
+                nodes.push(mi("Open in Terminal", move |this, _, cx| {
+                    this.close_context_menu(cx);
+                    this.remote_terminal(pane, p.clone(), cx);
                 }));
             }
             nodes.push(MenuNode::Sep);
@@ -8653,7 +8692,167 @@ impl Shuffle {
             this.close_context_menu(cx);
             this.new_file(pane, window, cx);
         }));
+        nodes.push(MenuNode::Sep);
+        let here = self.tab(pane).current_dir.clone();
+        nodes.push(mi("Open in Terminal", move |this, _, cx| {
+            this.close_context_menu(cx);
+            this.remote_terminal(pane, here.clone(), cx);
+        }));
         nodes
+    }
+
+    /// Open a terminal window with an ssh session on this pane's server,
+    /// already `cd`'d into `dir`. Reuses the pane's connection when it's up;
+    /// otherwise ssh asks for any password right in the terminal.
+    fn remote_terminal(&mut self, pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
+        let Some(server) = self.tab(pane).remote.clone() else { return };
+        let opened = remote_terminal_script(&server, &dir.to_string_lossy(), prefs().ssh_use_system)
+            .and_then(|script| Command::new("open").arg(&script).spawn().map(|_| ()).map_err(|e| e.to_string()));
+        if let Err(e) = opened {
+            self.remote_error = Some(format!("Couldn't open a terminal: {e}"));
+            cx.notify();
+        }
+    }
+
+    /// Download a remote file to a private temp copy, open it in its default
+    /// app, and upload it back to the same path every time it's saved.
+    fn edit_remote(&mut self, pane: usize, remote_path: PathBuf, cx: &mut Context<Self>) {
+        let Some(server) = self.tab(pane).remote.clone() else { return };
+        let remote = remote_path.to_string_lossy().into_owned();
+        // Already open: just bring it up again.
+        if let Some(e) = self
+            .remote_edits
+            .iter()
+            .find(|e| e.server.display() == server.display() && e.remote == remote)
+        {
+            let _ = Command::new("open").arg(&e.local).spawn();
+            return;
+        }
+        let Some(local) = remote_edit_path(&server, &remote) else { return };
+        let use_system = prefs().ssh_use_system;
+        let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        self.set_notice_sticky(format!("Downloading “{name}” for editing…"), cx);
+        cx.spawn(async move |this, cx| {
+            let (s, r, l) = (server.clone(), remote.clone(), local.clone());
+            let got = cx
+                .background_spawn(async move {
+                    sftp_get(&s, &r, &l, use_system)?;
+                    Ok::<_, String>(file_mtime(&l))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(mtime) => {
+                    let _ = Command::new("open").arg(&local).spawn();
+                    this.set_notice(format!("Editing “{name}”: each save uploads it to the server"), cx);
+                    let start = this.remote_edits.is_empty();
+                    this.remote_edits.push(RemoteEdit {
+                        server,
+                        remote,
+                        local,
+                        synced: mtime,
+                        uploading: false,
+                        retry_at: None,
+                        opened: Instant::now(),
+                    });
+                    if start {
+                        this.watch_remote_edits(cx);
+                    }
+                }
+                Err(e) => {
+                    this.notice = None;
+                    this.remote_error = Some(format!("Couldn't open “{name}” for editing: {e}"));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// Poll the edited copies once a second and upload each one that changed,
+    /// once it has stopped changing (so a save in progress isn't sent half
+    /// written). Stops when nothing is left to watch.
+    fn watch_remote_edits(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(1000)).await;
+            let keep = this.update(cx, |this, cx| {
+                // Stop watching copies that were deleted or are a day old.
+                this.remote_edits
+                    .retain(|e| e.local.exists() && e.opened.elapsed() < Duration::from_secs(24 * 3600));
+                let use_system = prefs().ssh_use_system;
+                let mut start: Vec<usize> = Vec::new();
+                for (i, e) in this.remote_edits.iter().enumerate() {
+                    let now = file_mtime(&e.local);
+                    let settled = now
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age >= Duration::from_secs(1));
+                    let waiting = e.retry_at.is_some_and(|t| Instant::now() < t);
+                    if !e.uploading && !waiting && now.is_some() && now != e.synced && settled {
+                        start.push(i);
+                    }
+                }
+                for i in start {
+                    this.remote_edits[i].uploading = true;
+                    let e = &this.remote_edits[i];
+                    let (server, remote, local) = (e.server.clone(), e.remote.clone(), e.local.clone());
+                    let sent = file_mtime(&local);
+                    this.upload_remote_edit(server, remote, local, sent, use_system, cx);
+                }
+                !this.remote_edits.is_empty()
+            });
+            if !matches!(keep, Ok(true)) {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    /// Upload one edited copy back over its remote file.
+    fn upload_remote_edit(
+        &mut self,
+        server: SftpServer,
+        remote: String,
+        local: PathBuf,
+        sent: Option<SystemTime>,
+        use_system: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        cx.spawn(async move |this, cx| {
+            let (s, r, l) = (server.clone(), remote.clone(), local.clone());
+            let res = cx.background_spawn(async move { sftp_upload(&s, &l, &r, use_system) }).await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
+                    e.uploading = false;
+                    if res.is_ok() {
+                        e.synced = sent;
+                        e.retry_at = None;
+                    } else {
+                        e.retry_at = Some(Instant::now() + Duration::from_secs(15));
+                    }
+                }
+                match res {
+                    Ok(()) => {
+                        this.set_notice(format!("Saved “{name}” to {}", server.name), cx);
+                        // Refresh any pane showing that folder (size/date).
+                        let folder = Path::new(&remote).parent().map(Path::to_path_buf);
+                        for p in 0..this.panes.len() {
+                            let t = this.tab(p);
+                            if t.remote.as_ref().is_some_and(|s| s.display() == server.display())
+                                && folder.as_deref() == Some(t.current_dir.as_path())
+                            {
+                                this.reload_pane(p, cx);
+                            }
+                        }
+                    }
+                    // Left unsynced: tried again in 15 s, or on the next save.
+                    Err(err) => {
+                        this.remote_error = Some(format!("Couldn't save “{name}” to the server: {err}"));
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// "Open With" flyout — apps that can open the target (via LaunchServices).
@@ -9355,7 +9554,22 @@ impl Shuffle {
         if !url.contains("://") {
             url = format!("smb://{url}");
         }
-        let _ = Command::new("open").arg(&url).spawn();
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("webdav://") {
+            // WebDAV: `open` would hand an http(s) URL to the browser, so ask
+            // macOS to mount it the way Finder's Connect to Server does (it
+            // shows its own sign-in prompt). The URL goes in argv, never into
+            // the script text.
+            let mount = url.replacen("webdav://", "https://", 1);
+            let _ = Command::new("osascript")
+                .args(["-e", "on run argv", "-e", "mount volume (item 1 of argv)", "-e", "end run"])
+                .arg(&mount)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        } else {
+            let _ = Command::new("open").arg(&url).spawn();
+        }
 
         // Most-recent-first, de-duplicated, capped.
         self.server_history.retain(|u| u != &url);
@@ -9529,7 +9743,7 @@ impl Shuffle {
                     .flex_col()
                     .gap_3()
                     .child(div().text_xs().text_color(rgb(t.text_muted)).child(
-                        "Address — smb://, afp://, ftp://, or sftp://user@host to browse over SSH.",
+                        "Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH.",
                     ))
                     .child(
                         div()
@@ -14030,10 +14244,7 @@ impl Shuffle {
                         let _ = fs::create_dir_all(parent);
                     }
                     // Fetch a fresh copy (the remote file may have changed).
-                    let r = rp.to_string_lossy().replace('"', "");
-                    let l = local.to_string_lossy().replace('"', "");
-                    let script = format!("get \"{r}\" \"{l}\"");
-                    match sftp_batch(&s, &script, use_system) {
+                    match sftp_get(&s, &rp.to_string_lossy(), &local, use_system) {
                         Ok(_) => {
                             let img = build_preview(&local);
                             let pdf = if want_pdf { render_pdf_page(&local, 0) } else { None };
@@ -16341,6 +16552,43 @@ impl Shuffle {
                         )
                         .into_any_element(),
                 );
+            }
+            // Hosts from ~/.ssh/config that aren't saved servers already.
+            if prefs().ssh_config_hosts {
+                let saved = sftp_servers();
+                for alias in ssh_config_hosts() {
+                    if saved.iter().any(|s| s.host.trim() == alias || s.name == alias) {
+                        continue;
+                    }
+                    let Some(server) = parse_sftp_url(&alias) else { continue };
+                    key += 1;
+                    let row = div()
+                        .id(("ssh-config-host", key))
+                        .flex()
+                        .items_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .text_color(rgb(theme().text_dim))
+                        .hover(|s| s.bg(rgb(theme().hover)).text_color(rgb(theme().text)));
+                    let row = if collapsed {
+                        row.mx_1().py_1().justify_center().child("🖧")
+                    } else {
+                        row.mx_2()
+                            .px_2()
+                            .py_1()
+                            .gap_2()
+                            .when(tree_on, |d| d.child(div().flex_none().w(px(12.0))))
+                            .child(div().w(px(16.0)).flex().justify_center().child("🖧"))
+                            .child(div().min_w_0().truncate().child(alias.clone()))
+                    };
+                    items.push(
+                        row.tooltip(tip(format!("{alias}\nFrom ~/.ssh/config — click to connect")))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.connect_sftp(server.clone(), cx);
+                            }))
+                            .into_any_element(),
+                    );
+                }
             }
             // "Connect to Server…" action row.
             let base = div()
@@ -20169,6 +20417,26 @@ fn keep_both_name(name: &str, k: u32) -> String {
     }
 }
 
+/// `name` if it isn't in `taken`, else the first free Finder-style
+/// alternative ("a 2.txt", …; a folder's dots are not an extension).
+fn unique_name_among(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    for k in 1..10_000 {
+        let cand = if is_dir {
+            // Append the number to the whole name ("v1.2" → "v1.2 2").
+            keep_both_name(&format!("{name}.x"), k).trim_end_matches(".x").to_string()
+        } else {
+            keep_both_name(name, k)
+        };
+        if !taken.contains(&cand) {
+            return cand;
+        }
+    }
+    name.to_string()
+}
+
 fn fsync_path(p: &Path) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
     let f = fs::File::open(p)?;
@@ -21250,10 +21518,18 @@ fn icon_cell(
                 .child(icon_element_sized(&target, is_dir, 52.0)),
         )
         .child(
+            // Centered under the icon and wrapped onto up to two lines like
+            // Finder, ending in "…" beyond that. A fixed two-line box keeps
+            // every cell (and so every grid row) the same height.
             div()
                 .w_full()
-                .truncate()
+                .h(px(32.0))
+                .overflow_hidden()
+                .text_center()
+                .line_clamp(2)
+                .text_ellipsis()
                 .text_xs()
+                .line_height(px(16.0))
                 .text_color(rgb(t.row_text(selected, t.text)))
                 .child(name),
         )
@@ -22432,13 +22708,31 @@ fn keychain_account(s: &SftpServer) -> String {
 }
 
 /// Store a server's password in the login Keychain (updating any existing one).
+/// The command goes to `security -i` on stdin, never in argv, so the password
+/// can't be read from the process list while it's being saved.
 fn keychain_set_password(s: &SftpServer, pw: &str) {
-    let _ = Command::new("security")
-        .args(["add-generic-password", "-U", "-s", "shuffle-sftp", "-a"])
-        .arg(keychain_account(s))
-        .arg("-w")
-        .arg(pw)
-        .output();
+    use std::io::Write;
+    let q = |v: &str| format!("\"{}\"", v.replace('\\', "\\\\").replace('"', "\\\""));
+    // One command per line: a line break can't be part of a password here.
+    let pw: String = pw.chars().filter(|c| *c != '\n' && *c != '\r').collect();
+    let line = format!(
+        "add-generic-password -U -s {} -a {} -w {}\n",
+        q("shuffle-sftp"),
+        q(&keychain_account(s)),
+        q(&pw)
+    );
+    if let Ok(mut child) = Command::new("security")
+        .arg("-i")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    {
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(line.as_bytes());
+        }
+        let _ = child.wait();
+    }
 }
 
 /// Remove a server's stored password.
@@ -22480,7 +22774,7 @@ set port [lindex $argv 2]
 set pw $env(SHUFFLE_SFTP_PW)
 spawn sftp -o ControlMaster=yes -o ControlPath=$sock -o ControlPersist=180 \
   -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
-  -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 -P $port $target
+  -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 -P $port -- $target
 expect {
   -re "(?i)permission denied" { exit 11 }
   -re "(?i)could not resolve|name or service not known" { exit 12 }
@@ -22603,21 +22897,49 @@ fn apply_sftp_servers(list: Vec<SftpServer>, cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// The private directory that holds the SSH multiplexing sockets. Unix socket
+/// paths are capped near 104 bytes, so macOS's long per-user temp dir
+/// (/var/folders/…/T) won't do; a short `/tmp/shuffle-ssh-<uid>` directory,
+/// created 0700 and checked to be ours (not a symlink another user planted),
+/// keeps the sockets short and private.
+fn ssh_socket_dir() -> PathBuf {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+    let uid = unsafe { libc::getuid() };
+    let private = |dir: &Path| -> bool {
+        let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
+        match fs::symlink_metadata(dir) {
+            Ok(md) if md.is_dir() && md.uid() == uid => {
+                if md.mode() & 0o077 != 0 {
+                    let _ = fs::set_permissions(dir, fs::Permissions::from_mode(0o700));
+                }
+                true
+            }
+            _ => false,
+        }
+    };
+    let dir = PathBuf::from(format!("/tmp/shuffle-ssh-{uid}"));
+    if private(&dir) {
+        return dir;
+    }
+    // Someone else owns that name: fall back to our own config folder.
+    let dir = config_dir().unwrap_or_else(std::env::temp_dir).join("ssh");
+    private(&dir);
+    dir
+}
+
 /// A per-server socket path for SSH connection multiplexing (ControlMaster), so
 /// repeated listings/transfers reuse one authenticated connection.
 fn ssh_control_path(s: &SftpServer) -> PathBuf {
-    // Unix socket paths are capped near 104 bytes, so we can't use macOS's long
-    // per-user temp dir (/var/folders/…/T). A short, stable /tmp name keyed by a
-    // hash of the target stays well under the limit.
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     s.display().hash(&mut h);
-    PathBuf::from(format!("/tmp/shuffle-ssh-{:016x}.sock", h.finish()))
+    ssh_socket_dir().join(format!("{:016x}.sock", h.finish()))
 }
 
 /// Common `ssh`/`sftp` options for a server: multiplexing, non-interactive
 /// (fail fast instead of hanging on a password prompt), trust-on-first-use host
-/// keys, and an explicit key when in "configure in-app" mode.
+/// keys, keepalives (so a dropped network fails in ~30 s instead of hanging),
+/// and an explicit key when in "configure in-app" mode.
 fn ssh_options(s: &SftpServer, use_system: bool) -> Vec<String> {
     let cp = ssh_control_path(s);
     let mut o = vec![
@@ -22627,7 +22949,17 @@ fn ssh_options(s: &SftpServer, use_system: bool) -> Vec<String> {
         "ConnectTimeout=12".into(),
         "-o".into(),
         "StrictHostKeyChecking=accept-new".into(),
+        "-o".into(),
+        "ServerAliveInterval=15".into(),
+        "-o".into(),
+        "ServerAliveCountMax=2".into(),
     ];
+    // Test hook: keep host keys of throwaway test servers out of the user's
+    // ~/.ssh/known_hosts.
+    if let Some(kh) = std::env::var_os("SHUFFLE_SSH_KNOWN_HOSTS") {
+        o.push("-o".into());
+        o.push(format!("UserKnownHostsFile={}", kh.to_string_lossy()));
+    }
     if s.use_password {
         // Password auth: reuse the authenticated master that `ensure_master`
         // established via expect; never prompt (fail fast if it's gone).
@@ -22658,8 +22990,62 @@ fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// Quote a path for one `sftp` batch command. sftp splits its command lines
+/// itself: inside double quotes only `\` and `"` need a backslash, and glob
+/// characters (`*?[`) are taken literally. A line break can't be expressed at
+/// all — and would end the command, letting the rest of the name run as the
+/// next one (a `!` line runs a *local* shell command) — so such names are
+/// refused.
+fn sftp_quote(s: &str) -> Result<String, String> {
+    if s.contains(['\n', '\r']) {
+        let name = s.rsplit('/').next().unwrap_or(s);
+        return Err(format!(
+            "“{}” has a line break in its name, which SFTP can't handle. Rename it first.",
+            name.escape_debug()
+        ));
+    }
+    Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
+}
+
+/// Turn ssh/sftp stderr into one helpful sentence.
+fn friendly_ssh_error(server: &SftpServer, stderr: &str, fallback: &str) -> String {
+    let low = stderr.to_ascii_lowercase();
+    let host = server.host.trim();
+    if low.contains("remote host identification has changed") || low.contains("host key verification failed") {
+        return format!(
+            "The server's identity doesn't match the one saved for it, so the connection was refused \
+             (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, \
+             remove the old key with: ssh-keygen -R {host}"
+        );
+    }
+    if low.contains("permission denied (") || low.contains("too many authentication failures") {
+        return "Authentication failed — check the username and your SSH key or password.".into();
+    }
+    if low.contains("could not resolve hostname") || low.contains("nodename nor servname") {
+        return format!("Host “{host}” not found.");
+    }
+    if low.contains("connection refused") {
+        return "Connection refused — is SSH running on that port?".into();
+    }
+    if low.contains("timed out") {
+        return "Connection timed out.".into();
+    }
+    if low.contains("broken pipe") || low.contains("connection reset") || low.contains("connection closed")
+        || low.contains("timeout, server")
+    {
+        return "The connection was lost. Try again.".into();
+    }
+    stderr
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with("Warning: Permanently added"))
+        .unwrap_or(fallback)
+        .to_string()
+}
+
 /// Run a shell command over ssh on `server` (reusing the multiplexed
-/// connection). Used for operations sftp lacks (recursive delete, touch).
+/// connection). Used for what sftp lacks (fast listings, recursive delete).
 fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<String, String> {
     ensure_master(server)?;
     let mut cmd = Command::new("ssh");
@@ -22669,23 +23055,19 @@ fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<S
     if server.port != 0 {
         cmd.arg("-p").arg(server.port.to_string());
     }
-    cmd.arg(server.target()).arg(remote_cmd);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    // `--` so a target can never be read as an option.
+    cmd.arg("--").arg(server.target()).arg(remote_cmd);
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let out = cmd.output().map_err(|e| format!("couldn't launch ssh: {e}"))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        Err(err
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("command failed")
-            .to_string())
+        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), "command failed"))
     }
 }
 
 /// Run a batch of sftp commands against `server`, returning stdout on success.
+/// Every path in `script` must come from `sftp_quote`.
 /// `use_system` selects auth mode (delegate to ~/.ssh vs. explicit key).
 fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<String, String> {
     use std::io::Write;
@@ -22699,7 +23081,7 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
     if server.port != 0 {
         cmd.arg("-P").arg(server.port.to_string());
     }
-    cmd.arg(server.target());
+    cmd.arg("--").arg(server.target());
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("couldn't launch sftp: {e}"))?;
     if let Some(mut stdin) = child.stdin.take() {
@@ -22710,123 +23092,116 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        let err = String::from_utf8_lossy(&out.stderr);
-        // Surface the most useful line (auth/host/connection failure).
-        let msg = err
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("connection failed")
-            .to_string();
-        Err(msg)
+        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), "connection failed"))
     }
 }
 
 /// The server's default remote directory (the login home), via `sftp pwd`.
 fn sftp_home(server: &SftpServer, use_system: bool) -> Result<String, String> {
     let out = sftp_batch(server, "pwd", use_system)?;
-    // sftp prints: "Remote working directory: /home/user"
-    for line in out.lines() {
-        if let Some(p) = line.split_once("working directory:") {
-            let path = p.1.trim();
-            if !path.is_empty() {
-                return Ok(path.to_string());
+    Ok(sftp_pwds(&out).into_iter().next().unwrap_or_else(|| "/".to_string()))
+}
+
+/// The directories printed by each `pwd` in an sftp batch, in order.
+fn sftp_pwds(out: &str) -> Vec<String> {
+    out.lines()
+        .filter_map(|l| l.split_once("Remote working directory:"))
+        .map(|(_, p)| p.trim().to_string())
+        .filter(|p| !p.is_empty())
+        .collect()
+}
+
+/// Per server: does it run GNU `find` (so listings can come from one exact,
+/// NUL-separated `find -printf` over ssh)? Unknown until first probed.
+static GNU_FIND: std::sync::LazyLock<Mutex<HashMap<String, bool>>> =
+    std::sync::LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn gnu_find_known(server: &SftpServer) -> Option<bool> {
+    GNU_FIND.lock().ok()?.get(&server.display()).copied()
+}
+
+fn set_gnu_find(server: &SftpServer, yes: bool) {
+    if let Ok(mut m) = GNU_FIND.lock() {
+        m.insert(server.display(), yes);
+    }
+}
+
+/// The `find` command that lists one remote folder exactly: type, the type a
+/// symlink points at, size, mtime and name, `/`-separated (no field can
+/// contain a `/`) and NUL-terminated (so any name round-trips). `-H` follows
+/// the folder itself when it is a symlink.
+fn find_listing_cmd(path: &str) -> String {
+    format!(
+        "find -H {} -mindepth 1 -maxdepth 1 -printf '%y/%Y/%s/%T@/%f\\0'",
+        shell_quote(path)
+    )
+}
+
+/// List a remote directory. Uses GNU `find` over ssh where the server has it
+/// (exact names, modified dates, symlinked folders); otherwise sftp's `ls`.
+fn sftp_list(server: &SftpServer, path: &str, use_system: bool) -> Result<Vec<Entry>, String> {
+    let known = gnu_find_known(server);
+    if known != Some(false) {
+        let probe = known.is_none();
+        let cmd = if probe {
+            // One round trip that both checks for GNU find and lists.
+            format!("find / -maxdepth 0 -printf 'GNU\\0' && {}", find_listing_cmd(path))
+        } else {
+            find_listing_cmd(path)
+        };
+        match ssh_exec(server, &cmd, use_system) {
+            Ok(out) => {
+                let body = if probe {
+                    match out.strip_prefix("GNU\0") {
+                        Some(rest) => rest,
+                        None => {
+                            set_gnu_find(server, false);
+                            return sftp_list_fallback(server, path, use_system);
+                        }
+                    }
+                } else {
+                    &out
+                };
+                set_gnu_find(server, true);
+                return Ok(parse_find_listing(body));
+            }
+            // No GNU find, no shell (sftp-only account), or the folder can't be
+            // read: sftp gives the authoritative answer and error message.
+            Err(_) => {
+                let r = sftp_list_fallback(server, path, use_system);
+                if probe && r.is_ok() {
+                    set_gnu_find(server, false);
+                }
+                return r;
             }
         }
     }
-    Ok("/".to_string())
+    sftp_list_fallback(server, path, use_system)
 }
 
-/// List a remote directory, returning entries parsed from sftp's `ls -l`.
-fn sftp_list(server: &SftpServer, path: &str, use_system: bool) -> Result<Vec<Entry>, String> {
-    // Quote the path so spaces work; sftp treats the argument as a glob-free path.
-    let script = format!("ls -la \"{}\"", path.replace('"', ""));
-    let out = sftp_batch(server, &script, use_system)?;
-    Ok(parse_sftp_ls(&out))
-}
-
-/// Create a remote directory.
-fn sftp_mkdir(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    sftp_batch(server, &format!("mkdir \"{}\"", path.replace('"', "")), use_system).map(|_| ())
-}
-
-/// Rename/move a remote path (same server).
-fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system: bool) -> Result<(), String> {
-    sftp_batch(
-        server,
-        &format!("rename \"{}\" \"{}\"", from.replace('"', ""), to.replace('"', "")),
-        use_system,
-    )
-    .map(|_| ())
-}
-
-/// Upload a local file/folder into a remote directory (recursive for folders).
-fn sftp_upload(
-    server: &SftpServer,
-    local: &Path,
-    remote_dir: &str,
-    use_system: bool,
-) -> Result<(), String> {
-    let l = local.to_string_lossy().replace('"', "");
-    let name = local
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let dest = format!("{}/{}", remote_dir.trim_end_matches('/'), name).replace('"', "");
-    let recurse = if local.is_dir() { "-r " } else { "" };
-    sftp_batch(server, &format!("put {recurse}\"{l}\" \"{dest}\""), use_system).map(|_| ())
-}
-
-/// Permanently delete a remote path (files or folders, recursively) via ssh.
-fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    ssh_exec(server, &format!("rm -rf {}", shell_quote(path)), use_system).map(|_| ())
-}
-
-/// Create an empty remote file via ssh `touch`.
-fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
-    ssh_exec(server, &format!("touch {}", shell_quote(path)), use_system).map(|_| ())
-}
-
-/// Parse sftp `ls -l` output into entries. Lines look like:
-/// `drwxr-xr-x  2 1000 1000  4096 Jul 30 10:00 name` — 8 fixed fields + name.
-/// The format is produced by the sftp client itself, so it's consistent across
-/// remote operating systems.
-fn parse_sftp_ls(out: &str) -> Vec<Entry> {
+/// Parse `find_listing_cmd` output.
+fn parse_find_listing(out: &str) -> Vec<Entry> {
     let mut entries = Vec::new();
-    for line in out.lines() {
-        let line = line.trim_end();
-        // Skip the echoed command ("sftp> ls …") and blank lines.
-        if line.is_empty() || line.starts_with("sftp>") {
+    for rec in out.split('\0') {
+        let mut f = rec.splitn(5, '/');
+        let (Some(ty), Some(target_ty), Some(size), Some(mtime), Some(name)) =
+            (f.next(), f.next(), f.next(), f.next(), f.next())
+        else {
+            continue;
+        };
+        if name.is_empty() || name == "." || name == ".." {
             continue;
         }
-        let parts: Vec<&str> = line.split_whitespace().collect();
-        if parts.len() < 9 {
-            continue;
-        }
-        let perms = parts[0];
-        // A permissions field starts with a type char (d/-/l/…); skip anything
-        // that isn't a long-listing line (e.g. stray output).
-        let first = perms.chars().next().unwrap_or(' ');
-        if !matches!(first, 'd' | '-' | 'l' | 'c' | 'b' | 'p' | 's') || perms.len() < 10 {
-            continue;
-        }
-        let is_dir = first == 'd';
-        let size = parts[4].parse::<u64>().unwrap_or(0);
-        let mut name = parts[8..].join(" ");
-        // Symlinks list as "name -> target"; keep just the name.
-        if first == 'l' {
-            if let Some((n, _)) = name.split_once(" -> ") {
-                name = n.to_string();
-            }
-        }
-        if name == "." || name == ".." || name.is_empty() {
-            continue;
-        }
+        let modified = mtime
+            .parse::<f64>()
+            .ok()
+            .filter(|t| t.is_finite() && *t >= 0.0)
+            .map(|t| std::time::UNIX_EPOCH + Duration::from_secs_f64(t));
         entries.push(Entry {
-            name,
-            is_dir,
-            size,
-            modified: None,
+            name: name.to_string(),
+            is_dir: ty == "d" || (ty == "l" && target_ty == "d"),
+            size: size.parse().unwrap_or(0),
+            modified,
             created: None,
             loaded: true,
             package: false,
@@ -22834,6 +23209,212 @@ fn parse_sftp_ls(out: &str) -> Vec<Entry> {
     }
     sort_default(&mut entries);
     entries
+}
+
+/// One folder's raw sftp listing: entries (symlinks as files) plus the names
+/// of the symlinks.
+fn sftp_ls_raw(server: &SftpServer, path: &str, use_system: bool) -> Result<(Vec<Entry>, Vec<String>), String> {
+    // `cd` first so `ls` prints bare names (given a path, it prints full ones).
+    let out = sftp_batch(server, &format!("cd {}\nls -la", sftp_quote(path)?), use_system)?;
+    Ok(parse_sftp_ls(&out, Local::now()))
+}
+
+/// The sftp-only listing: `ls -la`, then one extra batch that `cd`s into each
+/// symlink to learn which ones point at folders.
+fn sftp_list_fallback(server: &SftpServer, path: &str, use_system: bool) -> Result<Vec<Entry>, String> {
+    let (mut entries, links) = sftp_ls_raw(server, path, use_system)?;
+    if !links.is_empty() {
+        let base = sftp_quote(path)?;
+        let mut script = format!("cd {base}\npwd\n");
+        for name in &links {
+            if let Ok(q) = sftp_quote(name) {
+                script.push_str(&format!("-cd {q}\npwd\ncd {base}\n"));
+            }
+        }
+        if let Ok(out) = sftp_batch(server, &script, use_system) {
+            let pwds = sftp_pwds(&out);
+            if let Some((home, rest)) = pwds.split_first() {
+                let dirs: HashSet<&str> = links
+                    .iter()
+                    .zip(rest)
+                    .filter(|(_, pwd)| pwd != &home)
+                    .map(|(name, _)| name.as_str())
+                    .collect();
+                for e in &mut entries {
+                    if dirs.contains(e.name.as_str()) {
+                        e.is_dir = true;
+                    }
+                }
+            }
+        }
+    }
+    sort_default(&mut entries);
+    Ok(entries)
+}
+
+/// Create a remote directory.
+fn sftp_mkdir(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    sftp_batch(server, &format!("mkdir {}", sftp_quote(path)?), use_system).map(|_| ())
+}
+
+/// Rename/move a remote path (same server).
+fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system: bool) -> Result<(), String> {
+    sftp_batch(server, &format!("rename {} {}", sftp_quote(from)?, sftp_quote(to)?), use_system)
+        .map(|_| ())
+}
+
+/// Upload a local file/folder to the remote path `dest` (recursive for folders).
+fn sftp_upload(server: &SftpServer, local: &Path, dest: &str, use_system: bool) -> Result<(), String> {
+    let recurse = if local.is_dir() { "-r " } else { "" };
+    let l = sftp_quote(&local.to_string_lossy())?;
+    sftp_batch(server, &format!("put {recurse}{l} {}", sftp_quote(dest)?), use_system).map(|_| ())
+}
+
+/// Download a remote file to the local path `local`.
+fn sftp_get(server: &SftpServer, remote: &str, local: &Path, use_system: bool) -> Result<(), String> {
+    let l = sftp_quote(&local.to_string_lossy())?;
+    sftp_batch(server, &format!("get {} {l}", sftp_quote(remote)?), use_system).map(|_| ())
+}
+
+/// Permanently delete a remote path (files or folders, recursively). Uses
+/// `rm -rf` over ssh; on sftp-only accounts (no shell) it walks the tree with
+/// sftp instead. Never follows a symlink into the folder it points at.
+fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() || !path.starts_with('/') {
+        return Err("Refusing to delete that path.".into());
+    }
+    match ssh_exec(server, &format!("rm -rf -- {}", shell_quote(trimmed)), use_system) {
+        Ok(_) => Ok(()),
+        Err(_) => sftp_delete_tree(server, trimmed, use_system, 0),
+    }
+}
+
+/// sftp-only recursive delete. A plain `rm` removes files and symlinks (even
+/// ones that point at folders); only when it refuses is `path` a real folder,
+/// whose raw listing (symlinks as files) is emptied before `rmdir`.
+fn sftp_delete_tree(server: &SftpServer, path: &str, use_system: bool, depth: usize) -> Result<(), String> {
+    if sftp_batch(server, &format!("rm {}", sftp_quote(path)?), use_system).is_ok() {
+        return Ok(());
+    }
+    if depth > 64 {
+        return Err("Folder is nested too deeply to delete over SFTP.".into());
+    }
+    let (entries, _) = sftp_ls_raw(server, path, use_system)?;
+    let mut files = String::new();
+    for e in &entries {
+        let child = format!("{path}/{}", e.name);
+        if e.is_dir {
+            sftp_delete_tree(server, &child, use_system, depth + 1)?;
+        } else {
+            files.push_str(&format!("rm {}\n", sftp_quote(&child)?));
+        }
+    }
+    if !files.is_empty() {
+        sftp_batch(server, &files, use_system)?;
+    }
+    sftp_batch(server, &format!("rmdir {}", sftp_quote(path)?), use_system).map(|_| ())
+}
+
+/// Create an empty remote file by uploading an empty one (works without a
+/// remote shell).
+fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    let empty = std::env::temp_dir().join(format!("shuffle-empty-{}", std::process::id()));
+    fs::write(&empty, b"").map_err(|e| e.to_string())?;
+    let r = sftp_upload(server, &empty, path, use_system);
+    let _ = fs::remove_file(&empty);
+    r
+}
+
+/// Parse sftp `ls -l` output into entries plus the names of the symlinks
+/// (listed as files; `sftp_list_fallback` resolves them). sftp formats every
+/// line itself as `perms links owner group size <12-char date> name`, e.g.
+/// `drwxr-xr-x  2 alex  staff  4096 Jul 30 10:00 my  folder`, so the name is
+/// whatever follows the date — taken verbatim, runs of spaces included.
+fn parse_sftp_ls(out: &str, now: DateTime<Local>) -> (Vec<Entry>, Vec<String>) {
+    let mut entries = Vec::new();
+    let mut links = Vec::new();
+    for line in out.lines() {
+        // Skip the echoed commands ("sftp> ls …") and blank lines.
+        if line.trim().is_empty() || line.starts_with("sftp>") {
+            continue;
+        }
+        let perms = line.split_whitespace().next().unwrap_or("");
+        let first = perms.chars().next().unwrap_or(' ');
+        if !matches!(first, 'd' | '-' | 'l' | 'c' | 'b' | 'p' | 's') || perms.len() < 10 {
+            continue;
+        }
+        // Walk past the five fields before the date.
+        let mut rest = line;
+        let mut size = 0u64;
+        let mut ok = true;
+        for i in 0..5 {
+            rest = rest.trim_start();
+            let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+            if end == 0 {
+                ok = false;
+                break;
+            }
+            if i == 4 {
+                size = rest[..end].parse().unwrap_or(0);
+            }
+            rest = &rest[end..];
+        }
+        let rest = rest.trim_start();
+        // "Jul 30 10:00" or "Jan  1  2025", one space, then the name.
+        if !ok || rest.len() < 14 || !rest.is_char_boundary(13) || rest.as_bytes()[12] != b' ' {
+            continue;
+        }
+        let (date, name) = (&rest[..12], &rest[13..]);
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        // Some servers write symlinks as "name -> target".
+        let name = match name.split_once(" -> ") {
+            Some((n, _)) if first == 'l' && !n.is_empty() => n,
+            _ => name,
+        };
+        if first == 'l' {
+            links.push(name.to_string());
+        }
+        entries.push(Entry {
+            name: name.to_string(),
+            is_dir: first == 'd',
+            size,
+            modified: parse_ls_date(date, now),
+            created: None,
+            loaded: true,
+            package: false,
+        });
+    }
+    sort_default(&mut entries);
+    (entries, links)
+}
+
+/// Parse an `ls` date ("Jul 30 10:00" = within the last six months, or
+/// "Jan  1  2025") as local time.
+fn parse_ls_date(date: &str, now: DateTime<Local>) -> Option<SystemTime> {
+    use chrono::{Datelike, NaiveDate, TimeZone};
+    let month = match date.get(..3)? {
+        "Jan" => 1, "Feb" => 2, "Mar" => 3, "Apr" => 4, "May" => 5, "Jun" => 6,
+        "Jul" => 7, "Aug" => 8, "Sep" => 9, "Oct" => 10, "Nov" => 11, "Dec" => 12,
+        _ => return None,
+    };
+    let day: u32 = date.get(4..6)?.trim().parse().ok()?;
+    let tail = date.get(7..12)?.trim();
+    let at = |year: i32, h: u32, m: u32| {
+        let naive = NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(h, m, 0)?;
+        Local.from_local_datetime(&naive).earliest()
+    };
+    let dt = if let Some((h, m)) = tail.split_once(':') {
+        let (h, m) = (h.parse().ok()?, m.parse().ok()?);
+        // No year: this year, unless that lands in the future.
+        let this = at(now.year(), h, m)?;
+        if this > now + chrono::Duration::days(1) { at(now.year() - 1, h, m)? } else { this }
+    } else {
+        at(tail.parse().ok()?, 0, 0)?
+    };
+    Some(dt.into())
 }
 
 /// Persist saved servers, one per line (tab-separated fields).
@@ -22884,6 +23465,124 @@ fn load_sftp_servers() -> Vec<SftpServer> {
         }
     }
     out
+}
+
+/// The concrete host aliases in ~/.ssh/config and the files it `Include`s,
+/// in file order. Patterns (`*`, `?`, `!negated`) aren't hosts you can
+/// connect to, so they're skipped. Re-read at most every few seconds.
+fn ssh_config_hosts() -> Vec<String> {
+    thread_local! {
+        static CACHE: RefCell<Option<(Instant, Vec<String>)>> = const { RefCell::new(None) };
+    }
+    CACHE.with(|c| {
+        if let Some((at, hosts)) = &*c.borrow() {
+            if at.elapsed() < Duration::from_secs(5) {
+                return hosts.clone();
+            }
+        }
+        let ssh_dir = home_dir().join(".ssh");
+        let mut hosts = Vec::new();
+        collect_ssh_hosts(&ssh_dir.join("config"), &ssh_dir, &mut hosts, 0);
+        *c.borrow_mut() = Some((Instant::now(), hosts.clone()));
+        hosts
+    })
+}
+
+fn collect_ssh_hosts(file: &Path, ssh_dir: &Path, out: &mut Vec<String>, depth: usize) {
+    let Ok(text) = fs::read_to_string(file) else { return };
+    for item in parse_ssh_config_hosts(&text) {
+        let pattern = match item {
+            SshConfigItem::Host(h) => {
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+                continue;
+            }
+            SshConfigItem::Include(p) => p,
+        };
+        if depth >= 8 {
+            continue;
+        }
+        // `~/x`, an absolute path, or one relative to ~/.ssh; `*`/`?` allowed
+        // in the file name.
+        let path = match pattern.strip_prefix("~/") {
+            Some(rest) => home_dir().join(rest),
+            None if pattern.starts_with('/') => PathBuf::from(&pattern),
+            None => ssh_dir.join(&pattern),
+        };
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.contains(['*', '?']) {
+            let dir = path.parent().unwrap_or(ssh_dir);
+            let mut files: Vec<PathBuf> = fs::read_dir(dir)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.file_name().is_some_and(|n| wildcard_match(&name, &n.to_string_lossy())))
+                .collect();
+            files.sort();
+            for f in files {
+                collect_ssh_hosts(&f, ssh_dir, out, depth + 1);
+            }
+        } else {
+            collect_ssh_hosts(&path, ssh_dir, out, depth + 1);
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum SshConfigItem {
+    /// A concrete host alias.
+    Host(String),
+    /// An `Include` argument (a path or file pattern).
+    Include(String),
+}
+
+/// The `Host` aliases and `Include`s of one ssh_config text, in order.
+/// Patterns (`*`, `?`, `!negated`) aren't hosts you can connect to.
+fn parse_ssh_config_hosts(text: &str) -> Vec<SshConfigItem> {
+    let mut items = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // "Keyword value", "Keyword=value" or "Keyword = value".
+        let (key, rest) = match line.find(|c: char| c.is_whitespace() || c == '=') {
+            Some(i) => (&line[..i], line[i..].trim_start_matches(|c: char| c.is_whitespace() || c == '=')),
+            None => continue,
+        };
+        let args = rest.split_whitespace().map(|a| a.trim_matches('"')).filter(|a| !a.is_empty());
+        if key.eq_ignore_ascii_case("host") {
+            items.extend(args.filter(|a| !a.contains(['*', '?', '!'])).map(|a| SshConfigItem::Host(a.into())));
+        } else if key.eq_ignore_ascii_case("include") {
+            items.extend(args.map(|a| SshConfigItem::Include(a.into())));
+        }
+    }
+    items
+}
+
+/// Shell-style match of `*` (any run) and `?` (one char).
+fn wildcard_match(pattern: &str, s: &str) -> bool {
+    let (p, t): (Vec<char>, Vec<char>) = (pattern.chars().collect(), s.chars().collect());
+    let (mut i, mut j, mut star, mut mark) = (0, 0, None, 0);
+    while j < t.len() {
+        if i < p.len() && (p[i] == '?' || p[i] == t[j]) {
+            i += 1;
+            j += 1;
+        } else if i < p.len() && p[i] == '*' {
+            star = Some(i);
+            mark = j;
+            i += 1;
+        } else if let Some(si) = star {
+            i = si + 1;
+            mark += 1;
+            j = mark;
+        } else {
+            return false;
+        }
+    }
+    p[i..].iter().all(|c| *c == '*')
 }
 
 // ----- native OS file drag-out (drag files into Finder / other apps) ---------
@@ -23328,6 +24027,84 @@ fn render_pdf_page(path: &Path, page: usize) -> Option<(Arc<RenderImage>, usize)
 
 fn lookup_info(path: &Path) -> Option<FileInfo> {
     INFO_CACHE.with(|c| c.borrow().get(path).cloned())
+}
+
+/// A remote file open for editing in a local app (see `edit_remote`).
+struct RemoteEdit {
+    server: SftpServer,
+    remote: String,
+    local: PathBuf,
+    /// The local copy's mtime when it last matched the server.
+    synced: Option<SystemTime>,
+    uploading: bool,
+    /// After a failed upload: don't retry before this.
+    retry_at: Option<Instant>,
+    opened: Instant,
+}
+
+fn file_mtime(p: &Path) -> Option<SystemTime> {
+    fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+/// A private (0700) folder per edited file, keyed by server + path, that keeps
+/// the file's own name so the right app opens it.
+fn remote_edit_path(server: &SftpServer, remote: &str) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::DirBuilderExt;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (server.display(), remote).hash(&mut h);
+    let name = Path::new(remote).file_name()?;
+    let root = std::env::temp_dir().join("shuffle-remote-edit");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).ok()?;
+    let dir = root.join(format!("{:016x}", h.finish()));
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
+    Some(dir.join(name))
+}
+
+/// Write a one-shot `.command` script that ssh's into `server` with a login
+/// shell in `dir`; `open`ing it starts it in the user's terminal. It deletes
+/// itself as it starts.
+fn remote_terminal_script(server: &SftpServer, dir: &str, use_system: bool) -> Result<PathBuf, String> {
+    use std::io::Write;
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let mut args: Vec<String> = vec!["ssh".into(), "-t".into(), "-o".into()];
+    args.push(format!("ControlPath={}", ssh_control_path(server).to_string_lossy()));
+    // The same host-key policy as browsing, so both trust the same servers.
+    args.push("-o".into());
+    args.push("StrictHostKeyChecking=accept-new".into());
+    if let Some(kh) = std::env::var_os("SHUFFLE_SSH_KNOWN_HOSTS") {
+        args.push("-o".into());
+        args.push(format!("UserKnownHostsFile={}", kh.to_string_lossy()));
+    }
+    if !server.use_password {
+        args.push("-o".into());
+        args.push("ControlMaster=auto".into());
+        if !use_system && !server.key.trim().is_empty() {
+            args.push("-i".into());
+            args.push(server.key.trim().to_string());
+        }
+    }
+    if server.port != 0 {
+        args.push("-p".into());
+        args.push(server.port.to_string());
+    }
+    args.push("--".into());
+    args.push(server.target());
+    args.push(format!("cd {} && exec \"$SHELL\" -l", shell_quote(dir)));
+    let line: Vec<String> = args.iter().map(|a| shell_quote(a)).collect();
+    let body = format!("#!/bin/sh\nrm -f \"$0\"\nclear\nexec {}\n", line.join(" "));
+    let out_dir = std::env::temp_dir().join("shuffle-terminal");
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(&out_dir).map_err(|e| e.to_string())?;
+    let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    let path = out_dir.join(format!("ssh-{}-{stamp}.command", std::process::id()));
+    let mut f = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o700)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 /// Deterministic local temp path for previewing a remote file. Keeps the
@@ -27415,8 +28192,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h
         );
         let _ = fs::write(&file, body);
     }
@@ -27565,6 +28342,7 @@ fn load_prefs() -> Prefs {
                     "script_actions" => p.script_actions = on,
                     "ssh_use_system" => p.ssh_use_system = on,
                     "ssh_configured" => p.ssh_configured = on,
+                    "ssh_config_hosts" => p.ssh_config_hosts = on,
                     "waterfall" => p.waterfall = on,
                     "show_hidden" => p.show_hidden = on,
                     "settings_in_tab" => p.settings_in_tab = on,
@@ -27654,7 +28432,7 @@ fn main() {
                       drwxr-xr-x    2 1000     1000         4096 Jul 30 10:00 .\n\
                       drwxr-xr-x    9 1000     1000         4096 Jul 30 10:00 ..\n\
                       sftp> ls -la /home/user";
-        for e in parse_sftp_ls(sample) {
+        for e in parse_sftp_ls(sample, Local::now()).0 {
             eprintln!("  {:<14} dir={} size={}", e.name, e.is_dir, e.size);
         }
         return;
@@ -27669,12 +28447,15 @@ fn main() {
             .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(0)))
             .unwrap_or((hostport.to_string(), 0));
         let password = args.get(4).cloned();
+        // SHUFFLE_SFTP_KEY=<private key> connects with that key only.
+        let key = std::env::var("SHUFFLE_SFTP_KEY").unwrap_or_default();
+        let use_system = key.is_empty();
         let srv = SftpServer {
             name: host.clone(),
             host,
             user: user.to_string(),
             port,
-            key: String::new(),
+            key,
             use_password: password.is_some(),
             auto_reopen: false,
         };
@@ -27683,15 +28464,15 @@ fn main() {
             eprintln!("(password mode: stored in Keychain, using expect+ControlMaster)");
         }
         let path = args.get(3).cloned().unwrap_or_else(|| ".".into());
-        match sftp_home(&srv, true) {
+        match sftp_home(&srv, use_system) {
             Ok(h) => eprintln!("home: {h}"),
             Err(e) => eprintln!("home error: {e}"),
         }
-        match sftp_list(&srv, &path, true) {
+        match sftp_list(&srv, &path, use_system) {
             Ok(es) => {
                 eprintln!("{} entries:", es.len());
                 for e in es.iter().take(20) {
-                    eprintln!("  {:<30} dir={} size={}", e.name, e.is_dir, e.size);
+                    eprintln!("  {:<30} dir={} size={} modified={:?}", e.name, e.is_dir, e.size, e.modified.map(|m| DateTime::<Local>::from(m).format("%Y-%m-%d %H:%M").to_string()));
                 }
             }
             Err(e) => eprintln!("list error: {e}"),
@@ -27727,10 +28508,8 @@ fn main() {
         if let Some(parent) = local.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let r = remote.to_string_lossy().replace('"', "");
-        let l = local.to_string_lossy().replace('"', "");
-        eprintln!("fetching {r} -> {l}");
-        match sftp_batch(&srv, &format!("get \"{r}\" \"{l}\""), true) {
+        eprintln!("fetching {} -> {}", remote.display(), local.display());
+        match sftp_get(&srv, &remote.to_string_lossy(), &local, true) {
             Ok(_) => {
                 let bytes = fs::metadata(&local).map(|m| m.len()).unwrap_or(0);
                 eprintln!("downloaded {bytes} bytes");
@@ -29797,5 +30576,171 @@ mod tests {
         let session = "ratio\t0.5\nactive\t0\nwindow\t1240\t780\npane\t0\n";
         assert_eq!(parse_saved_window_size(session), Some((1240.0, 780.0)));
         assert_eq!(parse_saved_window_size("ratio\t0.5\n"), None);
+    }
+
+    #[test]
+    fn sftp_quote_escapes_and_refuses_line_breaks() {
+        assert_eq!(sftp_quote("/a b/c.txt").unwrap(), "\"/a b/c.txt\"");
+        assert_eq!(sftp_quote("/q\"x").unwrap(), "\"/q\\\"x\"");
+        assert_eq!(sftp_quote("/back\\slash").unwrap(), "\"/back\\\\slash\"");
+        // Glob characters stay literal inside quotes; nothing to add.
+        assert_eq!(sftp_quote("/p[1]*?.jpg").unwrap(), "\"/p[1]*?.jpg\"");
+        // A newline would end the command and start another (`!` = local shell).
+        assert!(sftp_quote("/x\n!touch /tmp/pwned").is_err());
+        assert!(sftp_quote("/x\ry").is_err());
+    }
+
+    #[test]
+    fn parse_sftp_ls_keeps_exact_names_dates_and_links() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 3, 10, 12, 0, 0).unwrap();
+        let out = "sftp> ls -la\n\
+                   drwxr-xr-x    ? alex     staff         416 Mar  9 16:40 .\n\
+                   drwxr-xr-x    5 1000     1000         4096 Feb 28 09:05 ..\n\
+                   -rw-r--r--    1 alex     staff      123456 Jan 15  2024 a  b.txt\n\
+                   -rw-r--r--    1 alex     staff           7 Dec 30 23:59 last year.txt\n\
+                   lrwxr-xr-x    1 alex     staff           7 Mar  1 10:00 site -> /srv\n\
+                   drwxr-xr-x    2 alex     staff          64 Mar  2 08:00 my folder\n\
+                   -rw-r--r--    1 alex     staff           0 Mar  2 08:00  leading space\n";
+        let (entries, links) = parse_sftp_ls(out, now);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["my folder", " leading space", "a  b.txt", "last year.txt", "site"]);
+        assert_eq!(links, ["site"]);
+        let ab = &entries[2];
+        assert_eq!(ab.size, 123456);
+        let d = |e: &Entry| DateTime::<Local>::from(e.modified.unwrap()).format("%Y-%m-%d %H:%M").to_string();
+        assert_eq!(d(ab), "2024-01-15 00:00");
+        // "Dec 30 23:59" with no year, seen in March, is last December.
+        assert_eq!(d(&entries[3]), "2025-12-30 23:59");
+        assert!(entries[0].is_dir);
+    }
+
+    #[test]
+    fn parse_find_listing_reads_types_links_and_odd_names() {
+        let out = "d/d/4096/1700000000.5/src\0\
+                   f/f/12/1700000100.0/a  b.txt\0\
+                   l/d/4/1700000200/www\0\
+                   l/f/9/1700000200/latest.log\0\
+                   l/N/9/1700000200/dangling\0\
+                   f/f/3/1700000300/line\nbreak\0";
+        let entries = parse_find_listing(out);
+        let find = |n: &str| entries.iter().find(|e| e.name == n).unwrap();
+        assert!(find("src").is_dir);
+        assert!(find("www").is_dir, "a symlink to a folder opens as a folder");
+        assert!(!find("latest.log").is_dir);
+        assert!(!find("dangling").is_dir);
+        assert_eq!(find("a  b.txt").size, 12);
+        assert_eq!(find("line\nbreak").size, 3);
+        assert_eq!(
+            find("a  b.txt").modified,
+            Some(std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_100))
+        );
+        assert_eq!(entries.len(), 6);
+    }
+
+    #[test]
+    fn unique_name_among_keeps_both() {
+        let taken: HashSet<String> = ["a.txt", "a 2.txt", "v1.2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(unique_name_among("b.txt", false, &taken), "b.txt");
+        assert_eq!(unique_name_among("a.txt", false, &taken), "a 3.txt");
+        assert_eq!(unique_name_among("v1.2", true, &taken), "v1.2 2");
+    }
+
+    #[test]
+    fn friendly_ssh_errors() {
+        let srv = parse_sftp_url("alex@example.com").unwrap();
+        let e = friendly_ssh_error(&srv, "@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@\nHost key verification failed.\n", "x");
+        assert!(e.contains("ssh-keygen -R example.com"), "{e}");
+        let e = friendly_ssh_error(&srv, "alex@example.com: Permission denied (publickey).\n", "x");
+        assert!(e.starts_with("Authentication failed"), "{e}");
+        let e = friendly_ssh_error(&srv, "Warning: Permanently added 'x' (ED25519) to the list of known hosts.\nFile \"/a\" not found.\n", "x");
+        assert_eq!(e, "File \"/a\" not found.");
+    }
+
+    /// End-to-end against a real server. Run with:
+    /// SHUFFLE_TEST_SFTP=host:port SHUFFLE_SFTP_KEY=key SHUFFLE_TEST_SFTP_DIR=/abs/empty/dir \
+    ///   cargo test sftp_live -- --ignored
+    #[test]
+    #[ignore]
+    fn sftp_live_roundtrip() {
+        let target = std::env::var("SHUFFLE_TEST_SFTP").expect("SHUFFLE_TEST_SFTP");
+        let dir = std::env::var("SHUFFLE_TEST_SFTP_DIR").expect("SHUFFLE_TEST_SFTP_DIR");
+        let mut srv = parse_sftp_url(&target).unwrap();
+        srv.key = std::env::var("SHUFFLE_SFTP_KEY").unwrap_or_default();
+        let sys = srv.key.is_empty();
+        let names = ["a  b.txt", "photo[1]*?.jpg", "q\"uote's.txt", "back\\slash.txt", "#hash $var.txt", " lead.txt"];
+        let local = scratch("sftp-live");
+        for n in names {
+            fs::write(local.join(n), n.as_bytes()).unwrap();
+            sftp_upload(&srv, &local.join(n), &format!("{dir}/{n}"), sys).unwrap();
+        }
+        fs::create_dir_all(local.join("folder/sub")).unwrap();
+        fs::write(local.join("folder/sub/x.txt"), b"x").unwrap();
+        sftp_upload(&srv, &local.join("folder"), &format!("{dir}/folder"), sys).unwrap();
+        sftp_mkdir(&srv, &format!("{dir}/new dir"), sys).unwrap();
+        sftp_touch(&srv, &format!("{dir}/new dir/empty [1].txt"), sys).unwrap();
+        let listed: HashSet<String> = sftp_list(&srv, &dir, sys).unwrap().into_iter().map(|e| e.name).collect();
+        for n in names {
+            assert!(listed.contains(n), "missing {n:?} in {listed:?}");
+        }
+        // Download each back and compare bytes.
+        for n in names {
+            let back = local.join(format!("back-{}", n.trim()));
+            sftp_get(&srv, &format!("{dir}/{n}"), &back, sys).unwrap();
+            assert_eq!(fs::read(&back).unwrap(), n.as_bytes(), "{n:?}");
+        }
+        sftp_rename(&srv, &format!("{dir}/a  b.txt"), &format!("{dir}/re\"named [x].txt"), sys).unwrap();
+        let listed: HashSet<String> = sftp_list(&srv, &dir, sys).unwrap().into_iter().map(|e| e.name).collect();
+        assert!(listed.contains("re\"named [x].txt"));
+        // Folder deletes are recursive; the sftp-only walker too.
+        sftp_delete(&srv, &format!("{dir}/folder"), sys).unwrap();
+        sftp_delete_tree(&srv, &format!("{dir}/new dir"), sys, 0).unwrap();
+        for n in sftp_list(&srv, &dir, sys).unwrap() {
+            sftp_delete(&srv, &format!("{dir}/{}", n.name), sys).unwrap();
+        }
+        assert!(sftp_list(&srv, &dir, sys).unwrap().is_empty());
+        // A name with a line break is refused before anything runs.
+        assert!(sftp_get(&srv, &format!("{dir}/x\n!touch /tmp/shuffle-pwned"), &local.join("n"), sys).is_err());
+        assert!(!Path::new("/tmp/shuffle-pwned").exists());
+    }
+
+    #[test]
+    fn ssh_config_hosts_skip_patterns_and_find_includes() {
+        let text = "# comment\nInclude config.d/*\nHost web db-1 *.internal !bad\n  HostName 10.0.0.1\nhost=\"bastion\"\nHost *\n  User x\nMatch host foo\n";
+        assert_eq!(
+            parse_ssh_config_hosts(text),
+            vec![
+                SshConfigItem::Include("config.d/*".into()),
+                SshConfigItem::Host("web".into()),
+                SshConfigItem::Host("db-1".into()),
+                SshConfigItem::Host("bastion".into()),
+            ]
+        );
+        assert!(wildcard_match("*.conf", "work.conf"));
+        assert!(wildcard_match("h?st*", "host-a"));
+        assert!(!wildcard_match("*.conf", "work.conf.bak"));
+    }
+
+    #[test]
+    fn remote_terminal_script_quotes_every_argument() {
+        let mut srv = parse_sftp_url("al'ex@host.example:2200").unwrap();
+        srv.key = "/keys/my key".into();
+        let dir = "/srv/it's a \"dir\" $HOME `x`";
+        let script = remote_terminal_script(&srv, dir, false).unwrap();
+        let body = fs::read_to_string(&script).unwrap();
+        let _ = fs::remove_file(&script);
+        // Swap the ssh exec for printing its argv, then run it.
+        let probe = body.replace("rm -f \"$0\"\nclear\nexec 'ssh'", "printf '%s\\n'");
+        let out = Command::new("sh").arg("-c").arg(&probe).output().unwrap();
+        let args: Vec<String> = String::from_utf8(out.stdout).unwrap().lines().map(String::from).collect();
+        assert!(args.contains(&"/keys/my key".to_string()), "{args:?}");
+        assert!(args.contains(&"2200".to_string()));
+        let target_ix = args.iter().position(|a| a == "--").unwrap() + 1;
+        assert_eq!(args[target_ix], "al'ex@host.example");
+        // The remote command, run by a POSIX shell, cds into exactly `dir`.
+        let remote = &args[target_ix + 1];
+        let check = remote.replace("cd ", "printf '%s' ").replace(" && exec \"$SHELL\" -l", "");
+        let out = Command::new("sh").arg("-c").arg(&check).output().unwrap();
+        assert_eq!(String::from_utf8(out.stdout).unwrap(), dir);
     }
 }
