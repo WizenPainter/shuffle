@@ -8,6 +8,8 @@
 //! Clicking any item navigates the main listing. The active location is
 //! highlighted. State lives in ~/Library/Application Support/Shuffle/.
 
+mod ssh;
+
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
@@ -450,6 +452,8 @@ struct Prefs {
     ssh_configured: bool,
     /// List the hosts from ~/.ssh/config under Servers in the sidebar.
     ssh_config_hosts: bool,
+    /// Connect with the built-in SSH engine (off = the `ssh`/`sftp` commands).
+    ssh_native: bool,
     /// Show the expandable "waterfall" folder tree at the bottom of the sidebar.
     waterfall: bool,
     /// Explorer-style sidebar: every folder row gets a disclosure triangle to
@@ -500,6 +504,7 @@ impl Default for Prefs {
             ssh_use_system: true,
             ssh_configured: false,
             ssh_config_hosts: true,
+            ssh_native: true,
             waterfall: false,
             explorer_tree: false,
             palette_opacity: 92,
@@ -537,6 +542,7 @@ thread_local! {
         ssh_use_system: true,
         ssh_configured: false,
         ssh_config_hosts: true,
+        ssh_native: true,
         waterfall: false,
         explorer_tree: false,
         palette_opacity: 92,
@@ -563,6 +569,7 @@ fn palette_alpha() -> u32 {
 }
 
 fn set_active_prefs(p: Prefs) {
+    ssh::ENABLED.store(p.ssh_native, Ordering::Relaxed);
     ACTIVE_PREFS.with(|c| *c.borrow_mut() = p);
 }
 
@@ -2102,6 +2109,24 @@ impl Settings {
                 cx.listener(|_, _: &ClickEvent, _, cx| {
                     let mut np = prefs();
                     np.ssh_config_hosts = !np.ssh_config_hosts;
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        );
+        connection_rows.push(
+            toggle_row(
+                "tg-ssh-native",
+                "Built-in SSH engine",
+                "One fast connection per server with transfer progress, pause and resume, \
+                 automatic reconnect, and a prompt before trusting a new server. It still \
+                 follows your ~/.ssh/config. Off: use the ssh and sftp commands instead.",
+                p.ssh_native,
+                cx.listener(|_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.ssh_native = !np.ssh_native;
+                    ssh::reset();
                     apply_prefs(np, cx);
                     cx.notify();
                 }),
@@ -4812,6 +4837,8 @@ struct Shuffle {
     /// Remote files open for editing: local copies watched for saves, which
     /// are uploaded back to the server.
     remote_edits: Vec<RemoteEdit>,
+    /// A server whose host key is new: asking whether to trust it.
+    host_trust: Option<(SftpServer, ssh::UnknownHost)>,
     /// Waterfall sidebar tree: which folders are expanded, their cached child
     /// subfolders, and which are being loaded (to avoid duplicate reads).
     waterfall_expanded: HashSet<PathBuf>,
@@ -5251,6 +5278,7 @@ impl Shuffle {
             drop_hover: None,
             remote_error: None,
             remote_edits: Vec::new(),
+            host_trust: None,
             waterfall_expanded: HashSet::new(),
             waterfall_children: HashMap::new(),
             waterfall_pending: HashSet::new(),
@@ -5901,28 +5929,11 @@ impl Shuffle {
         let Some(server) = self.tab(pane).remote.clone() else {
             return;
         };
+        let _ = pane;
         let dir = remote_dir.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
-        self.run_remote(
-            pane,
-            move || {
-                // Never overwrite: a taken name gets a Finder-style " 2"
-                // suffix, the same as a local copy.
-                let mut taken: HashSet<String> =
-                    sftp_list(&server, &dir, use_system)?.into_iter().map(|e| e.name).collect();
-                for local in &locals {
-                    let Some(name) = local.file_name().map(|n| n.to_string_lossy().into_owned()) else {
-                        continue;
-                    };
-                    let name = unique_name_among(&name, local.is_dir(), &taken);
-                    let dest = format!("{}/{}", dir.trim_end_matches('/'), name);
-                    sftp_upload(&server, local, &dest, use_system)?;
-                    taken.insert(name);
-                }
-                Ok(())
-            },
-            cx,
-        );
+        let label = format!("Uploading {} to {}", items_label(locals.len()), server.name);
+        let job = RemoteJob::Upload { server, dir, locals, plan: Arc::new(Mutex::new(None)) };
+        self.start_remote_job(job, label, None, cx);
     }
 
     /// Re-apply this tab's sort criterion to its entries.
@@ -6154,31 +6165,8 @@ impl Shuffle {
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
         let local = unique_child(&dest_dir, &name);
         let remote = remote_path.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
-        cx.spawn(async move |this, cx| {
-            let s = server.clone();
-            let r = remote.clone();
-            let l = local.clone();
-            let result = cx
-                .background_spawn(async move {
-                    let _ = fs::create_dir_all(l.parent().unwrap_or(&l));
-                    sftp_get(&s, &r, &l, use_system).map(|_| l)
-                })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(local) => {
-                        this.remote_error = None;
-                        if open_after {
-                            let _ = Command::new("open").arg(&local).spawn();
-                        }
-                    }
-                    Err(e) => this.remote_error = Some(format!("Download failed: {e}")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        let label = format!("Downloading “{name}”");
+        self.start_remote_job(RemoteJob::Download { server, remote, local, open_after }, label, None, cx);
     }
 
     /// Ask to move the current selection (or the focused item) to Trash.
@@ -6316,18 +6304,123 @@ impl Shuffle {
         self.next_job_id += 1;
         let id = self.next_job_id;
         let was_idle = self.jobs.is_empty();
-        self.jobs.push(FileJob { id, label, started: Instant::now(), prog: prog.clone() });
+        self.jobs.push(FileJob { id, label, started: Instant::now(), prog: prog.clone(), remote: None, error: None });
         if was_idle {
-            cx.spawn(async move |this, cx| loop {
-                cx.background_executor().timer(Duration::from_millis(150)).await;
-                let running = this.update(cx, |this, cx| {
-                    cx.notify();
-                    !this.jobs.is_empty()
-                });
-                if !matches!(running, Ok(true)) { break; }
-            }).detach();
+            self.start_job_ticker(cx);
         }
         (id, prog)
+    }
+
+    /// Redraw the progress panel while any job is running (failed jobs
+    /// waiting for Retry don't need it).
+    fn start_job_ticker(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(Duration::from_millis(150)).await;
+            let running = this.update(cx, |this, cx| {
+                cx.notify();
+                this.jobs.iter().any(|j| j.error.is_none())
+            });
+            if !matches!(running, Ok(true)) { break; }
+        }).detach();
+    }
+
+    /// Start (or, with `retry_id`, resume) a server transfer in the progress
+    /// panel: bytes, pause/resume, cancel, and Retry if the connection drops.
+    fn start_remote_job(&mut self, job: RemoteJob, label: String, retry_id: Option<u64>, cx: &mut Context<Self>) {
+        let resume = retry_id.is_some();
+        let (id, prog) = match retry_id.and_then(|rid| self.jobs.iter_mut().find(|j| j.id == rid)) {
+            Some(_) => {
+                let ticking = self.jobs.iter().any(|j| j.error.is_none());
+                let j = self.jobs.iter_mut().find(|j| Some(j.id) == retry_id).expect("found above");
+                j.prog = Arc::new(JobProgress::default());
+                j.error = None;
+                j.started = Instant::now() - Duration::from_secs(1);
+                let out = (j.id, j.prog.clone());
+                if !ticking {
+                    self.start_job_ticker(cx);
+                }
+                out
+            }
+            None => {
+                let (id, prog) = self.begin_file_job(label, cx);
+                if let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) {
+                    j.remote = Some(job.clone());
+                }
+                (id, prog)
+            }
+        };
+        let use_system = prefs().ssh_use_system;
+        let work = job.clone();
+        cx.spawn(async move |this, cx| {
+            let p = prog.clone();
+            let result = cx.background_spawn(async move { run_remote_job(&work, resume, &p, use_system) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.jobs.retain(|j| j.id != id);
+                        match &job {
+                            RemoteJob::Upload { server, dir, locals, .. } => {
+                                this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx);
+                                this.reload_remote_dir(server, dir, cx);
+                            }
+                            RemoteJob::Download { local, open_after, .. } => {
+                                if *open_after {
+                                    let _ = Command::new("open").arg(local).spawn();
+                                } else {
+                                    this.set_notice(format!("Downloaded “{}”", path_label(local)), cx);
+                                }
+                            }
+                        }
+                    }
+                    Err(e) if e == "cancelled" => {
+                        this.jobs.retain(|j| j.id != id);
+                        // Remove what the cancelled job had started writing
+                        // (always new names, so nothing that existed before).
+                        let use_system = prefs().ssh_use_system;
+                        match &job {
+                            RemoteJob::Upload { server, dir, plan, .. } => {
+                                let planned = plan.lock().ok().and_then(|p| p.clone()).unwrap_or_default();
+                                let (server, dir) = (server.clone(), dir.clone());
+                                cx.spawn(async move |this, cx| {
+                                    let s = server.clone();
+                                    cx.background_spawn(async move {
+                                        for (_, remote) in planned {
+                                            let _ = sftp_delete(&s, &remote, use_system);
+                                        }
+                                    })
+                                    .await;
+                                    let _ = this.update(cx, |this, cx| this.reload_remote_dir(&server, &dir, cx));
+                                })
+                                .detach();
+                            }
+                            RemoteJob::Download { local, .. } => {
+                                let _ = fs::remove_file(local);
+                            }
+                        }
+                        this.set_notice("Transfer cancelled".into(), cx);
+                    }
+                    Err(e) => {
+                        if let Some(j) = this.jobs.iter_mut().find(|j| j.id == id) {
+                            j.error = Some(e);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reload every pane showing `dir` on `server`.
+    fn reload_remote_dir(&mut self, server: &SftpServer, dir: &str, cx: &mut Context<Self>) {
+        for p in 0..self.panes.len() {
+            let t = self.tab(p);
+            if t.remote.as_ref().is_some_and(|s| s.display() == server.display())
+                && t.current_dir.as_path() == Path::new(dir)
+            {
+                self.reload_pane(p, cx);
+            }
+        }
     }
 
     /// Run a copy/move off the main thread. The progress panel shows it once
@@ -7302,12 +7395,12 @@ impl Shuffle {
 
     /// Floating panel (bottom-right) listing copies/moves that have run for
     /// more than a moment: label, bar, bytes, and a cancel button.
-    fn render_jobs_panel(&self) -> Option<AnyElement> {
+    fn render_jobs_panel(&self, cx: &Context<Self>) -> Option<AnyElement> {
         let t = theme();
         let visible: Vec<&FileJob> = self
             .jobs
             .iter()
-            .filter(|j| j.started.elapsed() >= Duration::from_millis(500))
+            .filter(|j| j.error.is_some() || j.started.elapsed() >= Duration::from_millis(500))
             .collect();
         if visible.is_empty() {
             return None;
@@ -7328,52 +7421,107 @@ impl Shuffle {
             .shadow_lg()
             .text_xs()
             .text_color(rgb(t.text));
+        let icon_button = |id: (&'static str, usize), glyph: &'static str, tip_text: &'static str| {
+            div()
+                .id(id)
+                .flex_none()
+                .px_1()
+                .rounded_sm()
+                .cursor_pointer()
+                .text_color(rgb(t.text_dim))
+                .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
+                .child(glyph)
+                .tooltip(tip(tip_text))
+        };
         for j in visible {
             let total = j.prog.total.load(Ordering::Relaxed);
             let done = j.prog.done.load(Ordering::Relaxed).min(total);
             let frac = if total > 0 { done as f32 / total as f32 } else { 0.0 };
-            let detail = if total > 0 {
-                format!("{} of {}", format_size(false, done), format_size(false, total))
+            let paused = j.prog.paused.load(Ordering::Relaxed);
+            let id = j.id;
+            let mut head = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().flex_1().min_w_0().truncate().child(j.label.clone()));
+            if j.error.is_some() {
+                head = head
+                    .child(icon_button(("job-retry", id as usize), "↻", "Retry (continues where it stopped)").on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| this.retry_remote_job(id, cx)),
+                    ))
+                    .child(icon_button(("job-dismiss", id as usize), "✕", "Dismiss").on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.jobs.retain(|j| j.id != id);
+                            cx.notify();
+                        },
+                    )));
             } else {
-                "Preparing…".to_string()
+                if j.remote.is_some() {
+                    let prog = j.prog.clone();
+                    let (glyph, tip_text) = if paused { ("▶", "Resume") } else { ("⏸", "Pause") };
+                    head = head.child(icon_button(("job-pause", id as usize), glyph, tip_text).on_click(cx.listener(
+                        move |_, _: &ClickEvent, _, cx| {
+                            prog.paused.fetch_xor(true, Ordering::Relaxed);
+                            cx.notify();
+                        },
+                    )));
+                }
+                let prog = j.prog.clone();
+                head = head.child(icon_button(("job-cancel", id as usize), "✕", "Cancel").on_click(
+                    move |_, _, _| {
+                        prog.paused.store(false, Ordering::Relaxed);
+                        prog.cancel.store(true, Ordering::Relaxed);
+                    },
+                ));
+            }
+            let detail = if let Some(err) = &j.error {
+                div().text_color(rgb(0xef4444)).child(err.clone())
+            } else {
+                let mut text = if total > 0 {
+                    format!("{} of {}", format_size(false, done), format_size(false, total))
+                } else {
+                    "Preparing…".to_string()
+                };
+                if paused {
+                    text.push_str(" — Paused");
+                } else if total > 0 && done > 0 && j.remote.is_some() {
+                    let secs = j.started.elapsed().as_secs_f64().max(0.5);
+                    text.push_str(&format!(" — {}/s", format_size(false, (done as f64 / secs) as u64)));
+                }
+                div().text_color(rgb(t.text_dim)).child(text)
             };
-            let prog = j.prog.clone();
             panel = panel.child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(div().flex_1().min_w_0().truncate().child(j.label.clone()))
-                            .child(
-                                div()
-                                    .id(("job-cancel", j.id as usize))
-                                    .flex_none()
-                                    .px_1()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_color(rgb(t.text_dim))
-                                    .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
-                                    .child("✕")
-                                    .on_click(move |_, _, _| prog.cancel.store(true, Ordering::Relaxed)),
-                            ),
-                    )
+                    .child(head)
                     .child(
                         div()
                             .h(px(4.0))
                             .w_full()
                             .rounded_full()
                             .bg(rgb(t.border))
-                            .child(div().h_full().w(relative(frac)).rounded_full().bg(rgb(t.accent))),
+                            .child(
+                                div()
+                                    .h_full()
+                                    .w(relative(frac))
+                                    .rounded_full()
+                                    .bg(rgb(if j.error.is_some() { 0xef4444 } else if paused { t.text_dim } else { t.accent })),
+                            ),
                     )
-                    .child(div().text_color(rgb(t.text_dim)).child(detail)),
+                    .child(detail),
             );
         }
         Some(panel.into_any_element())
+    }
+
+    /// Retry a failed server transfer, continuing partial files.
+    fn retry_remote_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((job, label)) = self.jobs.iter().find(|j| j.id == id).and_then(|j| Some((j.remote.clone()?, j.label.clone()))) else {
+            return;
+        };
+        self.start_remote_job(job, label, Some(id), cx);
     }
 
     /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
@@ -9412,6 +9560,95 @@ impl Shuffle {
                                         this.perform_delete(cx);
                                     })),
                             ),
+                    ),
+            )
+    }
+
+    /// "Trust this server?" — the first connection to a host whose key isn't
+    /// in known_hosts. Trusting records it there (like typing "yes" to ssh).
+    fn render_host_trust(&self, cx: &Context<Self>) -> impl IntoElement {
+        let t = theme();
+        let (server, u) = self.host_trust.as_ref().expect("only when open");
+        let target = if u.port == 22 { u.name.clone() } else { format!("{}:{}", u.name, u.port) };
+        let label = if server.name != u.name { format!("{} ({target})", server.name) } else { target };
+        let button = |id: &'static str, text: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(primary, |d| d.text_color(rgb(0xffffff)).bg(rgb(t.accent)).hover(|s| s.opacity(0.9)))
+                .when(!primary, |d| d.text_color(rgb(t.text)).bg(rgb(t.hover)).hover(|s| s.bg(rgb(t.selected))))
+                .child(text)
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            .occlude()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.host_trust = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(rgb(t.surface))
+                    .border_1()
+                    .border_color(rgb(t.border_strong))
+                    .shadow_lg()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx: &mut App| cx.stop_propagation())
+                    .child(div().text_color(rgb(t.text)).child(format!("Trust “{label}”?")))
+                    .child(
+                        div().text_xs().text_color(rgb(t.text_muted)).child(
+                            "This is the first connection to this server from this Mac. Check that the \
+                             fingerprint below matches the server's (its admin can tell you, or run \
+                             ssh-keygen -lf on its host key) before trusting it.",
+                        ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .p_2()
+                            .rounded_md()
+                            .bg(rgb(t.bg))
+                            .text_xs()
+                            .child(div().text_color(rgb(t.text_dim)).child(u.algorithm.clone()))
+                            .child(div().font_family("Menlo").text_color(rgb(t.text)).child(u.fingerprint.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(button("trust-cancel", "Cancel", false).on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    this.host_trust = None;
+                                    cx.notify();
+                                },
+                            )))
+                            .child(button("trust-ok", "Trust and Connect", true).on_click(cx.listener(
+                                |this, _: &ClickEvent, _, cx| {
+                                    if let Some((server, u)) = this.host_trust.take() {
+                                        ssh::approve_host(&u);
+                                        this.connect_sftp(server, cx);
+                                    }
+                                },
+                            ))),
                     ),
             )
     }
@@ -13148,6 +13385,12 @@ impl Shuffle {
                         // pre-filled so the user can fix the settings and retry.
                         if pane < this.panes.len() && tab_ix < this.panes[pane].tabs.len() {
                             this.close_tab(pane, tab_ix, cx);
+                        }
+                        // A server we haven't seen: ask before trusting it.
+                        if let Some(u) = ssh::parse_unknown_host(&e) {
+                            this.host_trust = Some((server.clone(), u));
+                            cx.notify();
+                            return;
                         }
                         this.remote_error = Some(format!("{}: {e}", server.name));
                         this.edit_server(&server, cx);
@@ -18534,6 +18777,10 @@ impl Render for Shuffle {
         }
         // SFTP error bar (connection / transfer failure).
         if let Some(err) = self.remote_error.clone() {
+            let err = match ssh::parse_unknown_host(&err) {
+                Some(u) => format!("“{}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it.", u.display),
+                None => err,
+            };
             root = root.child(
                 div()
                     .flex_none()
@@ -18590,7 +18837,7 @@ impl Render for Shuffle {
             root = root.child(self.render_terminal_bar(cx));
         }
 
-        if let Some(panel) = self.render_jobs_panel() {
+        if let Some(panel) = self.render_jobs_panel(cx) {
             root = root.child(panel);
         }
         // While a text field is active, take typing through macOS's text
@@ -18622,6 +18869,9 @@ impl Render for Shuffle {
         }
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm_delete(cx));
+        }
+        if self.host_trust.is_some() {
+            root = root.child(self.render_host_trust(cx));
         }
         if self.info_panel.is_some() {
             root = root.child(self.render_info_panel(cx));
@@ -20092,6 +20342,14 @@ struct JobProgress {
     total: AtomicU64,
     done: AtomicU64,
     cancel: AtomicBool,
+    /// Remote transfers only: hold at the next chunk until cleared.
+    paused: AtomicBool,
+}
+
+impl JobProgress {
+    fn add_total(&self, n: u64) {
+        self.total.fetch_add(n, Ordering::Relaxed);
+    }
 }
 
 /// A copy/move in flight, as the progress panel sees it.
@@ -20100,6 +20358,26 @@ struct FileJob {
     label: String,
     started: Instant,
     prog: Arc<JobProgress>,
+    /// A server upload/download (can pause, and be retried after a failure).
+    remote: Option<RemoteJob>,
+    /// Why a remote job stopped; it stays listed with Retry until dismissed.
+    error: Option<String>,
+}
+
+/// What a remote transfer moves, kept so a failed one can be retried and
+/// pick up where it stopped.
+#[derive(Clone)]
+enum RemoteJob {
+    /// Local items into a server folder. `plan` holds the chosen remote
+    /// names once picked, so a retry resumes them instead of picking anew.
+    Upload {
+        server: SftpServer,
+        dir: String,
+        locals: Vec<PathBuf>,
+        plan: Arc<Mutex<Option<Vec<(PathBuf, String)>>>>,
+    },
+    /// One server file to a local path; `open_after` opens it when done.
+    Download { server: SftpServer, remote: String, local: PathBuf, open_after: bool },
 }
 
 /// Fingerprint of an item tree that changes when any entry does: every
@@ -23098,6 +23376,9 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
 
 /// The server's default remote directory (the login home), via `sftp pwd`.
 fn sftp_home(server: &SftpServer, use_system: bool) -> Result<String, String> {
+    if let Some(r) = ssh::home(server, use_system) {
+        return r;
+    }
     let out = sftp_batch(server, "pwd", use_system)?;
     Ok(sftp_pwds(&out).into_iter().next().unwrap_or_else(|| "/".to_string()))
 }
@@ -23140,6 +23421,9 @@ fn find_listing_cmd(path: &str) -> String {
 /// List a remote directory. Uses GNU `find` over ssh where the server has it
 /// (exact names, modified dates, symlinked folders); otherwise sftp's `ls`.
 fn sftp_list(server: &SftpServer, path: &str, use_system: bool) -> Result<Vec<Entry>, String> {
+    if let Some(r) = ssh::list(server, path, use_system) {
+        return r;
+    }
     let known = gnu_find_known(server);
     if known != Some(false) {
         let probe = known.is_none();
@@ -23254,17 +23538,26 @@ fn sftp_list_fallback(server: &SftpServer, path: &str, use_system: bool) -> Resu
 
 /// Create a remote directory.
 fn sftp_mkdir(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::mkdir(server, path, use_system) {
+        return r;
+    }
     sftp_batch(server, &format!("mkdir {}", sftp_quote(path)?), use_system).map(|_| ())
 }
 
 /// Rename/move a remote path (same server).
 fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::rename(server, from, to, use_system) {
+        return r;
+    }
     sftp_batch(server, &format!("rename {} {}", sftp_quote(from)?, sftp_quote(to)?), use_system)
         .map(|_| ())
 }
 
 /// Upload a local file/folder to the remote path `dest` (recursive for folders).
 fn sftp_upload(server: &SftpServer, local: &Path, dest: &str, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::upload(server, local, dest, false, &Arc::new(JobProgress::default()), use_system) {
+        return r;
+    }
     let recurse = if local.is_dir() { "-r " } else { "" };
     let l = sftp_quote(&local.to_string_lossy())?;
     sftp_batch(server, &format!("put {recurse}{l} {}", sftp_quote(dest)?), use_system).map(|_| ())
@@ -23272,6 +23565,9 @@ fn sftp_upload(server: &SftpServer, local: &Path, dest: &str, use_system: bool) 
 
 /// Download a remote file to the local path `local`.
 fn sftp_get(server: &SftpServer, remote: &str, local: &Path, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::download(server, remote, local, false, &Arc::new(JobProgress::default()), use_system) {
+        return r;
+    }
     let l = sftp_quote(&local.to_string_lossy())?;
     sftp_batch(server, &format!("get {} {l}", sftp_quote(remote)?), use_system).map(|_| ())
 }
@@ -23280,6 +23576,9 @@ fn sftp_get(server: &SftpServer, remote: &str, local: &Path, use_system: bool) -
 /// `rm -rf` over ssh; on sftp-only accounts (no shell) it walks the tree with
 /// sftp instead. Never follows a symlink into the folder it points at.
 fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::delete(server, path, use_system) {
+        return r;
+    }
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() || !path.starts_with('/') {
         return Err("Refusing to delete that path.".into());
@@ -23319,6 +23618,9 @@ fn sftp_delete_tree(server: &SftpServer, path: &str, use_system: bool, depth: us
 /// Create an empty remote file by uploading an empty one (works without a
 /// remote shell).
 fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
+    if let Some(r) = ssh::touch(server, path, use_system) {
+        return r;
+    }
     let empty = std::env::temp_dir().join(format!("shuffle-empty-{}", std::process::id()));
     fs::write(&empty, b"").map_err(|e| e.to_string())?;
     let r = sftp_upload(server, &empty, path, use_system);
@@ -24027,6 +24329,57 @@ fn render_pdf_page(path: &Path, page: usize) -> Option<(Arc<RenderImage>, usize)
 
 fn lookup_info(path: &Path) -> Option<FileInfo> {
     INFO_CACHE.with(|c| c.borrow().get(path).cloned())
+}
+
+/// Do a remote transfer job's work on a background thread. With `resume`
+/// (a Retry), finished files are skipped and partial ones continued.
+fn run_remote_job(job: &RemoteJob, resume: bool, prog: &Arc<JobProgress>, use_system: bool) -> Result<(), String> {
+    match job {
+        RemoteJob::Download { server, remote, local, .. } => {
+            if let Some(r) = ssh::download(server, remote, local, resume, prog, use_system) {
+                return r;
+            }
+            // The ssh-command path has no byte progress: report it whole.
+            sftp_get(server, remote, local, use_system)?;
+            let n = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+            prog.add_total(n);
+            prog.done.fetch_add(n, Ordering::Relaxed);
+            Ok(())
+        }
+        RemoteJob::Upload { server, dir, locals, plan } => {
+            // Pick names once (never overwriting: a taken name gets " 2").
+            let planned = match plan.lock().ok().and_then(|p| p.clone()) {
+                Some(p) => p,
+                None => {
+                    let mut taken: HashSet<String> =
+                        sftp_list(server, dir, use_system)?.into_iter().map(|e| e.name).collect();
+                    let mut out = Vec::new();
+                    for local in locals {
+                        let Some(name) = local.file_name().map(|n| n.to_string_lossy().into_owned()) else {
+                            continue;
+                        };
+                        let name = unique_name_among(&name, local.is_dir(), &taken);
+                        out.push((local.clone(), format!("{}/{}", dir.trim_end_matches('/'), name)));
+                        taken.insert(name);
+                    }
+                    if let Ok(mut p) = plan.lock() {
+                        *p = Some(out.clone());
+                    }
+                    out
+                }
+            };
+            for (local, dest) in &planned {
+                if prog.cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                match ssh::upload(server, local, dest, resume, prog, use_system) {
+                    Some(r) => r?,
+                    None => sftp_upload(server, local, dest, use_system)?,
+                }
+            }
+            Ok(())
+        }
+    }
 }
 
 /// A remote file open for editing in a local app (see `edit_remote`).
@@ -28192,8 +28545,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h
         );
         let _ = fs::write(&file, body);
     }
@@ -28343,6 +28696,7 @@ fn load_prefs() -> Prefs {
                     "ssh_use_system" => p.ssh_use_system = on,
                     "ssh_configured" => p.ssh_configured = on,
                     "ssh_config_hosts" => p.ssh_config_hosts = on,
+                    "ssh_native" => p.ssh_native = on,
                     "waterfall" => p.waterfall = on,
                     "show_hidden" => p.show_hidden = on,
                     "settings_in_tab" => p.settings_in_tab = on,
@@ -30668,6 +31022,9 @@ mod tests {
         let mut srv = parse_sftp_url(&target).unwrap();
         srv.key = std::env::var("SHUFFLE_SFTP_KEY").unwrap_or_default();
         let sys = srv.key.is_empty();
+        // SHUFFLE_TEST_CLI=1 exercises the ssh/sftp command path instead.
+        let cli = std::env::var_os("SHUFFLE_TEST_CLI").is_some();
+        ssh::ENABLED.store(!cli, Ordering::Relaxed);
         let names = ["a  b.txt", "photo[1]*?.jpg", "q\"uote's.txt", "back\\slash.txt", "#hash $var.txt", " lead.txt"];
         let local = scratch("sftp-live");
         for n in names {
@@ -30699,6 +31056,27 @@ mod tests {
             sftp_delete(&srv, &format!("{dir}/{}", n.name), sys).unwrap();
         }
         assert!(sftp_list(&srv, &dir, sys).unwrap().is_empty());
+        // Upload jobs never overwrite: the same file twice lands as "x" and "x 2".
+        let job = |locals: Vec<PathBuf>| RemoteJob::Upload {
+            server: srv.clone(),
+            dir: dir.clone(),
+            locals,
+            plan: Arc::new(Mutex::new(None)),
+        };
+        let one = local.join("a  b.txt");
+        for _ in 0..2 {
+            run_remote_job(&job(vec![one.clone()]), false, &Arc::new(JobProgress::default()), sys).unwrap();
+        }
+        let listed: HashSet<String> = sftp_list(&srv, &dir, sys).unwrap().into_iter().map(|e| e.name).collect();
+        assert!(listed.contains("a  b.txt") && listed.contains("a  b 2.txt"), "{listed:?}");
+        for n in ["a  b.txt", "a  b 2.txt"] {
+            sftp_delete(&srv, &format!("{dir}/{n}"), sys).unwrap();
+        }
+        // Unless told to use the ssh commands, all of that ran natively.
+        if !cli {
+            assert!(ssh::active(&srv, sys), "native engine fell back to the ssh command");
+        }
+        ssh::ENABLED.store(true, Ordering::Relaxed);
         // A name with a line break is refused before anything runs.
         assert!(sftp_get(&srv, &format!("{dir}/x\n!touch /tmp/shuffle-pwned"), &local.join("n"), sys).is_err());
         assert!(!Path::new("/tmp/shuffle-pwned").exists());

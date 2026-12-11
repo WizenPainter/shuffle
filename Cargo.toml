@@ -41,6 +41,9 @@ notify = "8"
 futures = "0.3"
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVAsset"] }
 objc2-av-kit = { version = "0.3", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
+russh = "=0.65.4"
+russh-sftp = "=4.0.0"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "process", "time", "sync", "fs"] }
 
 # Ships as a universal binary (arm64 + x86_64) via release.sh so it runs on
 # both Apple Silicon and Intel Macs. Build with a thin release profile while
