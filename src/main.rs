@@ -4832,6 +4832,11 @@ struct Shuffle {
     /// the drag position on every synthesized drag-move — one source of truth,
     /// so the highlight can't flicker between panes.
     drop_hover: Option<(usize, Option<usize>)>,
+    /// Rows being dragged out of a server pane. These never become a macOS
+    /// file drag (their paths aren't files on this Mac); dropping them on a
+    /// local pane or folder downloads them, on a folder of the same server
+    /// moves them there.
+    remote_drag: Option<RemoteDrag>,
     /// Last SFTP error (connection/listing), shown as a banner until cleared.
     remote_error: Option<String>,
     /// Remote files open for editing: local copies watched for saves, which
@@ -5276,6 +5281,7 @@ impl Shuffle {
             pdf_scroll: UniformListScrollHandle::new(),
             hovered: None,
             drop_hover: None,
+            remote_drag: None,
             remote_error: None,
             remote_edits: Vec::new(),
             host_trust: None,
@@ -5799,9 +5805,16 @@ impl Shuffle {
         let path = dir.to_string_lossy().into_owned();
         self.next_load_gen += 1;
         let gen = self.next_load_gen;
-        self.tab_mut(pane).load_gen = gen;
-        // Show a placeholder (empty) immediately; the listing arrives async.
-        self.tab_mut(pane).entries.clear();
+        let same_dir = self.tab(pane).listed.as_deref() == Some(dir.as_path());
+        let tab = self.tab_mut(pane);
+        tab.load_gen = gen;
+        // A new folder shows empty until its listing arrives; a refresh of the
+        // same folder keeps the current rows up meanwhile (no flash).
+        if !same_dir {
+            tab.entries.clear();
+            tab.find_results.clear();
+            tab.listed = None;
+        }
         cx.notify();
         let use_system = prefs().ssh_use_system;
         cx.spawn(async move |this, cx| {
@@ -5829,7 +5842,10 @@ impl Shuffle {
                         this.prewarm_icons(cx);
                     }
                     Err(e) => {
-                        this.tab_mut(pane).entries.clear();
+                        let tab = this.tab_mut(pane);
+                        tab.entries.clear();
+                        tab.find_results.clear();
+                        tab.listed = None;
                         this.remote_error = Some(e);
                     }
                 }
@@ -6163,7 +6179,11 @@ impl Shuffle {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "download".into());
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
-        let local = unique_child(&dest_dir, &name);
+        // Finder-style "name 2.ext" when the name is taken, like uploads.
+        let taken: HashSet<String> = fs::read_dir(&dest_dir)
+            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        let local = dest_dir.join(unique_name_among(&name, false, &taken));
         let remote = remote_path.to_string_lossy().into_owned();
         let label = format!("Downloading “{name}”");
         self.start_remote_job(RemoteJob::Download { server, remote, local, open_after }, label, None, cx);
@@ -6412,6 +6432,92 @@ impl Shuffle {
     }
 
     /// Reload every pane showing `dir` on `server`.
+    /// Drop remote rows (see `remote_drag`): onto a local pane or folder →
+    /// download the files there; onto a folder of the same server → move
+    /// them into it. Anything else is ignored.
+    fn finish_remote_drag(&mut self, d: RemoteDrag, x: f32, y: f32, cx: &mut Context<Self>) {
+        self.drop_hover = None;
+        cx.notify();
+        let Some((pane, row)) = self.compute_drop_hover(x, y) else { return };
+        let tab = self.tab(pane);
+        if tab.search.is_some() || tab.settings {
+            return;
+        }
+        let dest = match row {
+            None => tab.current_dir.clone(),
+            Some(row) => match self.display_row_path(pane, row) {
+                Some(p) => p,
+                None => return,
+            },
+        };
+        match self.tab(pane).remote.clone() {
+            None => {
+                let mut skipped = 0;
+                for (path, is_dir) in d.items {
+                    if is_dir {
+                        skipped += 1;
+                    } else {
+                        self.download_remote(d.pane, path, Some(dest.clone()), false, cx);
+                    }
+                }
+                if skipped > 0 {
+                    self.set_notice("Folders can't be downloaded by dragging yet: drag the files inside them".into(), cx);
+                }
+            }
+            Some(s) if s.display() == d.server.display() => {
+                let moves: Vec<(String, String)> = d
+                    .items
+                    .into_iter()
+                    .filter(|(p, _)| p.parent() != Some(dest.as_path()) && !dest.starts_with(p))
+                    .filter_map(|(p, _)| {
+                        let to = dest.join(p.file_name()?);
+                        Some((p.to_string_lossy().into_owned(), to.to_string_lossy().into_owned()))
+                    })
+                    .collect();
+                if moves.is_empty() {
+                    return;
+                }
+                let use_system = prefs().ssh_use_system;
+                let server = d.server.clone();
+                let src_pane = d.pane;
+                self.run_remote(
+                    pane,
+                    move || {
+                        for (from, to) in &moves {
+                            sftp_rename(&server, from, to, use_system)?;
+                        }
+                        Ok(())
+                    },
+                    cx,
+                );
+                if src_pane != pane && src_pane < self.panes.len() {
+                    self.reload_pane(src_pane, cx);
+                }
+            }
+            Some(_) => self.set_notice("Drag between two servers isn't supported: download, then upload".into(), cx),
+        }
+    }
+
+    /// The path shown at display row `row` of a List pane (".." included).
+    fn display_row_path(&self, pane: usize, row: usize) -> Option<PathBuf> {
+        let tab = self.tab(pane);
+        let find_active = tab.find_query.is_some();
+        let has_parent = !find_active && prefs().show_parent && tab.current_dir.parent().is_some();
+        if has_parent && row == 0 {
+            return tab.current_dir.parent().map(Path::to_path_buf);
+        }
+        let ix = if find_active {
+            *tab.find_results.get(row)?
+        } else {
+            match tab.row_ref(row - usize::from(has_parent))? {
+                RowRef::Entry(ix) => ix,
+                _ => return None,
+            }
+        };
+        let e = tab.entries.get(ix)?;
+        Some(tab.current_dir.join(&e.name))
+    }
+
     fn reload_remote_dir(&mut self, server: &SftpServer, dir: &str, cx: &mut Context<Self>) {
         for p in 0..self.panes.len() {
             let t = self.tab(p);
@@ -14003,7 +14109,8 @@ impl Shuffle {
         if !cx.has_active_drag() {
             TAB_DRAG_LIVE.store(false, Ordering::Relaxed);
         }
-        let next = if cx.has_active_drag() && !TAB_DRAG_LIVE.load(Ordering::Relaxed) {
+        let dragging = (cx.has_active_drag() && !TAB_DRAG_LIVE.load(Ordering::Relaxed)) || self.remote_drag.is_some();
+        let next = if dragging {
             self.compute_drop_hover(x, y)
         } else {
             None
@@ -14114,6 +14221,21 @@ impl Shuffle {
         };
         paths.sort();
 
+        if let Some(server) = self.tab(pane).remote.clone() {
+            let tab = self.tab(pane);
+            let items = paths
+                .into_iter()
+                .map(|p| {
+                    let is_dir = p.file_name().is_some_and(|n| {
+                        tab.entries.iter().any(|e| e.is_dir && Path::new(&e.name).file_name() == Some(n))
+                    });
+                    (p, is_dir)
+                })
+                .collect();
+            self.remote_drag = Some(RemoteDrag { pane, server, items, pos: (x, y) });
+            cx.notify();
+            return;
+        }
         if let Some(view) = ns_view_ptr(window) {
             start_os_file_drag(view, &paths);
         }
@@ -17758,7 +17880,7 @@ impl Shuffle {
                     // gpui's per-element drag hover, so it can't flicker
                     // between the source and destination panes.
                     .when(
-                        cx.has_active_drag() && self.drop_hover == Some((pane, None)),
+                        (cx.has_active_drag() || self.remote_drag.is_some()) && self.drop_hover == Some((pane, None)),
                         |s| s.bg(Theme::alpha(theme().accent, 0x22)),
                     )
                     .on_drop(cx.listener(move |this, drag: &ExternalPaths, _, cx| {
@@ -17943,7 +18065,7 @@ impl Shuffle {
                                     None => continue,
                                 }
                             };
-                            let entry = &tab.entries[entry_ix];
+                            let Some(entry) = tab.entries.get(entry_ix) else { continue };
                             let name = entry.name.clone();
                             let is_dir = entry.is_dir;
                             let entry_size = entry.size;
@@ -18104,7 +18226,7 @@ impl Shuffle {
             .min_h_0()
             // Tracked drop target (see render_list_body) — no flicker.
             .when(
-                cx.has_active_drag() && self.drop_hover == Some((pane, None)),
+                (cx.has_active_drag() || self.remote_drag.is_some()) && self.drop_hover == Some((pane, None)),
                 |s| s.bg(Theme::alpha(theme().accent, 0x22)),
             )
             .on_drop(cx.listener(move |this, drag: &ExternalPaths, _, cx| {
@@ -18133,7 +18255,7 @@ impl Shuffle {
                                 }
                                 let tab = this.tab(pane);
                                 let entry_ix = if find_active { tab.find_results[i] } else { i };
-                                let entry = &tab.entries[entry_ix];
+                                let Some(entry) = tab.entries.get(entry_ix) else { continue };
                                 let name = entry.name.clone();
                                 let is_dir = entry.is_dir;
                                 let target = base_dir.join(&name);
@@ -18738,6 +18860,16 @@ impl Render for Shuffle {
                 // A press-then-move on a file row becomes a native OS drag (so
                 // files can be dropped into Finder or any other app).
                 this.maybe_start_os_drag(x, y, window, cx);
+                if let Some(d) = this.remote_drag.as_mut() {
+                    if ev.pressed_button == Some(MouseButton::Left) {
+                        d.pos = (x, y);
+                    } else {
+                        // Released outside the window: drop nothing.
+                        this.remote_drag = None;
+                        this.drop_hover = None;
+                    }
+                    cx.notify();
+                }
                 this.update_resize(x, cx);
                 this.update_scroll_drag(y, cx);
                 this.update_hbar_drag(x, cx);
@@ -18749,8 +18881,12 @@ impl Render for Shuffle {
             }))
             .on_mouse_up(
                 MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
+                cx.listener(|this, ev: &gpui::MouseUpEvent, _, cx| {
                     this.drag_candidate = None;
+                    if let Some(d) = this.remote_drag.take() {
+                        let (x, y) = (f64::from(ev.position.x) as f32, f64::from(ev.position.y) as f32);
+                        this.finish_remote_drag(d, x, y, cx);
+                    }
                     this.end_resize();
                     this.end_scroll_drag(cx);
                     this.hbar_drag = None;
@@ -18866,6 +19002,28 @@ impl Render for Shuffle {
         }
         if let Some((p, x, y)) = self.sort_menu {
             root = root.child(self.render_sort_menu(p, x, y, cx));
+        }
+        if let Some(d) = &self.remote_drag {
+            let label = match d.items.as_slice() {
+                [(p, _)] => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+                items => format!("{} items", items.len()),
+            };
+            let t = theme();
+            root = root.child(gpui::deferred(
+                anchored().position(point(px(d.pos.0 + 14.0), px(d.pos.1 + 10.0))).child(
+                    div()
+                        .px_2()
+                        .py_1()
+                        .rounded_md()
+                        .bg(rgb(t.surface))
+                        .border_1()
+                        .border_color(rgb(t.border_strong))
+                        .shadow_lg()
+                        .text_sm()
+                        .text_color(rgb(t.text))
+                        .child(label),
+                ),
+            ));
         }
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm_delete(cx));
@@ -22978,6 +23136,16 @@ impl ServerForm {
             CredField::Password => CredField::Name,
         };
     }
+}
+
+/// An in-app drag of remote rows (see `Shuffle::remote_drag`).
+struct RemoteDrag {
+    pane: usize,
+    server: SftpServer,
+    /// (remote path, is folder)
+    items: Vec<(PathBuf, bool)>,
+    /// Pointer position (window coordinates), for the floating label.
+    pos: (f32, f32),
 }
 
 /// The Keychain account name for a server's password.

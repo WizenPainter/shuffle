@@ -588,11 +588,18 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
     if server.use_password {
         let pw = crate::keychain_get_password(server)
             .ok_or_else(|| ConnErr::Fatal("No saved password — edit the server to set it.".into()))?;
-        if h.authenticate_password(user.as_str(), pw.as_str()).await.map_err(fail)?.success() {
-            return Ok(());
-        }
+        let denied = || ConnErr::Fatal("Authentication failed — check the username and password.".into());
+        let kbd = match h.authenticate_password(user.as_str(), pw.as_str()).await.map_err(fail)? {
+            russh::client::AuthResult::Success => return Ok(()),
+            russh::client::AuthResult::Failure { remaining_methods, .. } => {
+                remaining_methods.contains(&russh::MethodKind::KeyboardInteractive)
+            }
+        };
         // Many servers only offer keyboard-interactive: answer each hidden
         // prompt with the password.
+        if !kbd {
+            return Err(denied());
+        }
         use russh::client::KeyboardInteractiveAuthResponse as K;
         let mut resp = h.authenticate_keyboard_interactive_start(user.as_str(), None).await.map_err(fail)?;
         for _ in 0..4 {
@@ -605,7 +612,7 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
                 }
             }
         }
-        return Err(ConnErr::Fatal("Authentication failed — check the username and password.".into()));
+        return Err(denied());
     }
     let rsa_hash = h.best_supported_rsa_hash().await.ok().flatten().flatten();
     // 1. Keys in the agent (unless this server is pinned to one key file).
@@ -1173,6 +1180,166 @@ mod tests {
             delete(&srv, &remote2, false).unwrap().unwrap();
         }
         delete(&srv, &remote, false).unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    /// A throwaway in-process SSH server that only takes a password (or only
+    /// keyboard-interactive), handing the sftp subsystem to macOS's own
+    /// sftp-server.
+    mod pw_server {
+        use russh::server::{Auth, ChannelOpenHandle, Handler, Msg, Response, Session};
+        use russh::{Channel, ChannelId, MethodKind, MethodSet};
+        use std::collections::HashMap;
+        use std::sync::Arc;
+
+        pub const PASSWORD: &str = "c0rrect horse \"battery\"";
+
+        pub struct H {
+            pub kbd: bool,
+            pub chans: HashMap<ChannelId, Channel<Msg>>,
+        }
+
+        impl Handler for H {
+            type Error = russh::Error;
+            async fn auth_password(&mut self, _: &str, pw: &str) -> Result<Auth, Self::Error> {
+                Ok(if !self.kbd && pw == PASSWORD { Auth::Accept } else { Auth::reject() })
+            }
+            async fn auth_keyboard_interactive<'a>(
+                &'a mut self,
+                _: &str,
+                _: &str,
+                response: Option<Response<'a>>,
+            ) -> Result<Auth, Self::Error> {
+                if !self.kbd {
+                    return Ok(Auth::reject());
+                }
+                Ok(match response {
+                    None => Auth::Partial {
+                        name: "".into(),
+                        instructions: "".into(),
+                        prompts: vec![("Password: ".into(), false)].into(),
+                    },
+                    Some(mut r) => match r.next() {
+                        Some(b) if &b[..] == PASSWORD.as_bytes() => Auth::Accept,
+                        _ => Auth::reject(),
+                    },
+                })
+            }
+            async fn channel_open_session(
+                &mut self,
+                channel: Channel<Msg>,
+                reply: ChannelOpenHandle,
+                _: &mut Session,
+            ) -> Result<(), Self::Error> {
+                self.chans.insert(channel.id(), channel);
+                reply.accept().await;
+                Ok(())
+            }
+            async fn subsystem_request(
+                &mut self,
+                id: ChannelId,
+                name: &str,
+                session: &mut Session,
+            ) -> Result<(), Self::Error> {
+                match self.chans.remove(&id) {
+                    Some(ch) if name == "sftp" => {
+                        session.channel_success(id)?;
+                        tokio::spawn(async move {
+                            let mut child = tokio::process::Command::new("/usr/libexec/sftp-server")
+                                .stdin(std::process::Stdio::piped())
+                                .stdout(std::process::Stdio::piped())
+                                .kill_on_drop(true)
+                                .spawn()
+                                .unwrap();
+                            let mut io =
+                                tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
+                            let mut st = ch.into_stream();
+                            let _ = tokio::io::copy_bidirectional(&mut st, &mut io).await;
+                        });
+                    }
+                    _ => session.channel_failure(id)?,
+                }
+                Ok(())
+            }
+        }
+
+        /// Serve on 127.0.0.1 (random port) until the process exits.
+        pub fn start(kbd: bool, key: russh::keys::PrivateKey) -> u16 {
+            let mut methods = MethodSet::empty();
+            methods.push(if kbd { MethodKind::KeyboardInteractive } else { MethodKind::Password });
+            let config = Arc::new(russh::server::Config {
+                methods,
+                keys: vec![key],
+                auth_rejection_time: std::time::Duration::from_millis(10),
+                ..Default::default()
+            });
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            listener.set_nonblocking(true).unwrap();
+            super::RT.spawn(async move {
+                let listener = tokio::net::TcpListener::from_std(listener).unwrap();
+                while let Ok((sock, _)) = listener.accept().await {
+                    let h = H { kbd, chans: HashMap::new() };
+                    if let Ok(s) = russh::server::run_stream(config.clone(), sock, h).await {
+                        tokio::spawn(s);
+                    }
+                }
+            });
+            port
+        }
+    }
+
+    /// Password and keyboard-interactive sign-in with the Keychain password,
+    /// and a clear message when the password is wrong. Writes (then removes)
+    /// two test entries in the login Keychain.
+    ///   cargo test password_auth_live -- --ignored
+    #[test]
+    #[ignore]
+    fn password_auth_live() {
+        let tmp = std::env::temp_dir().join(format!("shuffle-pw-{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let keyfile = tmp.join("hostkey");
+        assert!(Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&keyfile)
+            .status()
+            .unwrap()
+            .success());
+        let key = russh::keys::load_secret_key(&keyfile, None).unwrap();
+        let kh = tmp.join("known_hosts");
+        let saved = std::env::var_os("SHUFFLE_SSH_KNOWN_HOSTS");
+        // SAFETY: tests in this module don't read the env concurrently.
+        unsafe { std::env::set_var("SHUFFLE_SSH_KNOWN_HOSTS", &kh) };
+        reset();
+        let user = std::env::var("USER").unwrap();
+        for kbd in [false, true] {
+            let port = pw_server::start(kbd, key.clone());
+            let mut srv = crate::parse_sftp_url(&format!("{user}@127.0.0.1:{port}")).unwrap();
+            srv.use_password = true;
+            // Unknown host first, then trust it.
+            crate::keychain_set_password(&srv, pw_server::PASSWORD);
+            let err = home(&srv, false).unwrap().unwrap_err();
+            approve_host(&parse_unknown_host(&err).expect("trust prompt"));
+            let h = home(&srv, false).unwrap().expect("signs in with the password");
+            let listed = list(&srv, &h, false).unwrap().expect("lists home");
+            assert!(!listed.is_empty(), "kbd={kbd}");
+            // Wrong password: refused with a readable message, no fallback.
+            reset();
+            crate::keychain_set_password(&srv, "nope");
+            let err = home(&srv, false).unwrap().unwrap_err();
+            assert!(err.contains("Authentication failed"), "kbd={kbd}: {err}");
+            // No password saved at all.
+            crate::keychain_delete_password(&srv);
+            reset();
+            let err = home(&srv, false).unwrap().unwrap_err();
+            assert!(err.contains("No saved password"), "kbd={kbd}: {err}");
+        }
+        reset();
+        match saved {
+            // SAFETY: as above.
+            Some(v) => unsafe { std::env::set_var("SHUFFLE_SSH_KNOWN_HOSTS", v) },
+            None => unsafe { std::env::remove_var("SHUFFLE_SSH_KNOWN_HOSTS") },
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }
