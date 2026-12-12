@@ -4479,6 +4479,13 @@ enum RowRef {
 }
 
 impl Tab {
+    /// The subfolder this tab just came up from: the previous history entry,
+    /// when it lies directly inside the current folder.
+    fn came_up_from(&self) -> Option<&Path> {
+        let previous = self.history.get(self.hist_pos.checked_sub(1)?)?;
+        (previous.parent() == Some(self.current_dir.as_path())).then_some(previous.as_path())
+    }
+
     /// Sort `entries` by this tab's criterion, then (if grouping is on) stable-
     /// group them by kind and rebuild the section boundaries.
     fn resort(&mut self) {
@@ -4882,6 +4889,49 @@ impl Render for TabDragPreview {
     }
 }
 
+/// How far (px) a two-finger stroke must move sideways to count as a swipe.
+const SWIPE_DISTANCE: f32 = 80.0;
+
+/// Which way the fingers moved in a two-finger swipe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Swipe {
+    Left,
+    Right,
+}
+
+/// Recognises a two-finger swipe on the trackpad from its scroll events
+/// (macOS sends "swipe between pages" as plain scrolling, not as a swipe
+/// gesture). Mouse wheels have no Started phase and never count, nor does
+/// the momentum after the fingers lift.
+#[derive(Default)]
+struct SwipeTracker {
+    active: bool,
+    fired: bool,
+    dx: f32,
+    dy: f32,
+}
+
+impl SwipeTracker {
+    /// Feed one scroll event; a direction exactly once per gesture, when it
+    /// has become a swipe (mostly sideways, at least `SWIPE_DISTANCE`). A
+    /// positive scroll delta is the fingers moving left (with natural
+    /// scrolling, macOS's default).
+    fn feed(&mut self, phase: gpui::TouchPhase, dx: f32, dy: f32) -> Option<Swipe> {
+        match phase {
+            gpui::TouchPhase::Started => *self = SwipeTracker { active: true, ..Default::default() },
+            gpui::TouchPhase::Ended => self.active = false,
+            gpui::TouchPhase::Moved if self.active && !self.fired => {
+                self.dx += dx;
+                self.dy += dy;
+                self.fired = self.dx.abs() >= SWIPE_DISTANCE && self.dx.abs() >= 2.0 * self.dy.abs();
+                return self.fired.then(|| if self.dx > 0.0 { Swipe::Left } else { Swipe::Right });
+            }
+            gpui::TouchPhase::Moved => {}
+        }
+        None
+    }
+}
+
 /// The root view: a workspace of one or two side-by-side panes.
 struct Shuffle {
     panes: Vec<Pane>,
@@ -5062,6 +5112,8 @@ struct Shuffle {
     /// copied the path; the generation lets a stale timer leave a newer one be.
     title_copied: bool,
     title_copied_gen: u64,
+    /// The trackpad stroke in progress, watched for swipes (up / back down).
+    swipe: SwipeTracker,
     /// Bumped per Sync Now; the running sync watch stops when it's stale.
     cloud_sync_gen: u64,
     /// Background copies/moves in flight (the progress panel).
@@ -5480,6 +5532,7 @@ impl Shuffle {
             status_flash_gen: 0,
             title_copied: false,
             title_copied_gen: 0,
+            swipe: SwipeTracker::default(),
             cloud_sync_gen: 0,
             jobs: Vec::new(),
             next_job_id: 0,
@@ -11904,13 +11957,7 @@ impl Shuffle {
                     self.copy_items(dest, srcs, cx);
                 }
             }
-            KeyAction::GoParent => {
-                if let Some(parent) = self.tab(pane).current_dir.parent().map(Path::to_path_buf) {
-                    let from = self.tab(pane).current_dir.clone();
-                    self.navigate_in(pane, parent, cx);
-                    self.reveal_in_pane(pane, from, cx);
-                }
-            }
+            KeyAction::GoParent => self.go_parent(pane, cx),
             KeyAction::OpenNewTab => {
                 if let Some(p) = anchor.filter(|p| p.is_dir()) {
                     self.new_tab_in(pane, cx);
@@ -12952,6 +12999,35 @@ impl Shuffle {
     /// Navigate the active pane (used by the palette).
     fn navigate_to(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
         self.navigate_in(self.active_pane, dir, cx);
+    }
+
+    /// Watch the trackpad for two-finger swipes over `pane`: left goes up a
+    /// folder, right goes back down into the subfolder we came up from (if
+    /// any). A list scrolled sideways keeps the swipe for itself until it is
+    /// back at its left edge.
+    fn track_swipe(&mut self, pane: usize, ev: &ScrollWheelEvent, window: &Window, cx: &mut Context<Self>) {
+        let delta = ev.delta.pixel_delta(window.line_height());
+        let Some(swipe) = self.swipe.feed(ev.touch_phase, f32::from(delta.x), f32::from(delta.y)) else {
+            return;
+        };
+        if f32::from(self.tab(pane).h_scroll.offset().x) < 0.0 {
+            return;
+        }
+        self.active_pane = pane;
+        match swipe {
+            Swipe::Left => self.go_parent(pane, cx),
+            Swipe::Right if self.tab(pane).came_up_from().is_some() => self.go_back(pane, cx),
+            Swipe::Right => {}
+        }
+    }
+
+    /// Go up to the parent folder, with the folder we came from selected.
+    fn go_parent(&mut self, pane: usize, cx: &mut Context<Self>) {
+        if let Some(parent) = self.tab(pane).current_dir.parent().map(Path::to_path_buf) {
+            let from = self.tab(pane).current_dir.clone();
+            self.navigate_in(pane, parent, cx);
+            self.reveal_in_pane(pane, from, cx);
+        }
     }
 
     /// Go to the previous directory in a pane's history (the back arrow).
@@ -18015,6 +18091,11 @@ impl Shuffle {
                     .flex_col()
                     .flex_1()
                     .min_h_0()
+                    // Two-finger swipes: up a folder and back down (scroll
+                    // events from every view bubble up to here).
+                    .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, window, cx| {
+                        this.track_swipe(pane, ev, window, cx);
+                    }))
                     .child(body)
                     .children(self.rename_error_pill(pane))
                     .child(self.render_filter_box(pane, cx)),
@@ -31488,5 +31569,50 @@ mod tests {
         let check = remote.replace("cd ", "printf '%s' ").replace(" && exec \"$SHELL\" -l", "");
         let out = Command::new("sh").arg("-c").arg(&check).output().unwrap();
         assert_eq!(String::from_utf8(out.stdout).unwrap(), dir);
+    }
+
+    #[test]
+    fn a_two_finger_swipe_fires_once_per_gesture() {
+        use gpui::TouchPhase::{Ended, Moved, Started};
+        let mut swipe = SwipeTracker::default();
+        assert_eq!(swipe.feed(Started, 0.0, 0.0), None);
+        assert_eq!(swipe.feed(Moved, 50.0, 5.0), None);
+        assert_eq!(swipe.feed(Moved, 40.0, 5.0), Some(Swipe::Left)); // 90 px sideways
+        assert_eq!(swipe.feed(Moved, 100.0, 0.0), None); // same gesture: only once
+        assert_eq!(swipe.feed(Ended, 0.0, 0.0), None);
+        assert_eq!(swipe.feed(Moved, 200.0, 0.0), None); // momentum after lifting the fingers
+    }
+
+    #[test]
+    fn mostly_vertical_strokes_and_wheel_scrolls_do_not_fire() {
+        use gpui::TouchPhase::{Moved, Started};
+        let mut swipe = SwipeTracker::default();
+        assert_eq!(swipe.feed(Moved, 300.0, 0.0), None); // a mouse wheel has no Started phase
+        swipe.feed(Started, 0.0, 0.0);
+        assert_eq!(swipe.feed(Moved, 100.0, 80.0), None); // diagonal, mostly scrolling
+    }
+
+    #[test]
+    fn a_tab_knows_the_subfolder_it_came_up_from() {
+        let mut tab = Tab::new(PathBuf::from("/a/b/c"));
+        tab.history = vec!["/a/b/c".into(), "/a/b".into()];
+        tab.hist_pos = 1;
+        tab.current_dir = "/a/b".into();
+        assert_eq!(tab.came_up_from(), Some(Path::new("/a/b/c")));
+        tab.history = vec!["/x/y".into(), "/a/b".into()]; // jumped here, not up
+        assert_eq!(tab.came_up_from(), None);
+        tab.hist_pos = 0;
+        tab.current_dir = "/x/y".into();
+        assert_eq!(tab.came_up_from(), None); // nothing before
+    }
+
+    #[test]
+    fn swipes_report_their_direction() {
+        use gpui::TouchPhase::{Moved, Started};
+        let mut swipe = SwipeTracker::default();
+        swipe.feed(Started, 0.0, 0.0);
+        assert_eq!(swipe.feed(Moved, -90.0, 0.0), Some(Swipe::Right));
+        swipe.feed(Started, 0.0, 0.0);
+        assert_eq!(swipe.feed(Moved, 90.0, 0.0), Some(Swipe::Left));
     }
 }
