@@ -43,6 +43,11 @@ use objc2_app_kit::{
 use objc2_foundation::{NSData, NSFileManager, NSObject, NSString, NSURL};
 use rayon::prelude::*;
 
+mod remote;
+use remote::*;
+mod mtp;
+use mtp::*;
+
 const RECENTS_CAP: usize = 12;
 
 // Menu-bar actions. About/OpenSettings/Quit are app-level; the rest are dispatched to
@@ -631,8 +636,17 @@ fn palette_alpha() -> u32 {
     pct * 255 / 100
 }
 
+/// `Prefs::ssh_use_system`, readable from background threads (prefs() is
+/// per-thread), for remote operations that run off the main thread.
+static SSH_USE_SYSTEM: AtomicBool = AtomicBool::new(true);
+
+fn ssh_use_system() -> bool {
+    SSH_USE_SYSTEM.load(Ordering::Relaxed)
+}
+
 fn set_active_prefs(p: Prefs) {
     ssh::ENABLED.store(p.ssh_native, Ordering::Relaxed);
+    SSH_USE_SYSTEM.store(p.ssh_use_system, Ordering::Relaxed);
     set_ui_scale(p.ui_scale);
     ACTIVE_PREFS.with(|c| *c.borrow_mut() = p);
 }
@@ -4722,7 +4736,7 @@ struct Tab {
     col_sigs: HashMap<PathBuf, DirSig>,
     /// When `Some`, this tab browses a remote SFTP server; `current_dir` is a
     /// remote absolute path on that host. `None` = a normal local tab.
-    remote: Option<SftpServer>,
+    remote: Option<Remote>,
     /// When `Some`, this tab lists the results of that search (opened with
     /// ⇧↩ in the palette) instead of a folder: `current_dir` is `/` and each
     /// entry's name is its path below it.
@@ -4776,6 +4790,67 @@ impl Tab {
             search: None,
         }
     }
+
+    /// The Mac folder this tab shows, for the sidebar to highlight. A remote
+    /// tab's paths are on the server or phone, so they match no sidebar row.
+    fn sidebar_folder(&self) -> Option<&Path> {
+        self.remote.is_none().then_some(self.current_dir.as_path())
+    }
+
+    /// Whether `path` is a folder: from the listing in a phone or server tab
+    /// (the Mac can't stat remote paths), from the disk otherwise.
+    fn is_folder(&self, path: &Path) -> bool {
+        if self.remote.is_none() {
+            return path.is_dir();
+        }
+        self.entries.iter().any(|e| e.is_dir && self.current_dir.join(&e.name) == path)
+    }
+
+    /// Turn a phone or server tab into a Mac tab showing `dir`: a fresh start
+    /// (the remote's paths mean nothing here), keeping the view and sort order.
+    fn leave_remote(&mut self, dir: PathBuf) {
+        let mut local = Tab::new(dir);
+        local.view = self.view;
+        local.sort_key = self.sort_key;
+        local.sort_asc = self.sort_asc;
+        *self = local;
+    }
+}
+
+/// Where a paste's items come from, and so what it does.
+#[derive(PartialEq)]
+enum PasteSource {
+    /// Mac files on the clipboard into a Mac folder: the usual copy or move.
+    Mac(Vec<PathBuf>),
+    /// Mac files on the clipboard into a phone or server folder.
+    Upload(Vec<PathBuf>),
+    /// Items copied in a remote tab, into a Mac folder.
+    Download(Remote, Vec<PathBuf>),
+    /// Items copied in a remote tab, into a remote folder: not supported.
+    RemoteToRemote,
+    Nothing,
+}
+
+/// What a paste into a remote (`into_remote`) or Mac folder takes. Mac files
+/// on the clipboard win over items copied in a remote tab, since copying in
+/// Finder afterwards replaces them; copying in a remote tab empties the
+/// clipboard for that reason.
+fn paste_source(into_remote: bool, mac_files: Vec<PathBuf>, remote_copied: Option<&RemoteItems>) -> PasteSource {
+    match (mac_files.is_empty(), remote_copied, into_remote) {
+        (false, _, false) => PasteSource::Mac(mac_files),
+        (false, _, true) => PasteSource::Upload(mac_files),
+        (true, Some(items), false) => PasteSource::Download(items.remote.clone(), items.paths.clone()),
+        (true, Some(_), true) => PasteSource::RemoteToRemote,
+        (true, None, _) => PasteSource::Nothing,
+    }
+}
+
+/// Items picked up (dragged or copied) in a phone or server tab. Their paths
+/// don't exist on the Mac, so they are fetched from `remote`, wherever its
+/// tab is by then.
+struct RemoteItems {
+    remote: Remote,
+    paths: Vec<PathBuf>,
 }
 
 /// A pane: a column in the canvas holding a stack of tabs.
@@ -5025,6 +5100,8 @@ struct Shuffle {
     /// A left-press on a draggable row: (pane, path, press position). Promoted to
     /// a native OS drag once the cursor moves past a small threshold.
     drag_candidate: Option<(usize, PathBuf, (f32, f32))>,
+    /// Items last copied (⌘C) in a phone or server tab.
+    remote_copied: Option<RemoteItems>,
     /// Open "Connect to Server" dialog: the URL being typed (None = closed).
     server_dialog: Option<ServerForm>,
     /// First-run SSH prompt (choose ~/.ssh vs. credentials) — shown once.
@@ -5081,6 +5158,8 @@ struct Shuffle {
     remote_edits: Vec<RemoteEdit>,
     /// A server whose host key is new: asking whether to trust it.
     host_trust: Option<(SftpServer, ssh::UnknownHost)>,
+    /// Android phones (MTP) plugged in over USB, listed under Devices.
+    phones: Vec<MtpPhone>,
     /// Waterfall sidebar tree: which folders are expanded, their cached child
     /// subfolders, and which are being loaded (to avoid duplicate reads).
     waterfall_expanded: HashSet<PathBuf>,
@@ -5301,6 +5380,25 @@ impl Shuffle {
             }
         })
         .detach();
+        // Phones come and go over USB without touching /Volumes. Listing USB
+        // devices reads the IOKit registry only; no session is opened. As often
+        // as the sidebar rescans drives.
+        cx.spawn(async move |this, cx| {
+            loop {
+                let phones = cx.background_spawn(async { mtp_phones() }).await;
+                let changed = this.update(cx, |this, cx| {
+                    if this.phones != phones {
+                        this.phones = phones;
+                        cx.notify();
+                    }
+                });
+                if changed.is_err() {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_secs(2)).await;
+            }
+        })
+        .detach();
         // Fallback for what FSEvents can't see — network mounts, cloud folders
         // (providers add files without events), anything that failed to watch:
         // poll each such pane directory — and in Column view every open column
@@ -5498,6 +5596,7 @@ impl Shuffle {
             watch_dirs: Vec::new(),
             marquee: None,
             drag_candidate: None,
+            remote_copied: None,
             server_dialog: None,
             ssh_ask: false,
             server_history: read_string_list("servers.txt"),
@@ -5525,6 +5624,7 @@ impl Shuffle {
             remote_error: None,
             remote_edits: Vec::new(),
             host_trust: None,
+            phones: Vec::new(),
             waterfall_expanded: HashSet::new(),
             waterfall_children: HashMap::new(),
             waterfall_pending: HashSet::new(),
@@ -5588,7 +5688,10 @@ impl Shuffle {
     /// The window title: the active tab's folder path (none on a Settings tab).
     fn title_text(&self) -> Option<String> {
         let tab = self.active_tab();
-        (!tab.settings).then(|| title_path(&tab.current_dir, tab.remote.as_ref()))
+        (!tab.settings).then(|| match &tab.remote {
+            Some(Remote::Mtp(phone)) => format!("{}: {}", phone.name, tab.current_dir.display()),
+            r => title_path(&tab.current_dir, r.as_ref().and_then(Remote::sftp)),
+        })
     }
 
     // ----- right-click context menu -----
@@ -6057,7 +6160,7 @@ impl Shuffle {
     /// Load a remote SFTP directory listing on a background thread, then swap
     /// it in if the tab is still on that path.
     fn reload_remote_pane(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let dir = self.tab(pane).current_dir.clone();
@@ -6075,12 +6178,11 @@ impl Shuffle {
             tab.listed = None;
         }
         cx.notify();
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let p = path.clone();
             let result = cx
-                .background_spawn(async move { sftp_list(&s, &p, use_system) })
+                .background_spawn(async move { remote.list(&p) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if pane >= this.panes.len()
@@ -6158,23 +6260,22 @@ impl Shuffle {
     /// Make a new folder (or empty file) on the remote server; the new item is
     /// selected when the listing refreshes (press Enter to rename it).
     fn new_remote_item(&mut self, pane: usize, is_dir: bool, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let base = if is_dir { "untitled folder" } else { "untitled file" };
         let name = self.unique_remote_name(pane, base);
         let path = self.tab(pane).current_dir.join(&name);
         let remote_path = path.to_string_lossy().into_owned();
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let rp = remote_path.clone();
             let r = cx
                 .background_spawn(async move {
                     if is_dir {
-                        sftp_mkdir(&s, &rp, use_system)
+                        remote.make_folder(&rp)
                     } else {
-                        sftp_touch(&s, &rp, use_system)
+                        remote.make_file(&rp)
                     }
                 })
                 .await;
@@ -6201,14 +6302,27 @@ impl Shuffle {
 
     /// Upload local file(s) into a remote directory on `pane`.
     fn upload_to_remote(&mut self, pane: usize, remote_dir: PathBuf, locals: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
-        let _ = pane;
         let dir = remote_dir.to_string_lossy().into_owned();
-        let label = format!("Uploading {} to {}", items_label(locals.len()), server.name);
-        let job = RemoteJob::Upload { server, dir, locals, plan: Arc::new(Mutex::new(None)) };
-        self.start_remote_job(job, label, None, cx);
+        if let Remote::Sftp(server) = remote.clone() {
+            let label = format!("Uploading {} to {}", items_label(locals.len()), server.name);
+            let job = RemoteJob::Upload { server, dir, locals, plan: Arc::new(Mutex::new(None)) };
+            self.start_remote_job(job, label, None, cx);
+            return;
+        }
+        let remote = remote.for_connect();
+        self.run_remote(
+            pane,
+            move || {
+                for local in &locals {
+                    remote.upload(local, &dir)?;
+                }
+                Ok(())
+            },
+            cx,
+        );
     }
 
     /// Re-apply this tab's sort criterion to its entries.
@@ -6430,7 +6544,7 @@ impl Shuffle {
         open_after: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(server) = self.tab(pane).remote.clone() else {
+        let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
         let name = remote_path
@@ -6439,13 +6553,82 @@ impl Shuffle {
             .unwrap_or_else(|| "download".into());
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
         // Finder-style "name 2.ext" when the name is taken, like uploads.
-        let taken: HashSet<String> = fs::read_dir(&dest_dir)
-            .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
-            .unwrap_or_default();
+        let taken = names_in(&dest_dir);
         let local = dest_dir.join(unique_name_among(&name, false, &taken));
-        let remote = remote_path.to_string_lossy().into_owned();
-        let label = format!("Downloading “{name}”");
-        self.start_remote_job(RemoteJob::Download { server, remote, local, open_after }, label, None, cx);
+        if let Remote::Sftp(server) = remote.clone() {
+            let remote = remote_path.to_string_lossy().into_owned();
+            let label = format!("Downloading “{name}”");
+            self.start_remote_job(RemoteJob::Download { server, remote, local, open_after }, label, None, cx);
+            return;
+        }
+        let path = remote_path.to_string_lossy().into_owned();
+        let remote = remote.for_connect();
+        cx.spawn(async move |this, cx| {
+            let l = local.clone();
+            let result = cx
+                .background_spawn(async move {
+                    let _ = fs::create_dir_all(l.parent().unwrap_or(&l));
+                    remote.download(&path, &l).map(|_| l)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(local) => {
+                        this.remote_error = None;
+                        if open_after {
+                            let _ = Command::new("open").arg(&local).spawn();
+                        }
+                    }
+                    Err(e) => this.remote_error = Some(format!("Download failed: {e}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Copy items on `remote` (files or, from a phone, whole folders) into
+    /// the local folder `dest`, keeping both when a name is taken there. The
+    /// folder watcher refreshes whichever pane shows `dest`.
+    fn download_remote_into(&mut self, remote: Remote, paths: Vec<PathBuf>, dest: PathBuf, cx: &mut Context<Self>) {
+        if paths.is_empty() {
+            return;
+        }
+        // Servers: one transfer per file, with progress, pause and resume.
+        if let Remote::Sftp(server) = &remote {
+            let mut taken = names_in(&dest);
+            for p in paths {
+                let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let unique = unique_name_among(&name, false, &taken);
+                taken.insert(unique.clone());
+                let job = RemoteJob::Download {
+                    server: server.clone(),
+                    remote: p.to_string_lossy().into_owned(),
+                    local: dest.join(unique),
+                    open_after: false,
+                };
+                self.start_remote_job(job, format!("Downloading “{name}”"), None, cx);
+            }
+            return;
+        }
+        let remote = remote.for_connect();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_spawn(async move {
+                    for p in &paths {
+                        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                        let local = dest.join(unique_name_among(&name, false, &names_in(&dest)));
+                        remote.download(&p.to_string_lossy(), &local)?;
+                    }
+                    Ok::<(), String>(())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.remote_error = result.err().map(|e| format!("Download failed: {e}"));
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Ask to move the current selection (or the focused item) to Trash.
@@ -6474,15 +6657,14 @@ impl Shuffle {
                 tab.selection.clear();
                 tab.anchor = None;
             }
-            if let Some(server) = self.tab(pane).remote.clone() {
-                let use_system = prefs().ssh_use_system;
+            if let Some(remote) = self.tab(pane).remote.as_ref().map(Remote::for_connect) {
                 let remote_paths: Vec<String> =
                     paths.iter().map(|p| p.to_string_lossy().into_owned()).collect();
                 self.run_remote(
                     pane,
                     move || {
                         for rp in &remote_paths {
-                            sftp_delete(&server, rp, use_system)?;
+                            remote.delete(rp)?;
                         }
                         Ok(())
                     },
@@ -6707,7 +6889,6 @@ impl Shuffle {
         .detach();
     }
 
-    /// Reload every pane showing `dir` on `server`.
     /// Drop remote rows (see `remote_drag`): onto a local pane or folder →
     /// download the files there; onto a folder of the same server → move
     /// them into it. Anything else is ignored.
@@ -6727,6 +6908,11 @@ impl Shuffle {
             },
         };
         match self.tab(pane).remote.clone() {
+            // A phone copies whole folders.
+            None if matches!(d.remote, Remote::Mtp(_)) => {
+                let paths = d.items.into_iter().map(|(p, _)| p).collect();
+                self.download_remote_into(d.remote, paths, dest, cx);
+            }
             None => {
                 let mut skipped = 0;
                 for (path, is_dir) in d.items {
@@ -6740,7 +6926,7 @@ impl Shuffle {
                     self.set_notice("Folders can't be downloaded by dragging yet: drag the files inside them".into(), cx);
                 }
             }
-            Some(s) if s.display() == d.server.display() => {
+            Some(r) if r.display() == d.remote.display() => {
                 let moves: Vec<(String, String)> = d
                     .items
                     .into_iter()
@@ -6753,14 +6939,13 @@ impl Shuffle {
                 if moves.is_empty() {
                     return;
                 }
-                let use_system = prefs().ssh_use_system;
-                let server = d.server.clone();
+                let remote = d.remote.for_connect();
                 let src_pane = d.pane;
                 self.run_remote(
                     pane,
                     move || {
                         for (from, to) in &moves {
-                            sftp_rename(&server, from, to, use_system)?;
+                            remote.rename(from, to)?;
                         }
                         Ok(())
                     },
@@ -6770,7 +6955,7 @@ impl Shuffle {
                     self.reload_pane(src_pane, cx);
                 }
             }
-            Some(_) => self.set_notice("Drag between two servers isn't supported: download, then upload".into(), cx),
+            Some(_) => self.set_notice("Drag between two servers or phones isn't supported: download, then upload".into(), cx),
         }
     }
 
@@ -6794,6 +6979,7 @@ impl Shuffle {
         Some(tab.current_dir.join(&e.name))
     }
 
+    /// Reload every pane showing `dir` on `server`.
     fn reload_remote_dir(&mut self, server: &SftpServer, dir: &str, cx: &mut Context<Self>) {
         for p in 0..self.panes.len() {
             let t = self.tab(p);
@@ -8002,14 +8188,13 @@ impl Shuffle {
                         return;
                     }
                     // Remote rename runs over SFTP on a background thread.
-                    if let Some(server) = self.tab(r.pane).remote.clone() {
-                        let use_system = prefs().ssh_use_system;
+                    if let Some(remote) = self.tab(r.pane).remote.as_ref().map(Remote::for_connect) {
                         let from = r.path.to_string_lossy().into_owned();
                         let to = dest.to_string_lossy().into_owned();
                         let pane = r.pane;
                         self.run_remote(
                             pane,
-                            move || sftp_rename(&server, &from, &to, use_system),
+                            move || remote.rename(&from, &to),
                             cx,
                         );
                         cx.notify();
@@ -9177,10 +9362,12 @@ impl Shuffle {
         nodes
     }
 
-    /// The right-click menu for a remote (SFTP) tab: only actions that work
-    /// over the network.
+    /// The right-click menu for a remote tab (SFTP server or phone): only
+    /// actions that work there.
     fn menu_nodes_remote(&self, pane: usize, target: Option<(PathBuf, bool)>) -> Vec<MenuNode> {
         let mut nodes: Vec<MenuNode> = Vec::new();
+        // Phone downloads copy folders whole (DCIM, a camera folder); SFTP's only files.
+        let on_phone = matches!(self.tab(pane).remote, Some(Remote::Mtp(_)));
         if let Some((path, is_dir)) = target {
             let p = path.clone();
             let label = if is_dir { "Open" } else { "Open (Download)" };
@@ -9188,12 +9375,14 @@ impl Shuffle {
                 this.close_context_menu(cx);
                 this.open_path(pane, p.clone(), is_dir, cx);
             }));
-            if !is_dir {
+            if !is_dir && !on_phone {
                 let p = path.clone();
                 nodes.push(mi("Edit (Saves Back to Server)", move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.edit_remote(pane, p.clone(), cx);
                 }));
+            }
+            if !is_dir || on_phone {
                 let p = path.clone();
                 nodes.push(mi("Download to Downloads", move |this, _, cx| {
                     this.close_context_menu(cx);
@@ -9219,7 +9408,8 @@ impl Shuffle {
             }));
             nodes.push(MenuNode::Sep);
             let p = path.clone();
-            nodes.push(mi_danger("Delete from Server", Some("⌫"), move |this, _, cx| {
+            let delete_label = if on_phone { "Delete from Phone" } else { "Delete from Server" };
+            nodes.push(mi_danger(delete_label, Some("⌫"), move |this, _, cx| {
                 this.close_context_menu(cx);
                 this.confirm_delete = Some((pane, vec![p.clone()]));
                 this.delete_permanent = false;
@@ -9235,12 +9425,14 @@ impl Shuffle {
             this.close_context_menu(cx);
             this.new_file(pane, window, cx);
         }));
-        nodes.push(MenuNode::Sep);
-        let here = self.tab(pane).current_dir.clone();
-        nodes.push(mi("Open in Terminal", move |this, _, cx| {
-            this.close_context_menu(cx);
-            this.remote_terminal(pane, here.clone(), cx);
-        }));
+        if !on_phone {
+            nodes.push(MenuNode::Sep);
+            let here = self.tab(pane).current_dir.clone();
+            nodes.push(mi("Open in Terminal", move |this, _, cx| {
+                this.close_context_menu(cx);
+                this.remote_terminal(pane, here.clone(), cx);
+            }));
+        }
         nodes
     }
 
@@ -9248,7 +9440,7 @@ impl Shuffle {
     /// already `cd`'d into `dir`. Reuses the pane's connection when it's up;
     /// otherwise ssh asks for any password right in the terminal.
     fn remote_terminal(&mut self, pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else { return };
+        let Some(server) = self.tab(pane).remote.as_ref().and_then(Remote::sftp).cloned() else { return };
         let opened = remote_terminal_script(&server, &dir.to_string_lossy(), prefs().ssh_use_system)
             .and_then(|script| Command::new("open").arg(&script).spawn().map(|_| ()).map_err(|e| e.to_string()));
         if let Err(e) = opened {
@@ -9260,7 +9452,7 @@ impl Shuffle {
     /// Download a remote file to a private temp copy, open it in its default
     /// app, and upload it back to the same path every time it's saved.
     fn edit_remote(&mut self, pane: usize, remote_path: PathBuf, cx: &mut Context<Self>) {
-        let Some(server) = self.tab(pane).remote.clone() else { return };
+        let Some(server) = self.tab(pane).remote.as_ref().and_then(Remote::sftp).cloned() else { return };
         let remote = remote_path.to_string_lossy().into_owned();
         // Already open: just bring it up again.
         if let Some(e) = self
@@ -12026,7 +12218,7 @@ impl Shuffle {
             }
             KeyAction::Open => {
                 if let Some(p) = anchor {
-                    let is_dir = p.is_dir();
+                    let is_dir = self.tab(pane).is_folder(&p);
                     self.open_path(pane, p, is_dir, cx);
                 }
             }
@@ -12070,7 +12262,20 @@ impl Shuffle {
             }
             KeyAction::CopyFiles | KeyAction::CutFiles => {
                 let targets = self.action_targets(pane);
-                if !targets.is_empty() && self.tab(pane).remote.is_none() {
+                if let (Some(remote), false) = (self.tab(pane).remote.clone(), targets.is_empty()) {
+                    if action == KeyAction::CutFiles {
+                        self.set_notice("Cut works on the Mac only — copy, paste, then delete".into(), cx);
+                        return;
+                    }
+                    // Phone paths mean nothing to Finder: Shuffle keeps them, and
+                    // the emptied clipboard lets a later Finder copy take over.
+                    copy_files_to_pasteboard(&[]);
+                    self.clipboard_cut = None;
+                    let n = targets.len();
+                    self.remote_copied = Some(RemoteItems { remote, paths: targets });
+                    self.set_notice(format!("Copied {} — paste in a Mac folder", items_label(n)), cx);
+                } else if !targets.is_empty() && self.tab(pane).remote.is_none() {
+                    self.remote_copied = None;
                     copy_files_to_pasteboard(&targets);
                     let cut = action == KeyAction::CutFiles;
                     let n = targets.len();
@@ -12093,6 +12298,16 @@ impl Shuffle {
                     return;
                 }
                 let dest = self.paste_destination(pane);
+                let into_remote = self.tab(pane).remote.is_some();
+                let srcs = match paste_source(into_remote, pasteboard_file_paths(), self.remote_copied.as_ref()) {
+                    PasteSource::Mac(srcs) => srcs,
+                    PasteSource::Upload(srcs) => return self.upload_to_remote(pane, dest, srcs, cx),
+                    PasteSource::Download(remote, paths) => return self.download_remote_into(remote, paths, dest, cx),
+                    PasteSource::RemoteToRemote => {
+                        return self.set_notice("Paste these in a Mac folder — not from one phone or server to another".into(), cx);
+                    }
+                    PasteSource::Nothing => return self.set_notice("Nothing to paste".into(), cx),
+                };
                 // A paste after ⌘X (same items still on the pasteboard), or
                 // ⌥⌘V, moves; otherwise it copies.
                 let was_cut = self.clipboard_cut.as_ref().is_some_and(|c| {
@@ -13161,7 +13376,18 @@ impl Shuffle {
 
     /// Navigate the active pane (used by the palette).
     fn navigate_to(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        self.navigate_in(self.active_pane, dir, cx);
+        let pane = self.active_pane;
+        // `dir` is a Mac folder (sidebar, toolbar, palette): a phone or server
+        // tab would look for it on the remote, so it becomes a Mac tab instead.
+        if self.tab(pane).remote.is_some() {
+            if dir.is_dir() {
+                self.tab_mut(pane).leave_remote(dir);
+                self.remote_error = None;
+                self.reload_pane(pane, cx);
+            }
+            return;
+        }
+        self.navigate_in(pane, dir, cx);
     }
 
     /// Watch the trackpad for two-finger swipes over `pane`: left goes up a
@@ -13864,13 +14090,31 @@ impl Shuffle {
         self.reload_pane(pane, cx);
     }
 
+    /// Open a phone's storages in a new tab of the active pane. The listing
+    /// opens the MTP session; a locked phone shows its error in the banner.
+    fn open_phone(&mut self, phone: MtpPhone, cx: &mut Context<Self>) {
+        let pane = self.active_pane;
+        let mut tab = Tab::new(home_dir()); // temporary local dir; replaced below
+        tab.remote = Some(Remote::Mtp(phone));
+        tab.current_dir = PathBuf::from("/");
+        tab.deepest = Some(PathBuf::from("/"));
+        tab.history = vec![PathBuf::from("/")];
+        tab.hist_pos = 0;
+        tab.entries.clear();
+        let p = self.pane_mut(pane);
+        p.tabs.push(tab);
+        p.active = p.tabs.len() - 1;
+        self.remote_error = None;
+        self.reload_pane(pane, cx);
+    }
+
     /// Connect to a saved SFTP server: open a new tab, resolve the remote home
     /// directory in the background, and browse it. Errors surface in the banner.
     fn connect_sftp(&mut self, server: SftpServer, cx: &mut Context<Self>) {
         // Open a placeholder remote tab in the active pane immediately.
         let pane = self.active_pane;
         let mut tab = Tab::new(home_dir()); // temporary local dir; replaced below
-        tab.remote = Some(server.clone());
+        tab.remote = Some(Remote::Sftp(server.clone()));
         tab.current_dir = PathBuf::from("/");
         tab.history = vec![PathBuf::from("/")];
         tab.hist_pos = 0;
@@ -13883,11 +14127,10 @@ impl Shuffle {
         self.remote_error = None;
         cx.notify();
 
-        let use_system = prefs().ssh_use_system;
+        let remote = Remote::Sftp(server.clone()).for_connect();
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let home = cx
-                .background_spawn(async move { sftp_home(&s, use_system) })
+                .background_spawn(async move { remote.home() })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if pane >= this.panes.len() || tab_ix >= this.panes[pane].tabs.len() {
@@ -14640,7 +14883,7 @@ impl Shuffle {
         };
         paths.sort();
 
-        if let Some(server) = self.tab(pane).remote.clone() {
+        if let Some(remote) = self.tab(pane).remote.clone() {
             let tab = self.tab(pane);
             let items = paths
                 .into_iter()
@@ -14651,7 +14894,7 @@ impl Shuffle {
                     (p, is_dir)
                 })
                 .collect();
-            self.remote_drag = Some(RemoteDrag { pane, server, items, pos: (x, y) });
+            self.remote_drag = Some(RemoteDrag { pane, remote, items, pos: (x, y) });
             cx.notify();
             return;
         }
@@ -15002,7 +15245,7 @@ impl Shuffle {
         if !prefs().preview || lookup_preview(&remote_path).is_some() {
             return;
         }
-        let Some(server) = self.active_tab().remote.clone() else {
+        let Some(remote) = self.active_tab().remote.clone() else {
             return;
         };
         // Only fetch types worth previewing.
@@ -15016,10 +15259,9 @@ impl Shuffle {
             cx.notify();
             return;
         }
-        let use_system = prefs().ssh_use_system;
+        let remote = remote.for_connect();
         let want_pdf = is_pdf(&remote_path);
         cx.spawn(async move |this, cx| {
-            let s = server.clone();
             let rp = remote_path.clone();
             let built = cx
                 .background_spawn(async move {
@@ -15028,7 +15270,7 @@ impl Shuffle {
                         let _ = fs::create_dir_all(parent);
                     }
                     // Fetch a fresh copy (the remote file may have changed).
-                    match sftp_get(&s, &rp.to_string_lossy(), &local, use_system) {
+                    match remote.download(&rp.to_string_lossy(), &local) {
                         Ok(_) => {
                             let img = build_preview(&local);
                             let pdf = if want_pdf { render_pdf_page(&local, 0) } else { None };
@@ -17015,7 +17257,7 @@ impl Shuffle {
     }
 
     fn render_sidebar(&self, width: f32, cx: &Context<Self>) -> impl IntoElement {
-        let current = self.active_tab().current_dir.clone();
+        let current = self.active_tab().sidebar_folder().map(Path::to_path_buf).unwrap_or_default();
         let current = current.as_path();
         let collapsed = prefs().sidebar_collapsed;
         let tree_on = self.tree_on();
@@ -17084,6 +17326,9 @@ impl Shuffle {
                 let lead = self.tree_slot("DEVICES", &path, cx);
                 push_volume_nav(&mut items, cx, &mut key, label, path.clone(), current, collapsed, lead);
                 self.push_tree_children(&mut items, &mut key, "DEVICES", &path, current, cx);
+            }
+            for phone in &self.phones {
+                push_phone_nav(&mut items, cx, &mut key, phone.clone(), collapsed);
             }
         }
 
@@ -17761,7 +18006,7 @@ impl Shuffle {
 
         // A remote tab's root is the server, not the local disk.
         let root_label = match &tab.remote {
-            Some(s) => s.name.clone(),
+            Some(r) => r.name(),
             None => "Macintosh HD".to_string(),
         };
         let mut segs: Vec<AnyElement> = Vec::new();
@@ -18060,7 +18305,7 @@ impl Shuffle {
             let label = match &tab.remote {
                 _ if tab.settings => "⚙ Settings".to_string(),
                 _ if tab.search.is_some() => format!("Search: {}", tab.search.as_deref().unwrap_or_default()),
-                Some(s) if tab.current_dir == Path::new("/") => s.name.clone(),
+                Some(r) if tab.current_dir == Path::new("/") => r.name(),
                 _ => path_label(&tab.current_dir),
             };
             let drag_label = label.clone();
@@ -19533,6 +19778,27 @@ fn push_nav(
             }
         }),
         leading,
+    );
+    items.push(item.into_any_element());
+}
+
+/// A phone's sidebar row: click opens its storages in a new tab.
+fn push_phone_nav(items: &mut Vec<AnyElement>, cx: &Context<Shuffle>, key: &mut usize, phone: MtpPhone, collapsed: bool) {
+    *key += 1;
+    let label = phone.name.clone();
+    let icon = div().w(px(16.0)).flex().justify_center().child("📱").into_any_element();
+    let item = nav_item(
+        label.clone(),
+        format!("{label}\nAndroid phone (MTP) on USB"),
+        icon,
+        *key,
+        false,
+        collapsed,
+        cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_phone(phone.clone(), cx);
+        }),
+        |_, _, _| {},
+        None,
     );
     items.push(item.into_any_element());
 }
@@ -21453,6 +21719,13 @@ fn keep_both_name(name: &str, k: u32) -> String {
         Some(e) => format!("{base} {n}.{e}"),
         None => format!("{base} {n}"),
     }
+}
+
+/// The names of the items in the local folder `dir` (empty if unreadable).
+fn names_in(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default()
 }
 
 /// `name` if it isn't in `taken`, else the first free Finder-style
@@ -23743,7 +24016,7 @@ impl ServerForm {
 /// An in-app drag of remote rows (see `Shuffle::remote_drag`).
 struct RemoteDrag {
     pane: usize,
-    server: SftpServer,
+    remote: Remote,
     /// (remote path, is folder)
     items: Vec<(PathBuf, bool)>,
     /// Pointer position (window coordinates), for the floating label.
@@ -31918,6 +32191,20 @@ mod tests {
         for n in ["a  b.txt", "a  b 2.txt"] {
             sftp_delete(&srv, &format!("{dir}/{n}"), sys).unwrap();
         }
+        // The same through `Remote`, which server and phone tabs share.
+        SSH_USE_SYSTEM.store(sys, Ordering::Relaxed);
+        let remote = Remote::Sftp(srv.clone());
+        let via = format!("{dir}/via remote");
+        remote.make_folder(&via).unwrap();
+        remote.upload(&one, &via).unwrap();
+        remote.download(&format!("{via}/a  b.txt"), &local.join("via.txt")).unwrap();
+        assert_eq!(fs::read(local.join("via.txt")).unwrap(), fs::read(&one).unwrap());
+        remote.rename(&format!("{via}/a  b.txt"), &format!("{via}/moved.txt")).unwrap();
+        let listed: Vec<String> = remote.list(&via).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(listed, ["moved.txt"]);
+        remote.delete(&via).unwrap();
+        assert!(remote.list(&dir).unwrap().is_empty());
+        SSH_USE_SYSTEM.store(true, Ordering::Relaxed);
         // Unless told to use the ssh commands, all of that ran natively.
         if !cli {
             assert!(ssh::active(&srv, sys), "native engine fell back to the ssh command");
@@ -32159,5 +32446,138 @@ mod tests {
         assert_eq!(p.asking(), None);
         assert_eq!(p.job.keep_both.len(), 2);
         assert_eq!(p.job.skip_taken, [(PathBuf::from("/src/c"), PathBuf::from("/dst/c"))]);
+    }
+
+    #[test]
+    fn ssh_mode_leaves_out_the_in_app_key() {
+        let server = SftpServer {
+            host: "example.org".into(),
+            key: "/keys/id_test".into(),
+            ..Default::default()
+        };
+        assert!(ssh_options(&server, false).contains(&"/keys/id_test".to_string()));
+        assert!(!ssh_options(&server, true).iter().any(|o| o == "-i"));
+    }
+
+    /// A virtual phone (mtp-rs's in-process MTP device) whose one storage,
+    /// "Internal shared storage", is the folder `dir`.
+    fn virtual_phone(name: &str, dir: &Path) -> Remote {
+        let phone = MtpPhone { serial: Some(format!("virtual-{name}")), location: 0, name: "Test phone".into() };
+        mtp_attach_virtual(&phone, dir);
+        Remote::Mtp(phone)
+    }
+
+    #[test]
+    fn a_phone_lists_its_storages_at_the_root_and_their_files_below() {
+        let dir = scratch("mtp-list");
+        fs::create_dir(dir.join("DCIM")).unwrap();
+        fs::write(dir.join("DCIM/a.jpg"), b"jpg").unwrap();
+        fs::write(dir.join("notes.txt"), b"hello").unwrap();
+        let phone = virtual_phone("list", &dir);
+
+        let root = phone.list("/").unwrap();
+        assert_eq!(root.iter().map(|e| (e.name.as_str(), e.is_dir)).collect::<Vec<_>>(), [("Internal shared storage", true)]);
+        let top = phone.list("/Internal shared storage").unwrap();
+        let mut seen: Vec<_> = top.iter().map(|e| (e.name.as_str(), e.is_dir, e.size)).collect();
+        seen.sort();
+        assert_eq!(seen, [("DCIM", true, 0), ("notes.txt", false, 5)]);
+        let dcim = phone.list("/Internal shared storage/DCIM").unwrap();
+        assert_eq!(dcim.iter().map(|e| (e.name.as_str(), e.size)).collect::<Vec<_>>(), [("a.jpg", 3)]);
+        assert!(phone.list("/Internal shared storage/Nope").is_err());
+    }
+
+    #[test]
+    fn files_and_folders_travel_to_and_from_a_phone() {
+        let dir = scratch("mtp-phone");
+        let local = scratch("mtp-local");
+        fs::create_dir_all(local.join("Album/Live")).unwrap();
+        fs::write(local.join("Album/song.mp3"), vec![7u8; 300_000]).unwrap();
+        fs::write(local.join("Album/Live/encore.mp3"), b"encore").unwrap();
+        let phone = virtual_phone("travel", &dir);
+        let st = "/Internal shared storage";
+
+        phone.make_folder(&format!("{st}/Music")).unwrap();
+        phone.upload(&local.join("Album"), &format!("{st}/Music")).unwrap();
+        assert_eq!(fs::read(dir.join("Music/Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
+        assert_eq!(fs::read(dir.join("Music/Album/Live/encore.mp3")).unwrap(), b"encore");
+
+        // A second upload of the same file is refused instead of overwriting it.
+        let again = phone.upload(&local.join("Album/song.mp3"), &format!("{st}/Music/Album"));
+        assert!(again.unwrap_err().contains("already"), "upload over an existing file must fail");
+
+        let back = scratch("mtp-back");
+        phone.download(&format!("{st}/Music/Album"), &back.join("Album")).unwrap();
+        assert_eq!(fs::read(back.join("Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
+        assert_eq!(fs::read(back.join("Album/Live/encore.mp3")).unwrap(), b"encore");
+
+        phone.make_file(&format!("{st}/Music/empty.txt")).unwrap();
+        assert_eq!(fs::read(dir.join("Music/empty.txt")).unwrap(), b"");
+        phone.rename(&format!("{st}/Music/empty.txt"), &format!("{st}/Music/blank.txt")).unwrap();
+        assert!(dir.join("Music/blank.txt").exists() && !dir.join("Music/empty.txt").exists());
+
+        phone.delete(&format!("{st}/Music/Album")).unwrap();
+        assert!(!dir.join("Music/Album").exists());
+        let names: Vec<_> = phone.list(&format!("{st}/Music")).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["blank.txt"]);
+    }
+
+    #[test]
+    fn a_phone_tab_is_named_after_the_phone() {
+        let phone = Remote::Mtp(MtpPhone { serial: Some("x".into()), location: 0, name: "Pixel 9".into() });
+        assert_eq!(phone.name(), "Pixel 9");
+    }
+
+    #[test]
+    fn a_phone_tab_at_its_root_does_not_light_up_the_boot_disk() {
+        let mut tab = Tab::new(PathBuf::from("/"));
+        assert_eq!(tab.sidebar_folder(), Some(Path::new("/")));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        assert_eq!(tab.sidebar_folder(), None, "a phone's `/` is not the Mac's `/`");
+    }
+
+    #[test]
+    fn a_phone_tab_sent_to_a_mac_folder_becomes_a_mac_tab() {
+        let mut tab = Tab::new(PathBuf::from("/Internal shared storage/DCIM"));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        tab.history.push(PathBuf::from("/Internal shared storage/DCIM/Camera"));
+        tab.hist_pos = 1;
+        tab.selection.insert(PathBuf::from("/Internal shared storage/DCIM/Camera/a.jpg"));
+        tab.view = ViewMode::Icons;
+        tab.sort_key = SortKey::Size;
+
+        tab.leave_remote(PathBuf::from("/Users/me/Documents"));
+
+        assert!(tab.remote.is_none());
+        assert_eq!(tab.current_dir, PathBuf::from("/Users/me/Documents"));
+        assert_eq!(tab.history, vec![PathBuf::from("/Users/me/Documents")], "Back must not lead to phone paths");
+        assert!(tab.selection.is_empty());
+        assert!(tab.view == ViewMode::Icons && tab.sort_key == SortKey::Size, "view and sort stay as chosen");
+    }
+
+    #[test]
+    fn a_phone_folder_counts_as_a_folder_though_the_mac_has_no_such_path() {
+        let mut tab = Tab::new(PathBuf::from("/Internal shared storage/DCIM"));
+        tab.remote = Some(Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() }));
+        tab.entries = vec![entry("Camera", true, 0, None), entry("a.jpg", false, 3, None)];
+
+        assert!(tab.is_folder(Path::new("/Internal shared storage/DCIM/Camera")), "Enter must go into it, not download it");
+        assert!(!tab.is_folder(Path::new("/Internal shared storage/DCIM/a.jpg")));
+
+        let mac = Tab::new(std::env::temp_dir());
+        assert!(mac.is_folder(&std::env::temp_dir()), "a Mac tab asks the disk");
+    }
+
+    #[test]
+    fn paste_downloads_copied_phone_items_and_uploads_mac_files_to_a_phone() {
+        let phone = Remote::Mtp(MtpPhone { serial: None, location: 1, name: "Pixel 9".into() });
+        let phone_items = RemoteItems { remote: phone.clone(), paths: vec![PathBuf::from("/Internal shared storage/DCIM/a.jpg")] };
+        let mac_files = vec![PathBuf::from("/Users/me/song.mp3")];
+
+        assert!(paste_source(false, mac_files.clone(), None) == PasteSource::Mac(mac_files.clone()), "Mac to Mac as before");
+        assert!(paste_source(true, mac_files.clone(), None) == PasteSource::Upload(mac_files.clone()));
+        assert!(paste_source(false, vec![], Some(&phone_items)) == PasteSource::Download(phone, phone_items.paths.clone()));
+        assert!(paste_source(false, mac_files.clone(), Some(&phone_items)) == PasteSource::Mac(mac_files), "files copied in Finder later win");
+        assert!(paste_source(true, vec![], Some(&phone_items)) == PasteSource::RemoteToRemote);
+        assert!(paste_source(false, vec![], None) == PasteSource::Nothing);
     }
 }
