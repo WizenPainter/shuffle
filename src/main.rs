@@ -12,7 +12,7 @@ mod ssh;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -8421,12 +8421,15 @@ impl Shuffle {
     /// Make a Finder alias of `path` in the same folder.
     fn make_alias(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(parent) = path.parent() else { return };
-        let script = format!(
-            "tell application \"Finder\" to make alias file to (POSIX file \"{}\") at (POSIX file \"{}\")",
-            path.to_string_lossy(),
-            parent.to_string_lossy()
-        );
-        let _ = Command::new("osascript").arg("-e").arg(script).status();
+        let _ = osascript_argv(
+            &[
+                "set src to (POSIX file (item 1 of argv)) as alias",
+                "set dst to (POSIX file (item 2 of argv)) as alias",
+                "tell application \"Finder\" to make alias file to src at dst",
+            ],
+            &[path.as_os_str(), parent.as_os_str()],
+        )
+        .status();
         self.refresh_pane(pane, cx);
     }
 
@@ -8581,11 +8584,15 @@ impl Shuffle {
 
     /// Set (or clear, index 0) the Finder color label / tag on `path`.
     fn set_tag(&mut self, pane: usize, path: PathBuf, label: u8, cx: &mut Context<Self>) {
-        let script = format!(
-            "tell application \"Finder\" to set label index of (POSIX file \"{}\" as alias) to {label}",
-            path.to_string_lossy()
-        );
-        let _ = Command::new("osascript").arg("-e").arg(script).status();
+        let label = label.to_string();
+        let _ = osascript_argv(
+            &[
+                "set f to (POSIX file (item 1 of argv)) as alias",
+                "tell application \"Finder\" to set label index of f to ((item 2 of argv) as integer)",
+            ],
+            &[path.as_os_str(), OsStr::new(&label)],
+        )
+        .status();
         self.close_context_menu(cx);
         self.refresh_pane(pane, cx);
     }
@@ -8988,11 +8995,11 @@ impl Shuffle {
 
     /// Set the file as the desktop picture on every display (Service).
     fn set_desktop_picture(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let script = format!(
-            "tell application \"System Events\" to set picture of every desktop to \"{}\"",
-            path.to_string_lossy()
-        );
-        let _ = Command::new("osascript").arg("-e").arg(script).status();
+        let _ = osascript_argv(
+            &["tell application \"System Events\" to set picture of every desktop to (item 1 of argv)"],
+            &[path.as_os_str()],
+        )
+        .status();
         self.close_context_menu(cx);
     }
 
@@ -24307,6 +24314,21 @@ fn ssh_options(s: &SftpServer, use_system: bool) -> Vec<String> {
 }
 
 /// Single-quote a path for a remote POSIX shell command.
+/// An `osascript` command running the fixed script `lines` with `args` as its
+/// `argv`. Data (file paths and the like) must only ever travel in `args`:
+/// splicing it into the script text lets a file name such as
+/// `x" & (do shell script "…") & ".jpg` run code (GHSA-6963-x8wg-55jc).
+fn osascript_argv(lines: &[&str], args: &[&OsStr]) -> Command {
+    let mut c = Command::new("osascript");
+    c.args(["-e", "on run argv"]);
+    for l in lines {
+        c.arg("-e").arg(l);
+    }
+    c.args(["-e", "end run"]);
+    c.args(args);
+    c
+}
+
 fn shell_quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
@@ -30511,6 +30533,26 @@ fn open_main_window(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A file name built to break out of an AppleScript string literal stays
+    /// plain data: it reaches the script unchanged and runs nothing.
+    #[test]
+    fn osascript_argv_keeps_file_names_out_of_the_script() {
+        let dir = std::env::temp_dir().join(format!("shuffle-osa-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let marker = dir.join("pwned");
+        let evil = format!("x\" & (do shell script \"touch {}\") & \".jpg", marker.display());
+        let mut cmd = osascript_argv(&["return item 1 of argv"], &[OsStr::new(&evil)]);
+        // The name is only ever an argument after the script, never in it.
+        let args: Vec<String> = cmd.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(args.last().map(String::as_str), Some(evil.as_str()));
+        assert!(args[..args.len() - 1].iter().all(|a| !a.contains("do shell script")));
+        let out = cmd.output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim_end(), evil);
+        assert!(!marker.exists(), "the file name ran as code");
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn run_with_deadline_kills_a_stalled_child() {
