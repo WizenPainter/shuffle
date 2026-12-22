@@ -47,6 +47,8 @@ mod remote;
 use remote::*;
 mod mtp;
 use mtp::*;
+mod folder_access;
+use folder_access::*;
 
 const RECENTS_CAP: usize = 12;
 
@@ -5883,6 +5885,7 @@ impl Shuffle {
         }
         let dir = self.tab(pane).current_dir.clone();
         let flat = self.tab(pane).flat;
+        self.note_folder_opened(&dir, cx);
         ensure_dynamic_sidebar_icons(); // pick up newly-mounted volumes/cloud
         self.next_load_gen += 1;
         let gen = self.next_load_gen;
@@ -8671,9 +8674,10 @@ impl Shuffle {
     }
 
     /// Compute a folder's total size in the background (once) and cache it, then
-    /// repaint so List view can show it. No-op if cached or already computing.
+    /// repaint so List view can show it. No-op if cached, already computing, or
+    /// if the walk would enter a protected folder the user hasn't opened yet.
     fn ensure_folder_size(&self, dir: PathBuf, cx: &mut Context<Self>) {
-        if folder_size_lookup(&dir).is_some() {
+        if folder_size_lookup(&dir).is_some() || !may_walk_folder(&dir) {
             return;
         }
         let pending = FOLDER_SIZE_PENDING.get_or_init(|| Mutex::new(HashSet::new()));
@@ -11247,7 +11251,7 @@ impl Shuffle {
         cx.spawn(async move |this, cx| {
             let started = Instant::now();
             let index = cx
-                .background_spawn(async move { FileIndex::build(home_dir()) })
+                .background_spawn(async move { FileIndex::build(home_dir(), folder_access()) })
                 .await;
             this.update(cx, |this, cx| {
                 this.index = Some(Arc::new(index));
@@ -11268,6 +11272,19 @@ impl Shuffle {
             .ok();
         })
         .detach();
+    }
+
+    /// The user opened `dir`: the first time for a protected folder (see
+    /// `folder_access`), index it now that macOS has asked about it.
+    fn note_folder_opened(&mut self, dir: &Path, cx: &mut Context<Self>) {
+        if !folder_opened(dir) {
+            return;
+        }
+        if self.index_building {
+            self.index_dirty = true; // picked up when the palette next opens
+        } else {
+            self.build_index(cx);
+        }
     }
 
     /// Rebuild the index in the background if it has gone stale: older than
@@ -16813,7 +16830,7 @@ impl Shuffle {
     /// Ensure a folder's subfolders are loaded into the waterfall cache. Reads
     /// the directory off the main thread; when it lands, the tree re-renders.
     fn ensure_waterfall_children(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
-        if self.waterfall_children.contains_key(&dir) || self.waterfall_pending.contains(&dir) {
+        if self.waterfall_children.contains_key(&dir) || self.waterfall_pending.contains(&dir) || folder_closed(&dir) {
             return;
         }
         self.waterfall_pending.insert(dir.clone());
@@ -27024,9 +27041,13 @@ fn column_entries(dir: &Path, cx: &Context<Shuffle>) -> Vec<Entry> {
             // Columns only show name + icon, so the cheap (no-stat) read is enough.
             let v = cx.background_spawn(async move { read_entries_fast(&d) }).await;
             COL_PENDING.with(|p| p.borrow_mut().remove(&dir));
+            let opened = dir.clone();
             let stale = COL_REDIRTY.with(|r| r.borrow_mut().remove(&dir));
             store_column_listing(dir, v, stale);
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |this, cx| {
+                this.note_folder_opened(&opened, cx);
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -27944,8 +27965,9 @@ const SKIP_DIRS: &[&str] = &[
 
 impl FileIndex {
     /// Walk `root` in parallel (jwalk), skipping hidden dirs and noise dirs,
-    /// into a flat list. Runs off the UI thread.
-    fn build(root: PathBuf) -> Self {
+    /// into a flat list. Folders `access` holds back are listed but not
+    /// entered. Runs off the UI thread.
+    fn build(root: PathBuf, access: FolderAccess) -> Self {
         // Leave a couple of cores for the UI thread so the (still fairly large)
         // first-launch walk can't starve rendering and make Cmd+P feel frozen.
         let threads = std::thread::available_parallelism()
@@ -27999,6 +28021,11 @@ impl FileIndex {
                     }
                     Err(_) => false,
                 });
+                for e in children.iter_mut().flatten() {
+                    if e.file_type().is_dir() && access.is_closed(&e.path()) {
+                        e.read_children_path = None;
+                    }
+                }
             });
 
         let deadline = Instant::now() + INDEX_TIME_BUDGET;
@@ -29864,7 +29891,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() >= 3 && args[1] == "--index-bench" {
         let t0 = std::time::Instant::now();
-        let index = FileIndex::build(home_dir());
+        let index = FileIndex::build(home_dir(), folder_access());
         eprintln!(
             "index: {} entries built in {} ms",
             index.entries.len(),
@@ -30212,6 +30239,8 @@ fn main() {
         SHOW_HIDDEN.store(saved_prefs.show_hidden, Ordering::Relaxed);
         set_active_prefs(saved_prefs);
         cx.set_global(PrefsGlobal(saved_prefs));
+
+        init_folder_access();
 
         // Load key bindings.
         let saved_keymap = load_keymap();
