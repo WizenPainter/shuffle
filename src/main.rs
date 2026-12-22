@@ -6700,10 +6700,18 @@ impl Shuffle {
     /// Move local items to the Trash, remembering where each went so ⌘Z can
     /// put them back.
     fn trash_items(&mut self, pane: usize, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let moved: Vec<(PathBuf, PathBuf)> = paths
-            .iter()
-            .filter_map(|p| trash_path(p).map(|t| (p.clone(), t)))
-            .collect();
+        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+        let mut failed: Vec<PathBuf> = Vec::new();
+        for p in paths {
+            match trash_path(p) {
+                Some(t) => moved.push((p.clone(), t)),
+                None => failed.push(p.clone()),
+            }
+        }
+        if !failed.is_empty() {
+            self.remote_error = Some(failed_notice("move", &failed, " to the Trash"));
+            cx.notify();
+        }
         if moved.is_empty() {
             return;
         }
@@ -8491,15 +8499,21 @@ impl Shuffle {
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let dest = unique_child(parent, &format!("{stem}.zip"));
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                let _ = Command::new("ditto")
-                    .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
-                    .arg(&path)
-                    .arg(&dest)
-                    .status();
-            })
-            .await;
+            let src = path.clone();
+            let ok = cx
+                .background_spawn(async move {
+                    ran_ok(
+                        Command::new("ditto")
+                            .args(["-c", "-k", "--sequesterRsrc", "--keepParent"])
+                            .arg(&path)
+                            .arg(&dest),
+                    )
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if !ok {
+                    this.remote_error = Some(failed_notice("compress", &[src], ""));
+                }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
                 }
@@ -8524,16 +8538,18 @@ impl Shuffle {
         };
         let dest = unique_child(parent, &stem);
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                if fs::create_dir_all(&dest).is_err() {
-                    return;
-                }
-                if let Some(mut c) = archive_extract_command(&path) {
-                    let _ = c.arg(&dest).stdout(Stdio::null()).stderr(Stdio::null()).status();
-                }
-            })
-            .await;
+            let src = path.clone();
+            let ok = cx
+                .background_spawn(async move {
+                    fs::create_dir_all(&dest).is_ok()
+                        && archive_extract_command(&path)
+                            .is_some_and(|mut c| ran_ok(c.arg(&dest).stdout(Stdio::null()).stderr(Stdio::null())))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if !ok {
+                    this.remote_error = Some(failed_notice("extract", &[src], ""));
+                }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
                 }
@@ -9769,16 +9785,21 @@ impl Shuffle {
         };
         let dest = unique_child(&parent, "Archive.zip");
         cx.spawn(async move |this, cx| {
-            cx.background_spawn(async move {
-                let names: Vec<String> = paths
-                    .iter()
-                    .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                    .collect();
-                // ditto can't zip several roots into one archive; zip can.
-                let _ = zip_command(&parent, &dest, &names).status();
-            })
-            .await;
+            let srcs = paths.clone();
+            let ok = cx
+                .background_spawn(async move {
+                    let names: Vec<String> = paths
+                        .iter()
+                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
+                        .collect();
+                    // ditto can't zip several roots into one archive; zip can.
+                    ran_ok(&mut zip_command(&parent, &dest, &names))
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
+                if !ok {
+                    this.remote_error = Some(failed_notice("compress", &srcs, ""));
+                }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
                 }
@@ -28999,6 +29020,21 @@ fn path_label(p: &Path) -> String {
         .unwrap_or_else(|| p.display().to_string())
 }
 
+/// Run a helper command to its end; false if it couldn't start or failed.
+fn ran_ok(cmd: &mut Command) -> bool {
+    cmd.status().is_ok_and(|s| s.success())
+}
+
+/// The notice when `verb` (plus `rest`) didn't work on `paths`: "Couldn't move
+/// “a.txt” to the Trash".
+fn failed_notice(verb: &str, paths: &[PathBuf], rest: &str) -> String {
+    let what = match paths {
+        [one] => format!("\u{201c}{}\u{201d}", path_label(one)),
+        many => items_label(many.len()),
+    };
+    format!("Couldn\u{2019}t {verb} {what}{rest}")
+}
+
 /// The notice when a new folder or file (`what`) can't be created in `dir`.
 fn create_failed_notice(what: &str, dir: &Path, err: &std::io::Error) -> String {
     use std::io::ErrorKind;
@@ -32593,6 +32629,16 @@ mod tests {
         assert_eq!(tab.history, vec![PathBuf::from("/Users/me/Documents")], "Back must not lead to phone paths");
         assert!(tab.selection.is_empty());
         assert!(tab.view == ViewMode::Icons && tab.sort_key == SortKey::Size, "view and sort stay as chosen");
+    }
+
+    #[test]
+    fn failed_file_operations_say_what_failed() {
+        let one = [PathBuf::from("/x/a.txt")];
+        assert_eq!(failed_notice("move", &one, " to the Trash"), "Couldn\u{2019}t move \u{201c}a.txt\u{201d} to the Trash");
+        let two = [PathBuf::from("/x/a"), PathBuf::from("/x/b")];
+        assert_eq!(failed_notice("compress", &two, ""), "Couldn\u{2019}t compress 2 items");
+        assert!(ran_ok(&mut Command::new("/usr/bin/true")));
+        assert!(!ran_ok(&mut Command::new("/usr/bin/false")) && !ran_ok(&mut Command::new("/no/such/tool")));
     }
 
     #[test]
