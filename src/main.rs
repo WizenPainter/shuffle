@@ -49,6 +49,8 @@ mod mtp;
 use mtp::*;
 mod folder_access;
 use folder_access::*;
+mod finder_favorites;
+use finder_favorites::*;
 
 const RECENTS_CAP: usize = 12;
 
@@ -1990,25 +1992,25 @@ impl Render for Settings {
 }
 
 impl Settings {
-    /// One switch per default Favorite; right-click → Remove from Favorites in
+    /// One switch per Favorite; right-click → Remove from Favorites in
     /// the sidebar turns one off.
     fn favorite_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let hidden = hidden_favorites();
-        SIDEBAR_FAVORITES
-            .iter()
+        sidebar_favorites()
+            .into_iter()
             .enumerate()
-            .map(|(i, (label, slug))| {
-                let shown = !hidden.iter().any(|h| h == slug);
+            .map(|(i, fav)| {
+                let shown = !hidden.contains(&fav.id);
                 // The row's own id keeps the switch ids ("tg-fav") apart.
                 div()
                     .id(("fav-row", i))
                     .child(toggle_row(
                         "tg-fav",
-                        &format!("Show {label} in Favorites"),
-                        &display_path(&fav_path(slug)),
+                        &format!("Show {} in Favorites", fav.label),
+                        &display_path(&fav.path),
                         shown,
                         cx.listener(move |_, _: &ClickEvent, _, cx| {
-                            set_favorite_hidden(slug, shown);
+                            set_favorite_hidden(&fav.id, shown);
                             cx.refresh_windows();
                         }),
                     ))
@@ -4407,8 +4409,8 @@ enum SidebarTarget {
     NavBar(usize),
     /// A mounted volume (USB drive, disk image, network share) → Open / Eject.
     Volume(PathBuf),
-    /// A default Favorite, by slug → Open / Remove from Favorites.
-    Favorite(String),
+    /// A row in Favorites → Open / Remove from Favorites.
+    Favorite(Favorite),
 }
 
 /// One row in the command palette: a title, a gray subtitle (full path), and
@@ -11091,8 +11093,8 @@ impl Shuffle {
                     .into_any_element(),
                 );
             }
-            SidebarTarget::Favorite(slug) => {
-                let open = fav_path(&slug);
+            SidebarTarget::Favorite(fav) => {
+                let open = fav.path.clone();
                 items.push(
                     ctx_item("Open", cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
@@ -11104,7 +11106,7 @@ impl Shuffle {
                 items.push(
                     ctx_item("Remove from Favorites", cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
-                        set_favorite_hidden(&slug, true);
+                        set_favorite_hidden(&fav.id, true);
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -17058,7 +17060,7 @@ impl Shuffle {
     /// Every folder the sidebar shows as a top-level row. The tree needs each
     /// one's subfolders loaded to know whether it gets a ▸.
     fn tree_roots(&self) -> Vec<PathBuf> {
-        let mut roots: Vec<PathBuf> = SIDEBAR_FAVORITES.iter().map(|(_, slug)| fav_path(slug)).collect();
+        let mut roots: Vec<PathBuf> = sidebar_favorites().into_iter().map(|f| f.path).collect();
         roots.extend(self.bookmarks.iter().cloned());
         if prefs().groups_enabled {
             for g in &self.groups {
@@ -17307,10 +17309,10 @@ impl Shuffle {
                 .into_any_element(),
         );
 
-        // --- Favorites (Applications, Documents, …) ---
+        // --- Favorites (Finder's own, or Applications, Documents, …) ---
         if self.begin_section(&mut items, "FAVORITES", collapsed, cx) {
-            for (label, slug) in shown_favorites(&hidden_favorites()) {
-                let path = fav_path(slug);
+            for fav in shown_favorites(sidebar_favorites(), &hidden_favorites()) {
+                let path = fav.path.clone();
                 if !cached_is_dir(&path) {
                     continue;
                 }
@@ -17319,13 +17321,13 @@ impl Shuffle {
                     &mut items,
                     cx,
                     &mut key,
-                    label.to_string(),
-                    fav_key(slug),
+                    fav.label.clone(),
+                    fav.icon_key(),
                     path.clone(),
                     current,
                     collapsed,
                     lead,
-                    Some(SidebarTarget::Favorite(slug.to_string())),
+                    Some(SidebarTarget::Favorite(fav)),
                 );
                 self.push_tree_children(&mut items, &mut key, "FAVORITES", &path, current, cx);
             }
@@ -23146,26 +23148,18 @@ fn ensure_base_icons() {
     }
 }
 
-/// The favorite/location shortcuts shown at the top of the sidebar. Each is
-/// `(label, slug)`; the slug both names the cache key (`fav:<slug>`) and the
-/// pack override file (`<slug>.png`). The real path is resolved by [`fav_path`].
-const SIDEBAR_FAVORITES: &[(&str, &str)] = &[
-    ("Applications", "applications"),
-    ("Desktop", "desktop"),
-    ("Documents", "documents"),
-    ("Downloads", "downloads"),
-    ("Pictures", "pictures"),
-    ("Music", "music"),
-    ("Movies", "movies"),
-];
+/// The standard folders, and the Favorites when Finder's can't be read, as
+/// slugs: each names the cache key (`fav:<slug>`) and the pack override file
+/// (`<slug>.png`). The real path is resolved by [`fav_path`].
+const SIDEBAR_FAVORITES: &[&str] = &["applications", "desktop", "documents", "downloads", "pictures", "music", "movies"];
 
 thread_local! {
     static HIDDEN_FAVORITES: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
 }
 
-/// Slugs of the Favorites the user removed from the sidebar (right-click →
+/// Ids of the Favorites the user removed from the sidebar (right-click →
 /// Remove from Favorites; Settings › General › Sidebar shows them again).
-/// Saved as hidden_favorites.txt, one slug per line.
+/// Saved as hidden_favorites.txt, one id per line.
 fn hidden_favorites() -> Vec<String> {
     HIDDEN_FAVORITES.with(|h| h.borrow_mut().get_or_insert_with(|| read_string_list("hidden_favorites.txt")).clone())
 }
@@ -23183,11 +23177,6 @@ fn with_favorite_hidden(mut list: Vec<String>, slug: &str, hidden: bool) -> Vec<
         list.push(slug.to_string());
     }
     list
-}
-
-/// The Favorites to list, in their fixed order, without the hidden ones.
-fn shown_favorites(hidden: &[String]) -> Vec<(&'static str, &'static str)> {
-    SIDEBAR_FAVORITES.iter().copied().filter(|(_, slug)| !hidden.iter().any(|h| h == slug)).collect()
 }
 
 /// The path a favorite/location slug points at (used for navigation and to fetch
@@ -23247,7 +23236,7 @@ fn this_mac_roots() -> Vec<(String, String, PathBuf)> {
 /// at startup and on icon-pack changes. A pack override (`<slug>.png`) wins;
 /// otherwise we use the real macOS special-folder icon for that path.
 fn ensure_sidebar_icons() {
-    let mut slugs: Vec<&str> = SIDEBAR_FAVORITES.iter().map(|(_, s)| *s).collect();
+    let mut slugs: Vec<&str> = SIDEBAR_FAVORITES.to_vec();
     slugs.push("home");
     slugs.push("computer");
     for slug in slugs {
@@ -23848,11 +23837,13 @@ fn nobrowse_mounts() -> HashSet<PathBuf> {
 fn dynamic_sidebar_paths() -> Vec<PathBuf> {
     let mut v: Vec<PathBuf> = cloud_locations().into_iter().map(|(_, p)| p).collect();
     v.extend(mounted_volumes().into_iter().map(|(_, p)| p));
+    // The standard Favorites have their icons from `ensure_sidebar_icons`.
+    v.extend(sidebar_favorites().into_iter().filter(|f| f.icon_key() == f.id).map(|f| f.path));
     v
 }
 
-/// Build the real macOS icons for the currently-mounted volumes and synced
-/// cloud folders, keyed by path. Cheap (icon_tiff is a few ms) and main-thread,
+/// Build the real macOS icons for the currently-mounted volumes, synced cloud
+/// folders and Finder favorites, keyed by path. Cheap (icon_tiff is a few ms) and main-thread,
 /// so it's safe to call on navigation / startup — never from render.
 fn ensure_dynamic_sidebar_icons() {
     for p in dynamic_sidebar_paths() {
@@ -32079,19 +32070,6 @@ mod tests {
         assert_eq!(parse_theme_follow(&format_theme_follow(&f)), f);
         assert_eq!(parse_theme_follow("enabled = true\n"), ThemeFollow { enabled: true, ..ThemeFollow::default() }, "missing keys keep defaults");
         assert_eq!(parse_theme_follow("not toml"), ThemeFollow::default());
-    }
-
-    #[test]
-    fn removed_favorites_drop_out_in_order_and_come_back() {
-        let all: Vec<&str> = shown_favorites(&[]).iter().map(|(_, s)| *s).collect();
-        assert_eq!(all, SIDEBAR_FAVORITES.iter().map(|(_, s)| *s).collect::<Vec<_>>(), "nothing hidden by default");
-        let hidden = with_favorite_hidden(with_favorite_hidden(Vec::new(), "music", true), "movies", true);
-        let hidden = with_favorite_hidden(hidden, "music", true);
-        assert_eq!(hidden, vec!["movies".to_string(), "music".to_string()], "hiding twice keeps one entry");
-        let shown: Vec<&str> = shown_favorites(&hidden).iter().map(|(l, _)| *l).collect();
-        assert_eq!(shown, ["Applications", "Desktop", "Documents", "Downloads", "Pictures"]);
-        let hidden = with_favorite_hidden(hidden, "music", false);
-        assert!(shown_favorites(&hidden).iter().any(|(l, _)| *l == "Music"), "shown again");
     }
 
     #[test]

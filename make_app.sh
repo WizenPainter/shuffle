@@ -85,6 +85,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleVersion</key>         <string>$VERSION</string>
     <key>LSMinimumSystemVersion</key>  <string>12.0</string>
     <key>NSHighResolutionCapable</key> <true/>
+    <!-- Lets macOS give folder names (Documents, …) in the user's language. -->
+    <key>CFBundleAllowMixedLocalizations</key> <true/>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
     <!-- Shuffle can open folders, so it can be made the default folder
          handler (Settings › General › "Open folders in Shuffle") and receive
