@@ -1031,14 +1031,50 @@ struct Pane {
     /// This pane's List-view column preferences. Per pane, so resizing a
     /// column in one half of a split leaves the other half alone.
     widths: ColumnWidths,
+    /// Sideways scroll of the tab strip, for more tabs than fit.
+    tab_scroll: ScrollHandle,
+    /// What the strip was last scrolled for, so it moves to the active tab when
+    /// that changes but otherwise stays where the user scrolled it.
+    tab_pinned: Rc<RefCell<Option<TabPin>>>,
+}
+
+/// The active tab as the strip last showed it: its index, its label and the
+/// strip's width. A change in any of them can push the tab out of view.
+#[derive(Clone, PartialEq, Debug)]
+struct TabPin {
+    active: usize,
+    label: String,
+    width: i32,
 }
 
 impl Pane {
     fn new(dir: PathBuf) -> Self {
+        Pane::with_tabs(vec![Tab::new(dir)], ColumnWidths::default())
+    }
+
+    fn with_tabs(tabs: Vec<Tab>, widths: ColumnWidths) -> Self {
         Pane {
-            tabs: vec![Tab::new(dir)],
-            widths: ColumnWidths::default(),
+            tabs,
+            widths,
             active: 0,
+            tab_scroll: ScrollHandle::new(),
+            tab_pinned: Rc::default(),
+        }
+    }
+
+    /// Remove one of several tabs, keeping the same tab active (or its
+    /// neighbour, when it was the active one).
+    fn remove_tab(&mut self, tab: usize) {
+        self.tabs.remove(tab);
+        if tab < self.active {
+            self.active -= 1;
+            // Same tab, new index: don't scroll back to it, so several
+            // scrolled-to tabs can be closed in a row.
+            if let Some(pin) = self.tab_pinned.borrow_mut().as_mut() {
+                pin.active = pin.active.saturating_sub(1);
+            }
+        } else if self.active >= self.tabs.len() {
+            self.active = self.tabs.len().saturating_sub(1);
         }
     }
 
@@ -3338,7 +3374,7 @@ impl Shuffle {
                     }
                 }
                 ["pane", v] => {
-                    panes.push(Pane { tabs: Vec::new(), active: 0, widths: ColumnWidths::default() });
+                    panes.push(Pane::with_tabs(Vec::new(), ColumnWidths::default()));
                     wanted_active.push(v.parse().unwrap_or(0));
                 }
                 ["tab", view, sort, asc, path] => {
@@ -10449,13 +10485,7 @@ impl Shuffle {
             return;
         }
         if self.panes[pane].tabs.len() > 1 {
-            let p = self.pane_mut(pane);
-            p.tabs.remove(tab);
-            if p.active >= p.tabs.len() {
-                p.active = p.tabs.len() - 1;
-            } else if tab < p.active {
-                p.active -= 1;
-            }
+            self.pane_mut(pane).remove_tab(tab);
         } else if self.panes.len() > 1 {
             self.panes.remove(pane);
             self.begin_collapse_anim(pane == 0);
@@ -10508,7 +10538,7 @@ impl Shuffle {
             // New pane on the right with just this tab.
             // The new pane starts with the source pane's column widths.
             let widths = self.panes[from.pane].widths;
-            self.panes.push(Pane { tabs: vec![tab], active: 0, widths });
+            self.panes.push(Pane::with_tabs(vec![tab], widths));
             self.split_ratio = 0.5;
             self.split_epoch += 1;
             self.collapse_anim = None;
@@ -14499,11 +14529,13 @@ impl Shuffle {
         cx.notify();
     }
 
-    /// The tab strip atop a pane: draggable tab chips + a "+" button.
+    /// The tab strip atop a pane: draggable tab chips + a "+" button. Tabs that
+    /// don't fit scroll sideways (trackpad or mouse wheel); "+" stays put.
     fn render_tab_strip(&self, pane: usize, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
         let p = self.pane(pane);
         let mut chips: Vec<AnyElement> = Vec::new();
+        let mut active_label = String::new();
         for (i, tab) in p.tabs.iter().enumerate() {
             let active = i == p.active && pane == self.active_pane;
             // A remote tab at its root shows the server name, not "Macintosh HD".
@@ -14513,6 +14545,9 @@ impl Shuffle {
                 Some(r) if tab.current_dir == Path::new("/") => r.name(),
                 _ => path_label(&tab.current_dir),
             };
+            if i == p.active {
+                active_label = label.clone();
+            }
             let drag_label = label.clone();
             let drag = TabDrag { pane, tab: i };
             chips.push(
@@ -14582,6 +14617,81 @@ impl Shuffle {
             );
         }
 
+        let (scroll, pinned, active_ix) = (p.tab_scroll.clone(), p.tab_pinned.clone(), p.active);
+        let reveal = p.tab_scroll.clone();
+        let strip = div()
+            .relative()
+            .flex()
+            .min_w_0()
+            .child(
+                div()
+                    .id(("tab-scroll", pane))
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .min_w_0()
+                    .overflow_x_scroll()
+                    .track_scroll(&p.tab_scroll)
+                    .children(chips),
+            )
+            // Over the tabs, so it runs once they are laid out: bring the active
+            // tab into view when it changes or the strip resizes, and fade an
+            // edge that has more tabs past it. (`scroll_to_item` would go by
+            // the previous frame's sizes, which are wrong while a split opens.)
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let pin = TabPin {
+                            active: active_ix,
+                            label: active_label,
+                            width: lu(bounds.size.width) as i32,
+                        };
+                        if pinned.borrow().as_ref() == Some(&pin) {
+                            return;
+                        }
+                        let Some(chip) = reveal.bounds_for_item(active_ix) else { return };
+                        *pinned.borrow_mut() = Some(pin);
+                        let old = reveal.offset();
+                        let x = tab_reveal_offset(
+                            f32::from(old.x),
+                            f32::from(reveal.max_offset().width),
+                            f32::from(chip.left() - bounds.left()),
+                            f32::from(chip.right() - bounds.left()),
+                            f32::from(bounds.size.width),
+                        );
+                        if x != f32::from(old.x) {
+                            reveal.set_offset(gpui::point(gpui::px(x), old.y));
+                            window.request_animation_frame();
+                        }
+                    },
+                    move |bounds, _, window, _| {
+                        let (left, right) =
+                            tab_fades(f32::from(scroll.offset().x), f32::from(scroll.max_offset().width));
+                        let w = px(TAB_FADE).min(bounds.size.width);
+                        let solid = rgb(t.sidebar);
+                        let clear = Theme::alpha(t.sidebar, 0x00);
+                        let mut fade = |x: Pixels, from: gpui::Rgba, to: gpui::Rgba| {
+                            window.paint_quad(gpui::fill(
+                                gpui::Bounds::new(gpui::point(x, bounds.top()), gpui::size(w, bounds.size.height)),
+                                gpui::linear_gradient(
+                                    90.0,
+                                    gpui::linear_color_stop(from, 0.0),
+                                    gpui::linear_color_stop(to, 1.0),
+                                ),
+                            ));
+                        };
+                        if left {
+                            fade(bounds.left(), solid, clear);
+                        }
+                        if right {
+                            fade(bounds.right() - w, clear, solid);
+                        }
+                    },
+                )
+                .absolute()
+                .size_full(),
+            );
+
         div()
             .flex_none()
             .flex()
@@ -14598,7 +14708,7 @@ impl Shuffle {
                 let len = this.pane(pane).tabs.len();
                 this.move_tab(*from, pane, len, cx);
             }))
-            .children(chips)
+            .child(strip)
             .child(
                 div()
                     .id(("tab-add", pane))
@@ -15456,6 +15566,24 @@ impl Shuffle {
             // Slack space after the last column.
             .child(div().flex_1())
     }
+}
+
+/// Width of the fade over a tab strip edge with more tabs past it.
+const TAB_FADE: f32 = 20.0;
+
+/// The tab strip's scroll offset (0 to -`max`) that shows the tab spanning
+/// `left..right` (unscrolled, from the strip's left edge) clear of the fades,
+/// moving as little as possible. A tab wider than the strip shows its start.
+fn tab_reveal_offset(offset: f32, max: f32, left: f32, right: f32, width: f32) -> f32 {
+    let fade = TAB_FADE * ui_scale();
+    let x = offset.min(width - fade - right).max(fade - left);
+    x.clamp(-max.max(0.0), 0.0)
+}
+
+/// Whether tabs are hidden past the strip's left and right edges, from its
+/// scroll offset (0 at the start, negative once scrolled) and its maximum.
+fn tab_fades(offset: f32, max: f32) -> (bool, bool) {
+    (offset < -1.0, max + offset > 1.0)
 }
 
 /// A header cell: a clickable sort label plus a drag handle on its right edge

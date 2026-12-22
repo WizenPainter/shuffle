@@ -2,6 +2,47 @@
 
 use super::*;
 
+#[test]
+fn closing_a_tab_keeps_the_active_one_and_the_strip_where_it_is() {
+    let tabs = |n: usize| (0..n).map(|_| Tab::new(PathBuf::from("/"))).collect::<Vec<_>>();
+    let pin = |active| TabPin { active, label: "x".into(), width: 300 };
+    let mut p = Pane::with_tabs(tabs(5), ColumnWidths::default());
+    p.active = 3;
+    *p.tab_pinned.borrow_mut() = Some(pin(3));
+    // Closing one before it: same tab active, and nothing to re-scroll for.
+    p.remove_tab(0);
+    assert_eq!((p.active, p.tab_pinned.borrow().clone()), (2, Some(pin(2))));
+    // Closing one after it changes nothing.
+    p.remove_tab(3);
+    assert_eq!((p.active, p.tab_pinned.borrow().clone()), (2, Some(pin(2))));
+    // Closing the active, last one falls back to its neighbour.
+    p.remove_tab(2);
+    assert_eq!((p.active, p.tabs.len()), (1, 2));
+}
+
+#[test]
+fn the_active_tab_scrolls_into_view() {
+    // Six 100pt tabs in a 300pt strip: 300 to scroll at most.
+    let at = |offset: f32, tab: f32| tab_reveal_offset(offset, 300.0, tab * 100.0, tab * 100.0 + 100.0, 300.0);
+    assert_eq!(at(0.0, 1.0), 0.0); // already in view: stays put
+    assert_eq!(at(0.0, 3.0), -120.0); // just far enough, clear of the fade
+    assert_eq!(at(0.0, 5.0), -300.0); // the last tab: all the way
+    assert_eq!(at(-300.0, 1.0), -80.0); // back to the left
+    assert_eq!(at(-300.0, 0.0), 0.0);
+    // Everything fits: never scrolled.
+    assert_eq!(tab_reveal_offset(-50.0, 0.0, 0.0, 100.0, 300.0), 0.0);
+    // Wider than the strip: its start shows.
+    assert_eq!(tab_reveal_offset(0.0, 300.0, 200.0, 600.0, 300.0), -180.0);
+}
+
+#[test]
+fn tab_strip_fades_only_the_edges_with_more_tabs() {
+    assert_eq!(tab_fades(0.0, 0.0), (false, false));
+    assert_eq!(tab_fades(0.0, 200.0), (false, true));
+    assert_eq!(tab_fades(-80.0, 200.0), (true, true));
+    assert_eq!(tab_fades(-200.0, 200.0), (true, false));
+}
+
 /// A file name built to break out of an AppleScript string literal stays
 /// plain data: it reaches the script unchanged and runs nothing.
 #[test]
