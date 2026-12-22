@@ -1,0 +1,1314 @@
+//! Copying, moving and trashing local files: background jobs with progress, name
+//! conflicts, crash-safe staging, and undo.
+
+use crate::*;
+
+// ----- file operations: background copy/move with progress + undo ---------
+//
+// The engine never overwrites and never shows a half-written item under its
+// final name:
+// - every placement goes through the kernel's own exclusive check
+//   (`renamex_np(RENAME_EXCL)`, `copyfile(COPYFILE_EXCL)`), so there is no
+//   window between "is the name free?" and "take it";
+// - copies are written to a hidden `.shuffle-partial-…` sibling in the
+//   destination folder and published with one exclusive rename, so a crash or
+//   cancel leaves at most a hidden dotfile (swept once it's a day old);
+// - a move that has to copy (another volume) flushes the copy to disk, then
+//   deletes only the sources that are still exactly as it read them.
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum TransferKind {
+    Copy,
+    Move,
+}
+
+/// What to do when the destination name is taken. Nothing ever overwrites:
+/// Replace (`TransferJob::replace`) moves the old item to the Trash first.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ConflictPolicy {
+    /// Leave the existing item alone and report it.
+    Skip,
+    /// Take the next free Finder-style name ("name 2.ext").
+    KeepBoth,
+}
+
+/// A copy/move's (source, destination) pairs, grouped by what happens when a
+/// destination name is taken by the time the item lands.
+#[derive(Default, Debug)]
+pub(crate) struct TransferJob {
+    /// Taken names are left alone and reported.
+    pub(crate) skip_taken: Vec<(PathBuf, PathBuf)>,
+    /// Taken names make the item take the next free name ("name 2").
+    pub(crate) keep_both: Vec<(PathBuf, PathBuf)>,
+    /// The item already at the destination goes to the Trash first, so undo
+    /// can bring it back.
+    pub(crate) replace: Vec<(PathBuf, PathBuf)>,
+}
+
+impl TransferJob {
+    /// How many items the job places at most.
+    pub(crate) fn len(&self) -> usize {
+        self.skip_taken.len() + self.keep_both.len() + self.replace.len()
+    }
+
+    /// All `pairs` handled by one policy.
+    pub(crate) fn uniform(pairs: Vec<(PathBuf, PathBuf)>, policy: ConflictPolicy) -> Self {
+        match policy {
+            ConflictPolicy::Skip => TransferJob { skip_taken: pairs, ..Default::default() },
+            ConflictPolicy::KeepBoth => TransferJob { keep_both: pairs, ..Default::default() },
+        }
+    }
+}
+
+/// Run every group of `job`: the replace group first clears its
+/// destinations, then each group runs with its policy.
+pub(crate) fn run_transfer_job(job: &TransferJob, kind: TransferKind, prog: &JobProgress) -> TransferOutcome {
+    let cleared = clear_for_replace(&job.replace, kind);
+    let skip_taken: Vec<_> = job.skip_taken.iter().cloned().chain(cleared.pairs).collect();
+    let keep_both: Vec<_> = job.keep_both.iter().cloned().chain(cleared.keep_both).collect();
+    let groups = [(&skip_taken, ConflictPolicy::Skip), (&keep_both, ConflictPolicy::KeepBoth)];
+    let mut out = TransferOutcome { placed: Vec::new(), replaced: cleared.trashed, err: cleared.err };
+    for (pairs, policy) in groups.into_iter().filter(|(pairs, _)| !pairs.is_empty()) {
+        let part = run_transfer(pairs, kind, policy, prog);
+        out.placed.extend(part.placed);
+        out.err = join_notes(out.err, part.err);
+    }
+    out
+}
+
+/// What `clear_for_replace` left for the transfer to do.
+#[derive(Default)]
+pub(crate) struct ClearedForReplace {
+    /// Pairs whose destination name is free now.
+    pub(crate) pairs: Vec<(PathBuf, PathBuf)>,
+    /// Copies whose destination holds their own source: kept beside it.
+    pub(crate) keep_both: Vec<(PathBuf, PathBuf)>,
+    /// (replaced item, where it is in the Trash).
+    pub(crate) trashed: Vec<(PathBuf, PathBuf)>,
+    pub(crate) err: Option<String>,
+}
+
+/// Move each taken destination of `pairs` to the Trash. A destination that
+/// holds its own source is never trashed: a copy is kept beside it, a move
+/// is dropped.
+fn clear_for_replace(pairs: &[(PathBuf, PathBuf)], kind: TransferKind) -> ClearedForReplace {
+    let mut out = ClearedForReplace::default();
+    for (src, dest) in pairs {
+        let pair = (src.clone(), dest.clone());
+        if src.starts_with(dest) {
+            if kind == TransferKind::Copy {
+                out.keep_both.push(pair);
+            }
+            continue;
+        }
+        if fs::symlink_metadata(dest).is_err() {
+            out.pairs.push(pair);
+            continue;
+        }
+        match trash_for_undo(dest) {
+            Some(at) => {
+                if !at.as_os_str().is_empty() {
+                    out.trashed.push((dest.clone(), at));
+                }
+                out.pairs.push(pair);
+            }
+            None => {
+                let note = format!("Couldn\u{2019}t move \u{201c}{}\u{201d} to the Trash; left it in place", path_label(dest));
+                out.err = join_notes(out.err.take(), Some(note));
+            }
+        }
+    }
+    out
+}
+
+/// Two optional status notes as one.
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}; {b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// Live progress of one background copy/move, shared with its worker.
+#[derive(Default)]
+pub(crate) struct JobProgress {
+    /// Bytes that need copying; grows while a size walk runs alongside the
+    /// copy (0 for pure renames).
+    pub(crate) total: AtomicU64,
+    pub(crate) done: AtomicU64,
+    pub(crate) cancel: AtomicBool,
+    /// Remote transfers only: hold at the next chunk until cleared.
+    pub(crate) paused: AtomicBool,
+}
+
+impl JobProgress {
+    pub(crate) fn add_total(&self, n: u64) {
+        self.total.fetch_add(n, Ordering::Relaxed);
+    }
+}
+
+/// A copy/move in flight, as the progress panel sees it.
+pub(crate) struct FileJob {
+    pub(crate) id: u64,
+    pub(crate) label: String,
+    pub(crate) started: Instant,
+    pub(crate) prog: Arc<JobProgress>,
+    /// A server upload/download (can pause, and be retried after a failure).
+    pub(crate) remote: Option<RemoteJob>,
+    /// Why a remote job stopped; it stays listed with Retry until dismissed.
+    pub(crate) error: Option<String>,
+}
+
+/// What a remote transfer moves, kept so a failed one can be retried and
+/// pick up where it stopped.
+#[derive(Clone)]
+pub(crate) enum RemoteJob {
+    /// Local items into a server folder. `plan` holds the chosen remote
+    /// names once picked, so a retry resumes them instead of picking anew.
+    Upload {
+        server: SftpServer,
+        dir: String,
+        locals: Vec<PathBuf>,
+        plan: Arc<Mutex<Option<Vec<(PathBuf, String)>>>>,
+    },
+    /// One server file to a local path; `open_after` opens it when done.
+    Download { server: SftpServer, remote: String, local: PathBuf, open_after: bool },
+}
+
+/// Fingerprint of an item tree that changes when any entry does: every
+/// entry's relative path, identity, size, mtime and ctime folded into an
+/// order-independent digest (constant memory, however big the tree — each
+/// undoable copy keeps one). An unreadable tree never authorizes destructive
+/// undo.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub(crate) struct TreeStamp {
+    pub(crate) bytes: u64,
+    pub(crate) items: u64,
+    digest: u64,
+    pub(crate) complete: bool,
+}
+
+/// One item a transfer put in place (`stamp` only where undo needs it).
+pub(crate) struct Placed {
+    pub(crate) src: PathBuf,
+    pub(crate) dest: PathBuf,
+    pub(crate) stamp: Option<TreeStamp>,
+    /// A partially retired source needs restoration of its missing subtrees
+    /// before the destination copy can safely be undone.
+    undo_steps: Option<Vec<UndoStep>>,
+}
+
+pub(crate) struct TransferOutcome {
+    pub(crate) placed: Vec<Placed>,
+    /// (replaced item, where it is in the Trash).
+    pub(crate) replaced: Vec<(PathBuf, PathBuf)>,
+    /// What went wrong or was kept, for the status line.
+    pub(crate) err: Option<String>,
+}
+
+/// A reversible file operation. Pairs are (original, where it is now).
+pub(crate) enum UndoOp {
+    Moved(Vec<(PathBuf, PathBuf)>),
+    Renamed(Vec<(PathBuf, PathBuf)>),
+    Trashed(Vec<(PathBuf, PathBuf)>),
+    /// Items this app created (new folder/file, archive): undo trashes them.
+    Created(Vec<PathBuf>),
+    /// Items an operation brought into being (copies, things put back from
+    /// the Trash) and how they looked then: undo trashes only the unchanged.
+    Placed(Vec<(PathBuf, Option<TreeStamp>)>),
+    Steps(Vec<UndoStep>),
+}
+
+pub(crate) enum UndoStep {
+    Check { path: PathBuf, stamp: TreeStamp },
+    Transfer { src: PathBuf, dest: PathBuf, kind: TransferKind, as_placed: bool },
+    Trash { path: PathBuf, stamp: Option<TreeStamp> },
+}
+
+impl UndoOp {
+    pub(crate) fn label(&self) -> String {
+        match self {
+            UndoOp::Moved(p) => format!("Move of {}", items_label(p.len())),
+            UndoOp::Renamed(p) if p.len() == 1 => format!("Rename of “{}”", path_label(&p[0].1)),
+            UndoOp::Renamed(p) => format!("Rename of {}", items_label(p.len())),
+            UndoOp::Trashed(p) => format!("Move to Trash of {}", items_label(p.len())),
+            UndoOp::Created(p) if p.len() == 1 => format!("New “{}”", path_label(&p[0])),
+            UndoOp::Created(p) => format!("New {}", items_label(p.len())),
+            UndoOp::Placed(p) => format!("Copy of {}", items_label(p.len())),
+            UndoOp::Steps(_) => "Partial move".into(),
+        }
+    }
+}
+
+/// An undo/redo stack entry. Undoing one records its inverse on the redo
+/// stack (and vice versa) under the same label.
+pub(crate) struct UndoEntry {
+    pub(crate) label: String,
+    pub(crate) op: UndoOp,
+}
+
+/// Undo generations kept (each stack).
+const UNDO_DEPTH: usize = 64;
+
+pub(crate) fn push_capped(stack: &mut Vec<UndoEntry>, entry: UndoEntry) {
+    stack.push(entry);
+    if stack.len() > UNDO_DEPTH {
+        stack.remove(0);
+    }
+}
+
+/// What a finished transfer leaves on the undo/redo stacks.
+pub(crate) enum Record {
+    /// A fresh user action: onto the undo stack (clears redo).
+    Fresh,
+    /// Undoing (`to_redo`) or redoing the entry `label`; its inverse goes on
+    /// the other stack. `as_placed`: the items came back from the Trash, so
+    /// the inverse trashes them again (only if unchanged).
+    Revert { label: String, to_redo: bool, as_placed: bool },
+}
+
+/// The undo op for what a transfer placed.
+pub(crate) fn transfer_undo_op(kind: TransferKind, placed: Vec<Placed>, as_placed: bool) -> UndoOp {
+    if placed.iter().any(|p| p.undo_steps.is_some()) && kind == TransferKind::Move && !as_placed {
+        return UndoOp::Steps(transfer_undo_steps(kind, placed, as_placed));
+    }
+    if kind == TransferKind::Copy || as_placed {
+        UndoOp::Placed(placed.into_iter().map(|p| (p.dest, p.stamp)).collect())
+    } else {
+        UndoOp::Moved(placed.into_iter().map(|p| (p.src, p.dest)).collect())
+    }
+}
+
+fn transfer_undo_steps(kind: TransferKind, placed: Vec<Placed>, as_placed: bool) -> Vec<UndoStep> {
+    placed.into_iter().flat_map(|p| {
+        if kind == TransferKind::Copy || as_placed {
+            vec![UndoStep::Trash { path: p.dest, stamp: p.stamp }]
+        } else if let Some(steps) = p.undo_steps {
+            steps
+        } else {
+            vec![UndoStep::Transfer { src: p.dest, dest: p.src, kind: TransferKind::Move, as_placed: false }]
+        }
+    }).collect()
+}
+
+/// The undo op for a paste that may have replaced items: undo the placed
+/// items first, then bring the replaced ones back from the Trash.
+pub(crate) fn paste_undo_op(kind: TransferKind, placed: Vec<Placed>, replaced: Vec<(PathBuf, PathBuf)>) -> UndoOp {
+    let mut steps = transfer_undo_steps(kind, placed, false);
+    steps.extend(replaced.into_iter().map(|(original, in_trash)| UndoStep::Transfer {
+        src: in_trash, dest: original, kind: TransferKind::Move, as_placed: true,
+    }));
+    UndoOp::Steps(steps)
+}
+
+/// The user's answer for one taken destination name.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) enum ConflictChoice {
+    Replace,
+    KeepBoth,
+    Skip,
+}
+
+/// A copy/move waiting for the user to decide about taken names, one at a
+/// time (or all at once with "Apply to all").
+pub(crate) struct PendingPaste {
+    pub(crate) kind: TransferKind,
+    pub(crate) dest_dir: PathBuf,
+    /// What runs once every conflict is decided.
+    pub(crate) job: TransferJob,
+    /// Undecided conflicts, the one being asked about last.
+    undecided: Vec<(PathBuf, PathBuf)>,
+    pub(crate) apply_to_all: bool,
+}
+
+impl PendingPaste {
+    pub(crate) fn new(kind: TransferKind, dest_dir: PathBuf, plan: PastePlan) -> Self {
+        let beside = plan.beside_original.into_iter().map(|src| {
+            let dest = dest_dir.join(copy_base_name(&src));
+            (src, dest)
+        });
+        let mut job = TransferJob::default();
+        job.keep_both.extend(beside);
+        // A name taken after planning: a copy takes the next free name, a
+        // move leaves the item where it is.
+        match kind {
+            TransferKind::Copy => job.keep_both.extend(plan.clear),
+            TransferKind::Move => job.skip_taken.extend(plan.clear),
+        }
+        let mut undecided = plan.conflicts;
+        undecided.reverse();
+        PendingPaste { kind, dest_dir, job, undecided, apply_to_all: false }
+    }
+
+    /// The (source, taken destination) pair being asked about.
+    pub(crate) fn asking(&self) -> Option<&(PathBuf, PathBuf)> {
+        self.undecided.last()
+    }
+
+    /// Conflicts still to decide, the one being asked about included.
+    pub(crate) fn undecided_count(&self) -> usize {
+        self.undecided.len()
+    }
+
+    /// Apply `choice` to the asked pair, or to all left with "Apply to all".
+    /// Returns whether every conflict is decided.
+    pub(crate) fn decide(&mut self, choice: ConflictChoice) -> bool {
+        let take = if self.apply_to_all { self.undecided.len() } else { 1 };
+        let at = self.undecided.len().saturating_sub(take);
+        for pair in self.undecided.drain(at..).rev() {
+            match choice {
+                ConflictChoice::Replace => self.job.replace.push(pair),
+                ConflictChoice::KeepBoth => self.job.keep_both.push(pair),
+                ConflictChoice::Skip => {}
+            }
+        }
+        self.undecided.is_empty()
+    }
+}
+
+/// "1 item" / "3 items".
+pub(crate) fn items_label(n: usize) -> String {
+    if n == 1 { "1 item".to_string() } else { format!("{n} items") }
+}
+
+/// Finder's name for a copy beside the original: "name copy.ext".
+pub(crate) fn copy_base_name(path: &Path) -> String {
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    match path.extension() {
+        Some(ext) => format!("{stem} copy.{}", ext.to_string_lossy()),
+        None => format!("{stem} copy"),
+    }
+}
+
+/// A copy or move into one folder, with each source sorted by what it needs.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct PastePlan {
+    /// Copies into the folder they already sit in: named "name copy".
+    pub(crate) beside_original: Vec<PathBuf>,
+    /// (source, destination) pairs whose name is free in the folder.
+    pub(crate) clear: Vec<(PathBuf, PathBuf)>,
+    /// Pairs whose name is taken in the folder.
+    pub(crate) conflicts: Vec<(PathBuf, PathBuf)>,
+}
+
+/// Sort `srcs` for a copy/move into `dest_dir`. A folder never goes into
+/// itself or its own subfolder, and moving an item to where it already is
+/// does nothing. `exists` says whether a destination name is taken.
+pub(crate) fn plan_paste(
+    kind: TransferKind,
+    dest_dir: &Path,
+    srcs: Vec<PathBuf>,
+    exists: impl Fn(&Path) -> bool,
+) -> PastePlan {
+    let mut plan = PastePlan::default();
+    for src in srcs {
+        let Some(name) = src.file_name() else { continue };
+        if dest_dir.starts_with(&src) {
+            continue;
+        }
+        if src.parent() == Some(dest_dir) {
+            if kind == TransferKind::Copy {
+                plan.beside_original.push(src);
+            }
+            continue;
+        }
+        let dest = dest_dir.join(name);
+        if exists(&dest) {
+            plan.conflicts.push((src, dest));
+        } else {
+            plan.clear.push((src, dest));
+        }
+    }
+    plan
+}
+
+/// The status-bar badge after a copy/move finished, e.g. "Copied 3 items".
+pub(crate) fn transfer_done_label(kind: TransferKind, count: usize) -> String {
+    let verb = match kind {
+        TransferKind::Copy => "Copied",
+        TransferKind::Move => "Moved",
+    };
+    format!("{verb} {}", items_label(count))
+}
+
+/// The status-bar text at a drive's root with nothing selected.
+pub(crate) fn volume_status(items: usize, space: VolumeSpace) -> String {
+    format!(
+        "{}, {} available of {}",
+        items_label(items),
+        format_size(false, space.available),
+        format_size(false, space.total)
+    )
+}
+
+/// The status-bar text for a folder with nothing selected: its item count and,
+/// once the background walk has summed it, the size of everything below it.
+pub(crate) fn folder_status(items: usize, total_size: Option<u64>) -> String {
+    match total_size {
+        Some(bytes) if bytes != u64::MAX => format!("{}, {}", items_label(items), format_size(false, bytes)),
+        _ => items_label(items),
+    }
+}
+
+// --- no-clobber primitives (macOS) ---
+
+/// Prefix of staged, not-yet-published copies.
+pub(crate) const STAGE_PREFIX: &str = ".shuffle-partial-";
+/// Publish in-file progress at most every this many bytes per file.
+const PROGRESS_STEP: u64 = 1 << 20;
+
+fn next_serial() -> u64 {
+    static N: AtomicU64 = AtomicU64::new(0);
+    N.fetch_add(1, Ordering::Relaxed)
+}
+
+pub(crate) fn c_path(p: &Path) -> std::io::Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(p.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))
+}
+
+fn cancelled_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::Interrupted, "cancelled")
+}
+
+/// rename(2) that fails with `AlreadyExists` instead of replacing whatever is
+/// at `to` — the kernel checks and renames in one step.
+pub(crate) fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
+    let (f, t) = (c_path(from)?, c_path(to)?);
+    if unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) } == 0 {
+        return Ok(());
+    }
+    let e = std::io::Error::last_os_error();
+    // macOS refuses to rename a folder its owner can't write (even within the
+    // same parent) — a read-only folder couldn't be copied (its staged copy
+    // can't be published), moved or renamed. Like Finder, lend the owner
+    // write permission for the rename and put the original mode back after.
+    if e.raw_os_error() == Some(libc::EACCES) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(md) = fs::symlink_metadata(from) {
+            let mode = md.permissions().mode();
+            if md.is_dir() && mode & 0o200 == 0 && fs::set_permissions(from, fs::Permissions::from_mode(mode | 0o200)).is_ok() {
+                let r = unsafe { libc::renamex_np(f.as_ptr(), t.as_ptr(), libc::RENAME_EXCL) };
+                let err = std::io::Error::last_os_error();
+                let at = if r == 0 { to } else { from };
+                let _ = fs::set_permissions(at, fs::Permissions::from_mode(mode));
+                return if r == 0 { Ok(()) } else { Err(err) };
+            }
+        }
+    }
+    if e.raw_os_error() == Some(libc::ENOTSUP) {
+        // Volumes without exclusive rename (some network/FAT disks): best effort.
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        return fs::rename(from, to);
+    }
+    Err(e)
+}
+
+/// Rename without clobbering; a case-only change ("a" → "A", which "exists"
+/// on case-insensitive APFS) goes via a hidden temporary name.
+pub(crate) fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
+    let case_only = from != to
+        && from.parent() == to.parent()
+        && from.to_string_lossy().to_lowercase() == to.to_string_lossy().to_lowercase();
+    if !case_only {
+        return rename_excl(from, to);
+    }
+    let tmp = from.with_file_name(format!(".shuffle-rename-{}-{}", std::process::id(), next_serial()));
+    rename_excl(from, &tmp)?;
+    rename_excl(&tmp, to).inspect_err(|_| {
+        let _ = rename_excl(&tmp, from);
+    })
+}
+
+/// Put something at `dest` via `put` (which must fail with `AlreadyExists`
+/// rather than overwrite). KeepBoth retries at "name 2.ext", "name 3.ext"…
+/// Returns where it landed.
+pub(crate) fn place(
+    dest: &Path,
+    policy: ConflictPolicy,
+    mut put: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    let mut k = 0;
+    loop {
+        let candidate = match (k, dest.file_name()) {
+            (0, _) | (_, None) => dest.to_path_buf(),
+            (k, Some(name)) => dest.with_file_name(keep_both_name(&name.to_string_lossy(), k)),
+        };
+        match put(&candidate) {
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && policy == ConflictPolicy::KeepBoth && k < 10_000 => {
+                k += 1
+            }
+            r => return r.map(|()| candidate),
+        }
+    }
+}
+
+/// The `k`-th Finder-style alternative to `name`: "a.txt" → "a 2.txt",
+/// "a 3.txt"…; an already-numbered "a 2.txt" continues at "a 3.txt".
+pub(crate) fn keep_both_name(name: &str, k: u32) -> String {
+    let (stem, ext) = match name.rsplit_once('.') {
+        Some((s, e)) if !s.is_empty() => (s, Some(e)),
+        _ => (name, None),
+    };
+    let (base, start) = match stem.rsplit_once(' ') {
+        Some((b, n)) if !b.is_empty() && !n.starts_with('0') => match n.parse::<u32>() {
+            Ok(n) if n >= 2 => (b, n),
+            _ => (stem, 1),
+        },
+        _ => (stem, 1),
+    };
+    let n = start.saturating_add(k);
+    match ext {
+        Some(e) => format!("{base} {n}.{e}"),
+        None => format!("{base} {n}"),
+    }
+}
+
+/// The names of the items in the local folder `dir` (empty if unreadable).
+pub(crate) fn names_in(dir: &Path) -> HashSet<String> {
+    fs::read_dir(dir)
+        .map(|rd| rd.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+        .unwrap_or_default()
+}
+
+/// `name` if it isn't in `taken`, else the first free Finder-style
+/// alternative ("a 2.txt", …; a folder's dots are not an extension).
+pub(crate) fn unique_name_among(name: &str, is_dir: bool, taken: &HashSet<String>) -> String {
+    if !taken.contains(name) {
+        return name.to_string();
+    }
+    for k in 1..10_000 {
+        let cand = if is_dir {
+            // Append the number to the whole name ("v1.2" → "v1.2 2").
+            keep_both_name(&format!("{name}.x"), k).trim_end_matches(".x").to_string()
+        } else {
+            keep_both_name(name, k)
+        };
+        if !taken.contains(&cand) {
+            return cand;
+        }
+    }
+    name.to_string()
+}
+
+fn fsync_path(p: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(p)?;
+    if unsafe { libc::fsync(f.as_raw_fd()) } == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) }
+}
+
+/// fsync `dir`, then one F_FULLFSYNC so the drive's own cache reaches the
+/// platter/flash too (plain fsync on macOS stops at the drive).
+fn full_barrier(dir: &Path) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let f = fs::File::open(dir)?;
+    if unsafe { libc::fcntl(f.as_raw_fd(), libc::F_FULLFSYNC) } == -1
+        && unsafe { libc::fsync(f.as_raw_fd()) } != 0
+    {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+// --- test hooks (compiled out of the app) ---
+
+#[cfg(test)]
+thread_local! {
+    /// Treat every move as crossing volumes (copy + verified delete).
+    pub(crate) static TEST_FORCE_EXDEV: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Never clone (forces real byte copies, so progress/cancel are visible).
+    pub(crate) static TEST_NO_CLONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Runs after a copy-based move's copy is published, before sources go.
+    pub(crate) static TEST_BEFORE_DELETE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Undo "trashes" into this folder instead of the real Trash.
+    pub(crate) static TEST_TRASH: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn hook_force_exdev() -> bool {
+    TEST_FORCE_EXDEV.get()
+}
+#[cfg(not(test))]
+fn hook_force_exdev() -> bool {
+    false
+}
+#[cfg(test)]
+fn hook_no_clone() -> bool {
+    TEST_NO_CLONE.get()
+}
+#[cfg(not(test))]
+fn hook_no_clone() -> bool {
+    false
+}
+#[cfg(test)]
+fn hook_before_delete() {
+    TEST_BEFORE_DELETE.with(|h| {
+        if let Some(f) = h.borrow().as_ref() {
+            f()
+        }
+    });
+}
+#[cfg(not(test))]
+fn hook_before_delete() {}
+
+// --- copying ---
+
+/// Settings shared by every file of one transfer (Sync: files copy in parallel).
+pub(crate) struct CopyCtx<'a> {
+    pub(crate) prog: &'a JobProgress,
+    /// Try APFS clones (instant, no extra space) before copying bytes.
+    pub(crate) clone: bool,
+    /// fsync everything written (moves, before their sources are deleted).
+    pub(crate) durable: bool,
+}
+
+/// A source entry as a copy-based move read it.
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
+pub(crate) struct SrcStamp {
+    pub(crate) path: PathBuf,
+    pub(crate) dev: u64,
+    ino: u64,
+    pub(crate) size: u64,
+    pub(crate) mtime: (i64, i64),
+    ctime: (i64, i64),
+    pub(crate) is_dir: bool,
+}
+
+impl SrcStamp {
+    pub(crate) fn of(path: &Path, md: &fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        SrcStamp {
+            path: path.to_path_buf(),
+            dev: md.dev() as u64,
+            ino: md.ino(),
+            size: md.size(),
+            mtime: (md.mtime(), md.mtime_nsec()),
+            ctime: (md.ctime(), md.ctime_nsec()),
+            is_dir: md.is_dir(),
+        }
+    }
+}
+
+/// Small pool for copying a folder's files side by side (small-file-heavy
+/// trees are latency-bound, not bandwidth-bound).
+fn copy_pool() -> &'static rayon::ThreadPool {
+    static POOL: OnceLock<rayon::ThreadPool> = OnceLock::new();
+    POOL.get_or_init(|| {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .thread_name(|i| format!("shuffle-copy-{i}"))
+            .build()
+            .expect("copy thread pool")
+    })
+}
+
+/// copyfile's per-file callback state: in-file progress and cancel.
+pub(crate) struct CopyStatus<'a> {
+    pub(crate) prog: &'a JobProgress,
+    /// Bytes of this file already added to `prog.done`.
+    counted: u64,
+}
+
+extern "C" fn copy_status_cb(
+    what: libc::c_int,
+    stage: libc::c_int,
+    state: libc::copyfile_state_t,
+    _src: *const libc::c_char,
+    _dst: *const libc::c_char,
+    ctx: *mut libc::c_void,
+) -> libc::c_int {
+    // SAFETY: ctx is the `CopyStatus` that `copy_file` keeps alive across the call.
+    let st = unsafe { &mut *(ctx as *mut CopyStatus) };
+    if st.prog.cancel.load(Ordering::Relaxed) {
+        return libc::COPYFILE_QUIT;
+    }
+    if what == libc::COPYFILE_COPY_DATA && stage == libc::COPYFILE_PROGRESS {
+        let mut copied: libc::off_t = 0;
+        let ok = unsafe {
+            libc::copyfile_state_get(
+                state,
+                libc::COPYFILE_STATE_COPIED as u32,
+                &mut copied as *mut libc::off_t as *mut libc::c_void,
+            )
+        } == 0;
+        let copied = copied.max(0) as u64;
+        if ok && copied >= st.counted + PROGRESS_STEP {
+            st.prog.done.fetch_add(copied - st.counted, Ordering::Relaxed);
+            st.counted = copied;
+        }
+    }
+    libc::COPYFILE_CONTINUE
+}
+
+/// Copy one regular file to `dst` (which must not exist) with all metadata,
+/// cloning where the volume can. Progress lands inside the file and a cancel
+/// stops it within a chunk.
+fn copy_file(src: &Path, dst: &Path, len: u64, cx: &CopyCtx) -> std::io::Result<()> {
+    let (s, d) = (c_path(src)?, c_path(dst)?);
+    let mut status = CopyStatus { prog: cx.prog, counted: 0 };
+    let mut flags = libc::COPYFILE_METADATA | libc::COPYFILE_DATA | libc::COPYFILE_EXCL | libc::COPYFILE_NOFOLLOW_SRC;
+    if cx.clone {
+        flags |= libc::COPYFILE_CLONE;
+    }
+    // SAFETY: the state is freed before returning; the callback context
+    // outlives the copyfile call.
+    let (rc, err) = unsafe {
+        let state = libc::copyfile_state_alloc();
+        libc::copyfile_state_set(state, libc::COPYFILE_STATE_STATUS_CB as u32, copy_status_cb as *const libc::c_void);
+        libc::copyfile_state_set(
+            state,
+            libc::COPYFILE_STATE_STATUS_CTX as u32,
+            &mut status as *mut CopyStatus as *const libc::c_void,
+        );
+        let rc = libc::copyfile(s.as_ptr(), d.as_ptr(), state, flags);
+        let err = std::io::Error::last_os_error();
+        libc::copyfile_state_free(state);
+        (rc, err)
+    };
+    if rc != 0 {
+        if cx.prog.cancel.load(Ordering::Relaxed) || err.raw_os_error() == Some(libc::ECANCELED) {
+            return Err(cancelled_error());
+        }
+        return Err(err);
+    }
+    // Clones (and small files) report no progress; count the rest now.
+    cx.prog.done.fetch_add(len.saturating_sub(status.counted), Ordering::Relaxed);
+    if cx.durable {
+        fsync_path(dst)?;
+    }
+    Ok(())
+}
+
+/// Give a copied folder its source's xattrs, ACL, mode, flags and dates —
+/// after its children are written, so their arrival doesn't bump the mtime.
+fn copy_dir_metadata(src: &Path, dst: &Path, md: &fs::Metadata) {
+    let (Ok(s), Ok(d)) = (c_path(src), c_path(dst)) else { return };
+    // SAFETY: plain C call on NUL-terminated paths.
+    unsafe {
+        libc::copyfile(s.as_ptr(), d.as_ptr(), std::ptr::null_mut(), libc::COPYFILE_METADATA | libc::COPYFILE_NOFOLLOW);
+    }
+    set_dates(dst, md);
+}
+
+/// Give `dst` the access/modification dates in `md`.
+fn set_dates(dst: &Path, md: &fs::Metadata) {
+    use std::os::unix::fs::MetadataExt;
+    let Ok(d) = c_path(dst) else { return };
+    let ts = [
+        libc::timespec { tv_sec: md.atime(), tv_nsec: md.atime_nsec() },
+        libc::timespec { tv_sec: md.mtime(), tv_nsec: md.mtime_nsec() },
+    ];
+    // SAFETY: plain C call on a NUL-terminated path.
+    unsafe { libc::utimensat(libc::AT_FDCWD, d.as_ptr(), ts.as_ptr(), libc::AT_SYMLINK_NOFOLLOW) };
+}
+
+/// clonefile keeps files' dates but stamps every cloned folder "now": put
+/// the source folders' dates back, children before parents.
+fn fix_cloned_dir_dates(src: &Path, dst: &Path, md: &fs::Metadata) {
+    for e in fs::read_dir(src).into_iter().flatten().flatten() {
+        if let Some(m) = e.metadata().ok().filter(|m| m.is_dir()) {
+            fix_cloned_dir_dates(&e.path(), &dst.join(e.file_name()), &m);
+        }
+    }
+    set_dates(dst, md);
+}
+
+/// Copy one entry of any kind to `dst` (which must not exist), keeping
+/// symlinks as symlinks. A move passes `manifest` to record each source as
+/// it was read. Sockets/FIFOs/devices are skipped (a move leaves them).
+fn copy_entry(
+    src: &Path,
+    dst: &Path,
+    cx: &CopyCtx,
+    manifest: Option<&Mutex<Vec<SrcStamp>>>,
+) -> std::io::Result<()> {
+    if cx.prog.cancel.load(Ordering::Relaxed) {
+        return Err(cancelled_error());
+    }
+    let md = fs::symlink_metadata(src)?;
+    let ft = md.file_type();
+    if ft.is_symlink() {
+        std::os::unix::fs::symlink(fs::read_link(src)?, dst)?;
+    } else if ft.is_dir() {
+        copy_dir(src, dst, &md, cx, manifest)?;
+    } else if ft.is_file() {
+        copy_file(src, dst, md.len(), cx)?;
+    } else {
+        return Ok(());
+    }
+    if let Some(m) = manifest {
+        m.lock().unwrap_or_else(|e| e.into_inner()).push(SrcStamp::of(src, &md));
+    }
+    Ok(())
+}
+
+fn copy_dir(
+    src: &Path,
+    dst: &Path,
+    md: &fs::Metadata,
+    cx: &CopyCtx,
+    manifest: Option<&Mutex<Vec<SrcStamp>>>,
+) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    // Owner-writable while filling; the real mode comes with the metadata.
+    fs::DirBuilder::new().mode(0o700).create(dst)?;
+    let mut files = Vec::new();
+    for e in fs::read_dir(src)? {
+        let e = e?;
+        let (from, to) = (e.path(), dst.join(e.file_name()));
+        if e.file_type()?.is_file() {
+            files.push((from, to));
+        } else {
+            copy_entry(&from, &to, cx, manifest)?;
+        }
+    }
+    if files.len() > 1 {
+        copy_pool().install(|| files.par_iter().try_for_each(|(f, t)| copy_entry(f, t, cx, manifest)))?;
+    } else {
+        for (f, t) in &files {
+            copy_entry(f, t, cx, manifest)?;
+        }
+    }
+    copy_dir_metadata(src, dst, md);
+    if cx.durable {
+        fsync_path(dst)?;
+    }
+    Ok(())
+}
+
+/// Copy `src` to the staged path. A folder copy (not a move) first tries one
+/// `clonefile` of the whole tree — instant on APFS, all metadata kept — and
+/// otherwise walks. Returns whether it was cloned whole.
+pub(crate) fn copy_item(
+    src: &Path,
+    staged: &Path,
+    cx: &CopyCtx,
+    manifest: Option<&Mutex<Vec<SrcStamp>>>,
+) -> std::io::Result<bool> {
+    validate_copy_destination(src, staged.parent().ok_or(std::io::ErrorKind::InvalidInput)?)?;
+    const CLONE_NOFOLLOW: u32 = 0x0001;
+    let md = fs::symlink_metadata(src)?;
+    if cx.clone && manifest.is_none() && md.is_dir() {
+        let (s, d) = (c_path(src)?, c_path(staged)?);
+        if unsafe { libc::clonefile(s.as_ptr(), d.as_ptr(), CLONE_NOFOLLOW) } == 0 {
+            fix_cloned_dir_dates(src, staged, &md);
+            return Ok(true);
+        }
+        // Another volume, or no clone support: copy file by file instead.
+        remove_staged(staged);
+    }
+    copy_entry(src, staged, cx, manifest).map(|()| false)
+}
+
+/// A hidden staging name beside the final destination.
+fn staged_path(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    let mut n = name.to_string_lossy().into_owned();
+    // Stay well under NAME_MAX (255 bytes) with the prefix added.
+    while n.len() > 200 {
+        n.pop();
+    }
+    dir.join(format!("{STAGE_PREFIX}{}-{}-{n}", std::process::id(), next_serial()))
+}
+
+/// Delete a staged (never published) item, even one whose folders already
+/// took on read-only modes.
+pub(crate) fn remove_staged(p: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(md) = fs::symlink_metadata(p) else { return };
+    if !md.is_dir() {
+        let _ = fs::remove_file(p);
+        return;
+    }
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
+        for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            if e.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(e.path());
+            }
+        }
+    }
+    let _ = fs::remove_dir_all(p);
+}
+
+/// Remove partials a crashed run left in `dir`: a day since their last
+/// status change, and not from a process that's still alive.
+pub(crate) fn sweep_stale_partials(dir: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let day_ago = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64 - 86_400)
+        .unwrap_or(0);
+    for e in fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let Some(rest) = name.strip_prefix(STAGE_PREFIX) else { continue };
+        let pid: i32 = rest.split('-').next().and_then(|p| p.parse().ok()).unwrap_or(0);
+        let alive = pid > 0 && (pid as u32 == std::process::id() || unsafe { libc::kill(pid, 0) } == 0);
+        if !alive && fs::symlink_metadata(e.path()).is_ok_and(|m| m.ctime() < day_ago) {
+            remove_staged(&e.path());
+        }
+    }
+}
+
+/// Add the bytes under `p` to `prog.total` as they're found (runs beside the
+/// copy, so copying starts at once instead of after a full pre-walk).
+fn add_sizes(p: &Path, prog: &JobProgress, stop: &AtomicBool) {
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(p) = stack.pop() {
+        if stop.load(Ordering::Relaxed) || prog.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        match fs::symlink_metadata(&p) {
+            Ok(m) if m.is_dir() => {
+                stack.extend(fs::read_dir(&p).into_iter().flatten().flatten().map(|e| e.path()));
+            }
+            Ok(m) if m.is_file() => {
+                prog.total.fetch_add(m.len(), Ordering::Relaxed);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Fingerprint the tree at `p` (symlinks not followed).
+pub(crate) fn tree_stamp(p: &Path) -> TreeStamp {
+    let mut s = TreeStamp { complete: true, ..TreeStamp::default() };
+    let mut stack = vec![p.to_path_buf()];
+    while let Some(entry) = stack.pop() {
+        let Ok(m) = fs::symlink_metadata(&entry) else { s.complete = false; continue };
+        let relative = entry.strip_prefix(p).expect("entry under snapshot root");
+        {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            SrcStamp::of(relative, &m).hash(&mut h);
+            s.digest = s.digest.wrapping_add(h.finish());
+            s.items += 1;
+        }
+        if m.is_dir() {
+            match fs::read_dir(&entry) {
+                Ok(entries) => for entry in entries {
+                    match entry {
+                        Ok(entry) => stack.push(entry.path()),
+                        Err(_) => s.complete = false,
+                    }
+                },
+                Err(_) => s.complete = false,
+            }
+        } else if m.is_file() {
+            s.bytes += m.len();
+        }
+    }
+    s
+}
+
+#[derive(Default)]
+pub(crate) struct SourceCleanup {
+    pub(crate) changed: usize,
+    pub(crate) removed: Vec<PathBuf>,
+    errors: Vec<String>,
+}
+
+/// Check before deleting children (which change their parents' dates).
+/// Keep an exact list of successful removals for partial-move undo.
+fn delete_moved_sources(manifest: Vec<SrcStamp>) -> SourceCleanup {
+    // Check everything first: deleting a child touches its folder's dates.
+    let mut result = SourceCleanup::default();
+    let mut doomed = Vec::new();
+    for s in manifest {
+        match fs::symlink_metadata(&s.path) {
+            Ok(m) if SrcStamp::of(&s.path, &m) == s => doomed.push(s),
+            Ok(_) => result.changed += 1,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => result.removed.push(s.path),
+            Err(e) => result.errors.push(format!("Couldn't inspect “{}”: {e}", path_label(&s.path))),
+        }
+    }
+    doomed.sort_by_key(|s| std::cmp::Reverse(s.path.components().count()));
+    for s in doomed {
+        // A folder that kept a changed child (or gained one) stays.
+        match if s.is_dir { fs::remove_dir(&s.path) } else { fs::remove_file(&s.path) } {
+            Ok(()) => result.removed.push(s.path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => result.removed.push(s.path),
+            Err(e) => result.errors.push(format!("Couldn't remove “{}”: {e}", path_label(&s.path))),
+        }
+    }
+    result
+}
+
+fn place_error(verb: &str, src: &Path, dest: &Path, e: &std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::AlreadyExists {
+        format!("“{}” already exists there", path_label(dest))
+    } else {
+        format!("Couldn't {verb} “{}”: {e}", path_label(src))
+    }
+}
+
+/// Copy one item through a staged sibling and publish it; for a move, then
+/// retire the sources. Ok: what was placed plus a note (originals kept).
+/// Err(None): cancelled.
+fn transfer_by_copy(
+    src: &Path,
+    dest: &Path,
+    kind: TransferKind,
+    policy: ConflictPolicy,
+    cx: &CopyCtx,
+    swept: &mut HashSet<PathBuf>,
+) -> Result<(Placed, Option<String>), Option<String>> {
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
+        return Err(Some(format!("Couldn't copy “{}”", path_label(src))));
+    };
+    if swept.insert(dir.to_path_buf()) {
+        sweep_stale_partials(dir);
+    }
+    // Fast path only — the publish below is what actually guarantees it.
+    if policy == ConflictPolicy::Skip && fs::symlink_metadata(dest).is_ok() {
+        return Err(Some(format!("“{}” already exists there", path_label(dest))));
+    }
+    let staged = staged_path(dir, name);
+    let manifest = (kind == TransferKind::Move).then(|| Mutex::new(Vec::new()));
+    let cloned = match copy_item(src, &staged, cx, manifest.as_ref()) {
+        Ok(c) => c,
+        Err(e) => {
+            remove_staged(&staged);
+            if cx.prog.cancel.load(Ordering::Relaxed) || e.kind() == std::io::ErrorKind::Interrupted {
+                return Err(None);
+            }
+            return Err(Some(format!("Couldn't copy “{}”: {e}", path_label(src))));
+        }
+    };
+    let dest = match place(dest, policy, |d| rename_excl(&staged, d)) {
+        Ok(d) => d,
+        Err(e) => {
+            remove_staged(&staged);
+            return Err(Some(place_error("copy", src, dest, &e)));
+        }
+    };
+    let mut note = None;
+    let mut undo_steps = None;
+    if let Some(m) = manifest {
+        let manifest = m.into_inner().unwrap_or_else(|e| e.into_inner());
+        let mut removed = Vec::new();
+        // The copy must be on disk before any original goes.
+        if let Err(e) = full_barrier(dir) {
+            note = Some(format!("Couldn't flush “{}” to disk ({e}); kept the original", path_label(src)));
+        } else {
+            hook_before_delete();
+            let cleanup = delete_moved_sources(manifest);
+            removed = cleanup.removed;
+            if !cleanup.errors.is_empty() {
+                note = Some(format!("Move copied “{}”, but source cleanup was incomplete: {} ({} errors)",
+                    path_label(src), cleanup.errors[0], cleanup.errors.len()));
+                if cleanup.changed > 0 {
+                    note.as_mut().unwrap().push_str("; sources changed during the move and were kept");
+                }
+            } else if cleanup.changed > 0 {
+                note = Some(format!("“{}” changed during the move; kept the original", path_label(src)));
+            }
+        }
+        if !removed.iter().any(|path| path == src) {
+            // Restore only subtrees actually removed, never replace retained
+            // or edited originals. Leave the destination intact until every
+            // restoration succeeds; its snapshot is checked before trashing.
+            removed.sort_by_key(|path| path.components().count());
+            let mut roots: Vec<PathBuf> = Vec::new();
+            for path in removed {
+                if !roots.iter().any(|root| path.starts_with(root)) { roots.push(path); }
+            }
+            let snapshot = tree_stamp(&dest);
+            let mut steps = vec![UndoStep::Check { path: dest.clone(), stamp: snapshot.clone() }];
+            steps.extend(roots.into_iter().map(|path| UndoStep::Transfer {
+                src: dest.join(path.strip_prefix(src).expect("removed source entry")),
+                dest: path,
+                kind: TransferKind::Copy,
+                as_placed: false,
+            }));
+            steps.push(UndoStep::Trash { path: dest.clone(), stamp: Some(snapshot) });
+            undo_steps = Some(steps);
+        }
+    }
+    let stamp = (kind == TransferKind::Copy || cloned).then(|| tree_stamp(&dest));
+    if cloned {
+        cx.prog.done.fetch_add(stamp.as_ref().map_or(0, |s| s.bytes), Ordering::Relaxed);
+    }
+    Ok((Placed { src: src.to_path_buf(), dest, stamp, undo_steps }, note))
+}
+
+/// Copy or move each (src, dest) pair. Moves try an exclusive rename first
+/// (instant on one volume) and fall back to copy + verified delete across
+/// volumes. Copies clone on APFS (whole folders in one call) and are staged
+/// under a hidden name until complete. Never overwrites: `policy` says what a
+/// taken name gets. A cancel stops mid-file; the partial item is removed.
+pub(crate) fn run_transfer(
+    pairs: &[(PathBuf, PathBuf)],
+    kind: TransferKind,
+    policy: ConflictPolicy,
+    prog: &JobProgress,
+) -> TransferOutcome {
+    let mut placed = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
+    let mut to_copy = Vec::new();
+    for (src, dest) in pairs {
+        if let Err(e) = dest.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
+            .and_then(|dir| validate_copy_destination(src, dir))
+        {
+            notes.push(place_error("transfer", src, dest, &e));
+            continue;
+        }
+        if kind == TransferKind::Move && !hook_force_exdev() {
+            match place(dest, policy, |d| rename_excl(src, d)) {
+                Ok(d) => {
+                    placed.push(Placed { src: src.clone(), dest: d, stamp: None, undo_steps: None });
+                    continue;
+                }
+                Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
+                Err(e) => {
+                    notes.push(place_error("move", src, dest, &e));
+                    continue;
+                }
+            }
+        }
+        to_copy.push((src, dest));
+    }
+    if !to_copy.is_empty() {
+        let cx = CopyCtx { prog, clone: !hook_no_clone(), durable: kind == TransferKind::Move };
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                for (src, _) in &to_copy {
+                    add_sizes(src, prog, &stop);
+                }
+            });
+            let mut swept = HashSet::new();
+            for (src, dest) in &to_copy {
+                if prog.cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                match transfer_by_copy(src, dest, kind, policy, &cx, &mut swept) {
+                    Ok((p, note)) => {
+                        placed.push(p);
+                        notes.extend(note);
+                    }
+                    Err(Some(e)) => notes.push(e),
+                    Err(None) => break,
+                }
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+    }
+    let err = match notes.len() {
+        0 => None,
+        1 => notes.pop(),
+        n => Some(format!("{} (+{} more)", notes[0], n - 1)),
+    };
+    TransferOutcome { placed, replaced: Vec::new(), err }
+}
+
+// --- undo helpers ---
+
+/// Reverse a partial move in dependency order. Stop on the first failure:
+/// the complete destination must survive a failed restoration. Inverses of
+/// completed steps are retained, so partial undo/redo remains reversible.
+pub(crate) fn reverse_steps(steps: Vec<UndoStep>, prog: &JobProgress) -> (Vec<UndoStep>, Option<String>) {
+    let mut inverse = Vec::new();
+    for step in steps {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return (inverse, Some("Undo/redo cancelled; completed steps remain reversible".into()));
+        }
+        let (mut back, err) = match step {
+            UndoStep::Check { path, stamp } => {
+                if !stamp.complete || tree_stamp(&path) != stamp {
+                    return (inverse, Some(format!("“{}” changed or couldn't be read; left in place", path_label(&path))));
+                }
+                (Vec::new(), None)
+            }
+            UndoStep::Transfer { src, dest, kind, as_placed } => {
+                let mut out = run_transfer(&[(src, dest)], kind, ConflictPolicy::Skip, prog);
+                if as_placed {
+                    for p in &mut out.placed { p.stamp = Some(tree_stamp(&p.dest)); }
+                }
+                let err = out.err.or_else(|| out.placed.is_empty().then(|| "Couldn't restore item; kept the complete copy".into()));
+                (transfer_undo_steps(kind, out.placed, as_placed), err)
+            }
+            UndoStep::Trash { path, stamp } => {
+                let label = path_label(&path);
+                let (trashed, _) = trash_unchanged(vec![(path, stamp)]);
+                let err = trashed.is_empty().then(|| format!("Couldn't undo “{label}”: changed, missing, or couldn't move to Trash"));
+                let back = trashed.into_iter().map(|(dest, src)| UndoStep::Transfer {
+                    src, dest, kind: TransferKind::Move, as_placed: true,
+                }).collect();
+                (back, err)
+            }
+        };
+        back.extend(inverse);
+        inverse = back;
+        if err.is_some() { return (inverse, err); }
+    }
+    (inverse, None)
+}
+
+/// Move `path` to the Trash; returns where it landed there (for undo).
+pub(crate) fn trash_path(path: &Path) -> Option<PathBuf> {
+    let ns_path = NSString::from_str(&path.to_string_lossy());
+    let url = NSURL::fileURLWithPath(&ns_path);
+    let fm = NSFileManager::defaultManager();
+    let mut out = None;
+    fm.trashItemAtURL_resultingItemURL_error(&url, Some(&mut out)).ok()?;
+    Some(out.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default())
+}
+
+#[cfg(test)]
+fn trash_for_undo(path: &Path) -> Option<PathBuf> {
+    let dir = TEST_TRASH.with(|t| t.borrow().clone())?;
+    let to = dir.join(format!("{}-{}", next_serial(), path.file_name()?.to_string_lossy()));
+    rename_excl(path, &to).ok().map(|()| to)
+}
+#[cfg(not(test))]
+fn trash_for_undo(path: &Path) -> Option<PathBuf> {
+    trash_path(path)
+}
+
+/// Trash the items still as they were placed. Returns (original, where it
+/// went) for what was trashed, and the items left alone as changed since.
+pub(crate) fn trash_unchanged(items: Vec<(PathBuf, Option<TreeStamp>)>) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>) {
+    let (mut trashed, mut changed) = (Vec::new(), Vec::new());
+    for (p, stamp) in items {
+        if fs::symlink_metadata(&p).is_err() {
+            continue;
+        }
+        if !stamp.is_some_and(|s| s.complete && tree_stamp(&p) == s) {
+            changed.push(p);
+            continue;
+        }
+        if let Some(t) = trash_for_undo(&p).filter(|t| !t.as_os_str().is_empty()) {
+            trashed.push((p, t));
+        }
+    }
+    (trashed, changed)
+}
+
+/// Rename each (original, now) back to its original name — via hidden
+/// temporary names, so a batch that swapped names reverts cleanly — never
+/// clobbering. Returns the pairs that went back.
+pub(crate) fn revert_renames(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
+    let mut staged = Vec::new();
+    for (from, to) in pairs.iter().rev() {
+        if fs::symlink_metadata(to).is_err() {
+            continue;
+        }
+        let tmp = to.with_file_name(format!(".shuffle-undo-{}-{}", std::process::id(), next_serial()));
+        if rename_excl(to, &tmp).is_ok() {
+            staged.push((tmp, from, to));
+        }
+    }
+    let mut done = Vec::new();
+    for (tmp, from, to) in staged {
+        if rename_excl(&tmp, from).is_ok() {
+            done.push((from.clone(), to.clone()));
+        } else {
+            let _ = rename_excl(&tmp, to);
+        }
+    }
+    done
+}
