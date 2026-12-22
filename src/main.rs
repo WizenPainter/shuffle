@@ -2700,8 +2700,8 @@ impl Shuffle {
         self.begin_rename(pane, path, window, cx);
     }
 
-    /// Quick Look the current selection (⇧Space or ⌘Y). Uses macOS
-    /// `qlmanage -p`, which pops the system preview panel. Local files only —
+    /// Quick Look the current selection (Space or ⌘Y); again to close it.
+    /// Uses macOS `qlmanage -p`, which pops the system preview panel. Local files only —
     /// remote (SFTP) items aren't on disk for QuickLook to read.
     fn quick_look(&self, pane: usize) {
         if self.tab(pane).remote.is_some() {
@@ -2717,12 +2717,7 @@ impl Shuffle {
             return;
         }
         paths.sort();
-        let _ = Command::new("qlmanage")
-            .arg("-p")
-            .args(&paths)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn();
+        quick_look_paths(&paths);
     }
 
     fn open_path(&mut self, pane: usize, path: PathBuf, is_dir: bool, cx: &mut Context<Self>) {
@@ -3580,8 +3575,8 @@ impl Shuffle {
                 ("Extend the selection", "⇧ + arrows"),
                 ("First / last item", "Home / End"),
                 ("Page up / down", "PgUp / PgDn"),
-                ("Show / hide the preview", "Space"),
-                ("System Quick Look", "⇧Space"),
+                ("Quick Look", "Space"),
+                ("Show / hide the preview pane", "⇧Space"),
                 if prefs().enter_opens { ("Open the selection", "↩") } else { ("Rename", "↩") },
                 ("Enclosing folder", "⌫"),
                 ("Move to Trash", "fn ⌫"),
@@ -5288,7 +5283,7 @@ impl Shuffle {
             {
                 let ts = targets.clone();
                 let label = if many { format!("Quick Look {n} Items") } else { "Quick Look".to_string() };
-                nodes.push(mi_hint(label, "⇧␣", move |this, _, cx| {
+                nodes.push(mi_hint(label, "␣", move |this, _, cx| {
                     this.close_context_menu(cx);
                     quick_look_paths(&ts);
                 }));
@@ -8855,13 +8850,17 @@ impl Shuffle {
                         return;
                     }
                 }
-                // Space shows / hides the preview pane (Strata-style);
-                // ⇧Space is system Quick Look.
+                // Space is Quick Look, like Finder; ⇧Space shows / hides the
+                // preview pane. Server files aren't on disk for Quick Look, so
+                // there Space shows the pane too. Holding the key acts once.
                 if key == "space" {
-                    if ks.modifiers.shift {
-                        self.quick_look(pane);
-                    } else {
+                    if ev.is_held {
+                        return;
+                    }
+                    if shift || self.tab(pane).remote.is_some() {
                         self.toggle_preview(cx);
+                    } else {
+                        self.quick_look(pane);
                     }
                     return;
                 }
@@ -11599,7 +11598,7 @@ impl Shuffle {
         .detach();
     }
 
-    /// Space: show / hide the preview pane (persisted), loading the focused
+    /// ⇧Space: show / hide the preview pane (persisted), loading the focused
     /// item's preview when it opens.
     fn toggle_preview(&mut self, cx: &mut Context<Self>) {
         let mut np = prefs();
@@ -16674,17 +16673,34 @@ fn step_menu_sel(nodes: &[MenuNode], cur: Option<usize>, delta: isize) -> Option
     cur
 }
 
-/// Preview files with Quick Look (the same viewer as pressing ⇧Space).
+/// The Quick Look window we opened last, and what it shows.
+static QUICK_LOOK: Mutex<Option<(std::process::Child, Vec<PathBuf>)>> = Mutex::new(None);
+
+/// Preview files with Quick Look (the same viewer as pressing Space). Only one
+/// window at a time: asking for the files it already shows closes it, asking
+/// for others replaces it.
 fn quick_look_paths(paths: &[PathBuf]) {
     if paths.is_empty() {
         return;
     }
-    let _ = Command::new("qlmanage")
+    let mut open = QUICK_LOOK.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((mut child, shown)) = open.take() {
+        if matches!(child.try_wait(), Ok(None)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            if shown == paths {
+                return;
+            }
+        }
+    }
+    *open = Command::new("qlmanage")
         .arg("-p")
         .args(paths)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .spawn();
+        .spawn()
+        .ok()
+        .map(|c| (c, paths.to_vec()));
 }
 
 /// Put files on the general pasteboard as file URLs — Finder, Terminal, and

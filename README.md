@@ -39,7 +39,8 @@ you move, and gives power users real tools instead of getting in the way.
 * ⌨️ **Terminal mode.** An optional command bar at the bottom to move through the
   explorer like a shell (`cd` navigates, Tab autocompletes paths and commands).
 * 👁️ **Preview and Information.** Single click a file to preview it (QuickLook:
-  images, PDFs, docs) and inspect its details in a side inspector.
+  images, PDFs, docs) and inspect its details in a side inspector. `Space` opens
+  Quick Look, `Shift+Space` shows or hides the preview pane.
 * 🔎 **In-place filter (`/`).** Instantly narrow the current folder, typo tolerant.
 * ☁️ **Cloud and servers.** Dropbox, Google Drive, OneDrive, and iCloud show up
   automatically, alongside mounted volumes and a Connect to Server dialog.

@@ -405,8 +405,8 @@ impl Keymap {
             .collect();
         // Keys the browser handles itself (they lose to a binding).
         const FIXED: &[(&str, &str)] = &[
-            ("space", "Space (preview)"),
-            ("shift-space", "⇧Space (Quick Look)"),
+            ("space", "Space (Quick Look)"),
+            ("shift-space", "⇧Space (preview pane)"),
             ("enter", "↩ (rename / open)"),
             ("backspace", "⌫ (enclosing folder)"),
             ("delete", "fn⌫ (Move to Trash)"),
