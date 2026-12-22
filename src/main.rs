@@ -12292,16 +12292,8 @@ impl Shuffle {
                 }
             }
             KeyAction::PasteFiles | KeyAction::PasteMove => {
-                if self.tab(pane).remote.is_some() {
-                    return;
-                }
                 if self.tab(pane).search.is_some() {
                     self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
-                    return;
-                }
-                let srcs = pasteboard_file_paths();
-                if srcs.is_empty() {
-                    self.set_notice("Nothing to paste".into(), cx);
                     return;
                 }
                 let dest = self.paste_destination(pane);
