@@ -6492,7 +6492,7 @@ impl Shuffle {
         self.begin_rename(pane, path, window, cx);
     }
 
-    /// Quick Look the current selection (spacebar), like Finder. Uses macOS
+    /// Quick Look the current selection (⇧Space or ⌘Y). Uses macOS
     /// `qlmanage -p`, which pops the system preview panel. Local files only —
     /// remote (SFTP) items aren't on disk for QuickLook to read.
     fn quick_look(&self, pane: usize) {
@@ -9064,7 +9064,7 @@ impl Shuffle {
             {
                 let ts = targets.clone();
                 let label = if many { format!("Quick Look {n} Items") } else { "Quick Look".to_string() };
-                nodes.push(mi_hint(label, "␣", move |this, _, cx| {
+                nodes.push(mi_hint(label, "⇧␣", move |this, _, cx| {
                     this.close_context_menu(cx);
                     quick_look_paths(&ts);
                 }));
@@ -20340,7 +20340,7 @@ fn step_menu_sel(nodes: &[MenuNode], cur: Option<usize>, delta: isize) -> Option
     cur
 }
 
-/// Preview files with Quick Look (the same viewer as pressing Space).
+/// Preview files with Quick Look (the same viewer as pressing ⇧Space).
 fn quick_look_paths(paths: &[PathBuf]) {
     if paths.is_empty() {
         return;
