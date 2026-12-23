@@ -2128,3 +2128,24 @@ fn paste_downloads_copied_phone_items_and_uploads_mac_files_to_a_phone() {
     assert!(paste_source(true, vec![], Some(&phone_items)) == PasteSource::RemoteToRemote);
     assert!(paste_source(false, vec![], None) == PasteSource::Nothing);
 }
+
+#[test]
+fn filter_shows_loose_matches_only_without_literal_ones() {
+    let names = [
+        "caci-digital-experience-formerly-cyber-d-92a91d_location-intelligence-analytics-consultant.md",
+        "canonical_security-software-engineer.md",
+        "american-bureau-of-shipping-abs_electrical-automation-and-cyber-engineer.md",
+        "senior-engineer_Canonical.md",
+    ];
+    let hits = |q: &str| -> Vec<usize> {
+        score_names(q, names.iter().copied().enumerate()).into_iter().map(|(_, i)| i).collect()
+    };
+    // The scattered letters of "canonical" in the first name don't count
+    // while real matches exist; the given order is kept.
+    assert_eq!(hits("canonical"), [1, 3]);
+    // Every word has to appear, in any order.
+    assert_eq!(hits("engineer canonical"), [1, 3]);
+    assert_eq!(hits("security canonical"), [1]);
+    // With no literal match, abbreviations still find something.
+    assert_eq!(hits("cnncl_sec"), [1]);
+}

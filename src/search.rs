@@ -393,6 +393,27 @@ pub(crate) fn find_score(q: &str, name: &str) -> Option<i32> {
     None
 }
 
+/// Score the names that match the folder filter's text, in the order given.
+/// Names containing every typed word win outright: `find_score` also accepts
+/// letters scattered across a long name, and under a column sort those would
+/// sit among the real matches. They only show when nothing matches literally.
+pub(crate) fn score_names<'a>(q: &str, names: impl Iterator<Item = (usize, &'a str)>) -> Vec<(i32, usize)> {
+    let ql = q.to_lowercase();
+    let words: Vec<&str> = ql.split_whitespace().collect();
+    let mut literal = Vec::new();
+    let mut loose = Vec::new();
+    for (i, name) in names {
+        let nl = name.to_lowercase();
+        let score = find_score(q, name);
+        if words.iter().all(|w| nl.contains(w)) {
+            literal.push((score.unwrap_or(0), i));
+        } else if let Some(s) = score {
+            loose.push((s, i));
+        }
+    }
+    if literal.is_empty() { loose } else { literal }
+}
+
 /// Built-in app commands whose name matches `q` (prefix or close typo), shown
 /// in the palette ahead of file results. Currently just "Settings".
 pub(crate) fn command_matches(q: &str) -> Vec<PaletteItem> {
