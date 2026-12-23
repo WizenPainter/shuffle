@@ -4412,7 +4412,9 @@ impl Shuffle {
                     }
                     // Never clobbers; case-only renames (legal even though the
                     // destination "exists" on case-insensitive APFS) are staged.
-                    if rename_no_clobber(&r.path, &dest).is_ok() {
+                    if let Err(e) = rename_no_clobber(&r.path, &dest) {
+                        self.remote_error = Some(rename_failed_notice(&r.path, &dest, &e));
+                    } else {
                         self.push_undo(UndoOp::Renamed(vec![(r.path.clone(), dest.clone())]));
                         let tab = self.tab_mut(r.pane);
                         if tab.selection.remove(&r.path) {
@@ -18598,6 +18600,18 @@ fn create_failed_notice(what: &str, dir: &Path, err: &std::io::Error) -> String 
         _ => format!("{err}."),
     };
     format!("Couldn\u{2019}t create a {what} in \u{201c}{}\u{201d}: {reason}", path_label(dir))
+}
+
+/// The notice when `from` can't be renamed to `to`.
+fn rename_failed_notice(from: &Path, to: &Path, err: &std::io::Error) -> String {
+    use std::io::ErrorKind;
+    let reason = match err.kind() {
+        ErrorKind::AlreadyExists => format!("\u{201c}{}\u{201d} already exists there.", path_label(to)),
+        ErrorKind::ReadOnlyFilesystem => "the disk is read-only.".to_string(),
+        ErrorKind::PermissionDenied => "you don\u{2019}t have permission to change its folder.".to_string(),
+        _ => format!("{err}."),
+    };
+    format!("Couldn\u{2019}t rename \u{201c}{}\u{201d}: {reason}", path_label(from))
 }
 
 fn main() {
