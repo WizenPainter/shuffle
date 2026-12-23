@@ -2128,3 +2128,43 @@ fn paste_downloads_copied_phone_items_and_uploads_mac_files_to_a_phone() {
     assert!(paste_source(true, vec![], Some(&phone_items)) == PasteSource::RemoteToRemote);
     assert!(paste_source(false, vec![], None) == PasteSource::Nothing);
 }
+
+#[test]
+fn settings_index_anchors_exist() {
+    let src = include_str!("settings.rs");
+    for e in SETTINGS_INDEX {
+        if let Some(sec) = e.anchor.strip_prefix("sec:") {
+            assert_eq!(sec, e.section, "{}: section anchor names another section", e.title);
+        } else if let Some(title) = e.anchor.strip_prefix("color:") {
+            assert!(src.contains(&format!("color_block(\n                        \"{title}\"")), "no color block {title}");
+        } else {
+            // The id literal appears in the index and at least once more: the row.
+            let lit = format!("\"{}\",", e.anchor);
+            assert!(src.matches(&lit).count() >= 2, "no settings row with id {}", e.anchor);
+        }
+        assert!(
+            src.contains(&format!("settings_section(\n                \"{}\"", e.section))
+                || src.contains(&format!("\"{}\",\n                Some(", e.section)),
+            "no settings section {}",
+            e.section
+        );
+        if e.tab != 1 {
+            assert!(tab_sections(e.tab).contains(&e.section), "{} missing from tab_sections", e.section);
+        }
+    }
+}
+
+#[test]
+fn settings_search_ranks_and_filters() {
+    let titles = |q: &str| search_settings(q).into_iter().map(|i| i.title).collect::<Vec<_>>();
+    assert!(titles("").is_empty());
+    assert_eq!(titles("terminal hist")[0], "Terminal history");
+    // An alias finds a setting whose title doesn't contain the word.
+    assert!(titles("scrollback").iter().any(|t| t == "Terminal history"));
+    // Every query word must match.
+    assert!(titles("terminal zzz").is_empty());
+    // Shortcuts are searchable by label.
+    let first = KeyAction::ALL[0].label();
+    assert!(titles(first).iter().any(|t| t == first));
+    assert!(search_settings("a").len() <= 8);
+}
