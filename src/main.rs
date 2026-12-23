@@ -47,6 +47,7 @@ mod remote;
 use remote::*;
 mod mtp;
 use mtp::*;
+mod pty;
 mod folder_access;
 use folder_access::*;
 mod finder_favorites;
@@ -1315,11 +1316,31 @@ struct Shuffle {
     ssh_ask: bool,
     /// Recently-connected server URLs (most recent first).
     server_history: Vec<String>,
-    // Terminal mode (the bottom command bar).
-    term_input: String,
-    term_output: Vec<String>,
+    // Terminal mode (the bottom bar): the user's shell in a PTY.
+    pty: Option<pty::Pty>,
+    /// Bumped per shell started, so events from an old one are ignored.
+    pty_gen: u64,
+    /// The shell exited (`exit`, ⌃D): Enter starts a new one.
+    pty_exited: bool,
+    /// The terminal grid's top-left in the window and its width, as last
+    /// laid out: for sizing the grid and mapping clicks to cells.
+    term_geom: Rc<Cell<[f32; 3]>>,
+    /// The folder the shell and the explorer last agreed on, and the shell's
+    /// folder as last seen: a change on either side is followed by the other.
+    term_synced_dir: Option<PathBuf>,
+    term_shell_dir: Option<PathBuf>,
+    /// A mouse selection is being dragged in the terminal.
+    term_selecting: bool,
+    /// Unspent fraction of a scroll-wheel line in the terminal.
+    term_scroll_acc: f32,
+    /// The caret setting the running shell's terminal was last given.
+    term_caret_applied: Option<bool>,
     term_focused: bool,
-    term_scroll: ScrollHandle,
+    /// Blink phase of the terminal caret (true = drawn).
+    term_caret_on: bool,
+    /// Set on each keystroke so the blink timer skips a beat and the caret
+    /// stays solid while typing.
+    term_caret_hold: bool,
     /// State of the self-updater's banner. `None` = up to date / not checked /
     /// dismissed.
     update: Option<UpdateStatus>,
@@ -1557,6 +1578,30 @@ impl Shuffle {
             use futures::StreamExt;
             while let Some(batch) = fs_rx.next().await {
                 if this.update(cx, |this, cx| this.apply_fs_batch(batch, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        // Terminal caret blink. Only repaints while the focused terminal input
+        // is visible with blinking on; otherwise the tick is a cheap no-op.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(530)).await;
+                let alive = this.update(cx, |this, cx| {
+                    let p = prefs();
+                    if !(p.terminal && p.term_caret_blink && this.term_focused) {
+                        this.term_caret_on = true;
+                        return;
+                    }
+                    if std::mem::take(&mut this.term_caret_hold) {
+                        this.term_caret_on = true;
+                    } else {
+                        this.term_caret_on = !this.term_caret_on;
+                    }
+                    cx.notify();
+                });
+                if alive.is_err() {
                     break;
                 }
             }
@@ -1807,10 +1852,18 @@ impl Shuffle {
             server_dialog: None,
             ssh_ask: false,
             server_history: read_string_list("servers.txt"),
-            term_input: String::new(),
-            term_output: Vec::new(),
+            pty: None,
+            pty_gen: 0,
+            pty_exited: false,
+            term_geom: Rc::new(Cell::new([0.0; 3])),
+            term_synced_dir: None,
+            term_shell_dir: None,
+            term_selecting: false,
+            term_scroll_acc: 0.0,
+            term_caret_applied: None,
             term_focused: false,
-            term_scroll: ScrollHandle::new(),
+            term_caret_on: true,
+            term_caret_hold: false,
             update: None,
             preview_page: 0,
             preview_req: 0,
@@ -8245,11 +8298,13 @@ impl Shuffle {
         if self.tab(p).editing_path.is_some() {
             return Some(TextField::Path(p));
         }
-        if self.tab(p).find_query.is_some() {
-            return Some(TextField::Find(p));
-        }
+        // The terminal before the filter: an open filter stays applied while
+        // you type in the terminal; clicking back into the pane refocuses it.
         if self.term_focused && prefs().terminal {
             return Some(TextField::Term);
+        }
+        if self.tab(p).find_query.is_some() {
+            return Some(TextField::Find(p));
         }
         if self.context_menu.is_some() {
             return None;
@@ -8268,7 +8323,8 @@ impl Shuffle {
                 .as_ref()
                 .map(|b| end(if b.field == 0 { &b.a } else { &b.b }))
                 .unwrap_or_default(),
-            TextField::Term => end(&self.term_input),
+            // The shell owns the line being edited; macOS input sees none.
+            TextField::Term => end(""),
             TextField::Rename => self.rename.as_ref().map(|r| (r.text.clone(), r.cursor)).unwrap_or_default(),
             TextField::Path(p) => {
                 let t = self.tab(p);
@@ -8304,7 +8360,7 @@ impl Shuffle {
                     b.field_mut().push_str(s);
                 }
             }
-            TextField::Term => self.term_input.push_str(s),
+            TextField::Term => self.term_type(s.as_bytes().to_vec()),
             TextField::Rename => self.rename_insert(s),
             TextField::Path(p) => self.path_insert(p, s),
             TextField::Find(p) => {
@@ -8347,7 +8403,7 @@ impl Shuffle {
                     pop(b.field_mut());
                 }
             }
-            TextField::Term => pop(&mut self.term_input),
+            TextField::Term => self.term_type(vec![0x7f; n]),
             TextField::Rename => {
                 if let Some(r) = self.rename.as_mut() {
                     r.anchor = Some(r.cursor.saturating_sub(n));
@@ -8735,16 +8791,17 @@ impl Shuffle {
             return;
         }
 
-        // While the in-directory find bar is open, keys feed the filter.
-        if self.active_tab().find_query.is_some() {
-            self.handle_find_key(ev, cx);
+        // While the terminal input is focused, keys feed it (except Cmd+P, which
+        // still opens the palette). Checked before the filter so a click on the
+        // terminal takes typing away from an open filter box.
+        if self.term_focused && prefs().terminal && !(cmd && key == "p") {
+            self.handle_term_key(ev, cx);
             return;
         }
 
-        // While the terminal input is focused, keys feed it (except Cmd+P, which
-        // still opens the palette).
-        if self.term_focused && prefs().terminal && !(cmd && key == "p") {
-            self.handle_term_key(ev, cx);
+        // While the in-directory find bar is open, keys feed the filter.
+        if self.active_tab().find_query.is_some() {
+            self.handle_find_key(ev, cx);
             return;
         }
 
@@ -12401,229 +12458,444 @@ impl Shuffle {
 
     // ----- terminal mode (the bottom command bar) -----
 
-    /// Append a line to the terminal scrollback, capped to a sane length.
-    fn term_push(&mut self, line: impl Into<String>) {
-        self.term_output.push(line.into());
-        let n = self.term_output.len();
-        if n > 400 {
-            self.term_output.drain(0..n - 400);
+    /// Send typed bytes to the shell: back to the live screen, selection
+    /// dropped, caret held solid.
+    fn term_type(&mut self, bytes: Vec<u8>) {
+        if let Some(pty) = &self.pty {
+            pty.clear_selection();
+            pty.scroll_to_bottom();
+            pty.write(bytes);
+        }
+        self.term_caret_on = true;
+        self.term_caret_hold = true;
+    }
+
+    /// Each render: start the shell when the terminal is on (stop it when
+    /// off), fit it to the bar, apply the caret setting, and cd the shell
+    /// into the explorer's folder when that changed and the shell is idle.
+    fn term_tick(&mut self, rem: Pixels, cx: &mut Context<Self>) {
+        let p = prefs();
+        if !p.terminal {
+            if self.pty.take().is_some() {
+                self.term_focused = false;
+            }
+            self.pty_exited = false;
+            return;
+        }
+        let font_px = p.term_font_size as f32 * lu(rem) / 16.0;
+        let char_px = font_px * TERM_CHAR_WIDTH;
+        let width = self.term_geom.get()[2];
+        let cols = if width > 0.0 { ((width / char_px).floor() as usize).max(20) } else { 80 };
+        let size = pty::Size { cols, rows: p.term_lines as usize };
+        let pane = self.active_pane;
+        let local = self.tab(pane).remote.is_none();
+        let dir = self.tab(pane).current_dir.clone();
+        if self.pty.is_none() && !self.pty_exited {
+            let cwd = if local && dir.is_dir() { dir.clone() } else { home_dir() };
+            match pty::Pty::spawn(&cwd, size, p.term_caret_block) {
+                Ok((pty, rx)) => {
+                    self.pty = Some(pty);
+                    self.pty_gen += 1;
+                    self.term_caret_applied = Some(p.term_caret_block);
+                    self.term_synced_dir = Some(cwd.clone());
+                    self.term_shell_dir = Some(cwd);
+                    self.term_listen(rx, self.pty_gen, cx);
+                }
+                Err(e) => {
+                    self.pty_exited = true;
+                    self.set_notice(format!("Couldn't start the shell: {e}"), cx);
+                }
+            }
+        }
+        let Some(pty) = self.pty.as_mut() else { return };
+        pty.resize(size);
+        if self.term_caret_applied != Some(p.term_caret_block) {
+            pty.set_block_caret(p.term_caret_block);
+            self.term_caret_applied = Some(p.term_caret_block);
+        }
+        if p.term_follow && local && self.term_synced_dir.as_ref() != Some(&dir) && pty.shell_idle() {
+            if let Some(line) = follow_cd_line(&dir) {
+                pty.write(line.into_bytes());
+            }
+            self.term_synced_dir = Some(dir);
         }
     }
 
-    /// Run the current terminal input against the active pane's directory.
-    fn run_term_command(&mut self, cx: &mut Context<Self>) {
-        let pane = self.active_pane;
-        let cwd = self.tab(pane).current_dir.clone();
-        let cmd = self.term_input.trim().to_string();
-        self.term_input.clear();
-        if cmd.is_empty() {
+    /// Pump the shell's events into the view, redrawing at most once per
+    /// burst of output.
+    fn term_listen(
+        &mut self,
+        mut rx: futures::channel::mpsc::UnboundedReceiver<alacritty_terminal::event::Event>,
+        gen: u64,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt;
+            while let Some(first) = rx.next().await {
+                let mut events = vec![first];
+                while let Ok(e) = rx.try_recv() {
+                    events.push(e);
+                }
+                let alive = this.update(cx, |this, cx| {
+                    if this.pty_gen != gen {
+                        return false;
+                    }
+                    for e in events {
+                        this.term_event(e);
+                    }
+                    this.term_follow_shell(cx);
+                    cx.notify();
+                    this.pty.is_some()
+                });
+                if !matches!(alive, Ok(true)) {
+                    break;
+                }
+                cx.background_executor().timer(Duration::from_millis(8)).await;
+            }
+        })
+        .detach();
+    }
+
+    fn term_event(&mut self, event: alacritty_terminal::event::Event) {
+        use alacritty_terminal::event::{Event as E, WindowSize};
+        use alacritty_terminal::vte::ansi::Rgb;
+        match event {
+            // Replies the terminal owes the program (cursor position, …).
+            E::PtyWrite(s) => {
+                if let Some(pty) = &self.pty {
+                    pty.write(s.into_bytes());
+                }
+            }
+            E::TextAreaSizeRequest(reply) => {
+                if let Some(pty) = &self.pty {
+                    let s = pty.size();
+                    let ws = WindowSize { num_lines: s.rows as u16, num_cols: s.cols as u16, cell_width: 8, cell_height: 16 };
+                    pty.write(reply(ws).into_bytes());
+                }
+            }
+            E::ColorRequest(index, reply) => {
+                if let Some(pty) = &self.pty {
+                    let t = theme();
+                    let pal = pty::Palette::for_theme(t.text, t.sidebar);
+                    let c = match index {
+                        0..=255 => pal.indexed(index as u8),
+                        257 => pal.bg,
+                        _ => pal.fg,
+                    };
+                    let rgb = Rgb { r: (c >> 16) as u8, g: (c >> 8) as u8, b: c as u8 };
+                    pty.write(reply(rgb).into_bytes());
+                }
+            }
+            E::ChildExit(_) | E::Exit => {
+                self.pty = None;
+                self.pty_exited = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// When the shell is back at its prompt in another folder, the explorer
+    /// follows it there.
+    fn term_follow_shell(&mut self, cx: &mut Context<Self>) {
+        let Some(pty) = &self.pty else { return };
+        if !pty.shell_idle() {
             return;
         }
-        self.term_push(format!("{} ❯ {}", path_label(&cwd), cmd));
+        let Some(cwd) = pty.shell_cwd() else { return };
+        if self.term_shell_dir.as_ref() == Some(&cwd) {
+            return;
+        }
+        self.term_shell_dir = Some(cwd.clone());
+        if self.term_synced_dir.as_ref() == Some(&cwd) {
+            return;
+        }
+        self.term_synced_dir = Some(cwd.clone());
+        let pane = self.active_pane;
+        if self.tab(pane).remote.is_none() && self.tab(pane).current_dir != cwd {
+            self.navigate_in(pane, cwd, cx);
+        }
+    }
 
-        if cmd == "clear" {
-            self.term_output.clear();
+    /// Keystrokes while the terminal is focused: everything goes to the shell
+    /// as a terminal would send it. Text arrives through macOS text input
+    /// (`TextField::Term`), so composed characters and IMEs work.
+    fn handle_term_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let m = &ks.modifiers;
+        let key = ks.key.as_str();
+        let p = prefs();
+        let Some(pty) = &self.pty else {
+            match key {
+                "enter" => self.pty_exited = false,
+                "escape" => self.term_focused = false,
+                _ => return,
+            }
+            cx.notify();
+            return;
+        };
+        if m.platform {
+            match key {
+                "v" => {
+                    if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
+                        pty.clear_selection();
+                        pty.scroll_to_bottom();
+                        pty.paste(&t);
+                    }
+                }
+                "c" => {
+                    if let Some(t) = pty.selected_text() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(t));
+                    }
+                }
+                "k" => pty.clear(),
+                "backspace" => {
+                    if let Some(b) = p.term_cmd_bksp.bytes() {
+                        self.term_type(b.to_vec());
+                    }
+                }
+                "left" | "right" => {
+                    let mods = pty::Mods { cmd: true, ..Default::default() };
+                    if let Some(b) = pty::key_bytes(key, mods, pty.app_cursor()) {
+                        self.term_type(b);
+                    }
+                }
+                _ => return,
+            }
             cx.notify();
             return;
         }
-
-        // `cd` navigates the explorer instead of spawning a shell.
-        if cmd == "cd" || cmd.starts_with("cd ") {
-            let arg = cmd[2..].trim();
-            let target = resolve_dir(&cwd, arg);
-            if target.is_dir() {
-                self.navigate_in(pane, target, cx);
-            } else {
-                self.term_push(format!("cd: no such directory: {arg}"));
-                cx.notify();
+        if key == "backspace" && (m.alt || m.control) {
+            let action = if m.alt { p.term_alt_bksp } else { p.term_ctrl_bksp };
+            if let Some(b) = action.bytes() {
+                self.term_type(b.to_vec());
             }
+            cx.notify();
             return;
         }
-
-        // Everything else runs in a shell, rooted at the current directory.
-        let output = Command::new("sh")
-            .arg("-lc")
-            .arg(&cmd)
-            .current_dir(&cwd)
-            .output();
-        match output {
-            Ok(out) => {
-                for line in String::from_utf8_lossy(&out.stdout).lines() {
-                    self.term_push(line.to_string());
-                }
-                for line in String::from_utf8_lossy(&out.stderr).lines() {
-                    self.term_push(line.to_string());
-                }
-            }
-            Err(e) => self.term_push(format!("error: {e}")),
-        }
-        // The command may have changed the directory contents.
-        self.refresh_pane(pane, cx);
-        self.term_scroll.set_offset(point(px(0.0), px(-1e6)));
-        cx.notify();
-    }
-
-    /// Tab-completion for the terminal input: completes the last token against
-    /// directory entries (and built-in commands for the first token).
-    fn term_autocomplete(&mut self, cx: &mut Context<Self>) {
-        let cwd = self.tab(self.active_pane).current_dir.clone();
-        let input = self.term_input.clone();
-        let (prefix, last) = match input.rfind(' ') {
-            Some(i) => (input[..=i].to_string(), input[i + 1..].to_string()),
-            None => (String::new(), input.clone()),
-        };
-        let is_command = prefix.is_empty();
-
-        // Split the last token into a base directory and a partial name.
-        let (base, partial) = match last.rfind('/') {
-            Some(i) => (resolve_dir(&cwd, &last[..=i]), last[i + 1..].to_string()),
-            None => (cwd.clone(), last.clone()),
-        };
-
-        let mut cands: Vec<(String, bool)> = list_dir_names(&base)
-            .into_iter()
-            .filter(|(n, _)| n.to_lowercase().starts_with(&partial.to_lowercase()))
-            .collect();
-        if is_command && last.rfind('/').is_none() {
-            for c in ["cd", "ls", "clear", "mkdir", "rm", "cp", "mv", "open", "cat", "grep", "git"] {
-                if c.starts_with(&partial) {
-                    cands.push((c.to_string(), false));
-                }
-            }
-        }
-        if cands.is_empty() {
+        // ⇧PageUp / ⇧PageDown scroll back through the history.
+        if m.shift && matches!(key, "pageup" | "pagedown") {
+            let rows = p.term_lines as i32;
+            pty.scroll(if key == "pageup" { rows } else { -rows });
+            cx.notify();
             return;
         }
-
-        // Complete to the longest common prefix of the candidates.
-        let common = longest_common_prefix(cands.iter().map(|(n, _)| n.as_str()));
-        let base_str = match last.rfind('/') {
-            Some(i) => last[..=i].to_string(),
-            None => String::new(),
-        };
-        if cands.len() == 1 {
-            let (name, is_dir) = &cands[0];
-            let suffix = if *is_dir { "/" } else { "" };
-            self.term_input = format!("{prefix}{base_str}{name}{suffix}");
-        } else {
-            if common.len() > partial.len() {
-                self.term_input = format!("{prefix}{base_str}{common}");
-            }
-            // Show the options.
-            let names: Vec<String> = cands.iter().map(|(n, _)| n.clone()).take(40).collect();
-            self.term_push(names.join("    "));
-        }
-        cx.notify();
-    }
-
-    /// Keystrokes while the terminal input is focused.
-    fn handle_term_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
-        let ks = &ev.keystroke;
-        let cmd = ks.modifiers.platform;
-        match ks.key.as_str() {
-            "escape" => {
-                self.term_focused = false;
-                cx.notify();
-            }
-            "enter" => self.run_term_command(cx),
-            "tab" => self.term_autocomplete(cx),
-            "backspace" => {
-                self.term_input.pop();
-                cx.notify();
-            }
-            "v" if cmd => {
-                if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
-                    self.term_input.push_str(t.trim());
-                    cx.notify();
-                }
-            }
-            _ => {
-                if cmd {
-                    return;
-                }
-                // Characters arrive via the text input handler (so macOS
-                // can compose dead keys / IME input); nothing to do here.
-            }
+        let mods = pty::Mods { ctrl: m.control, alt: m.alt, shift: m.shift, cmd: false };
+        if let Some(b) = pty::key_bytes(key, mods, pty.app_cursor()) {
+            self.term_type(b);
+            cx.notify();
         }
     }
 
-    /// The bottom terminal-mode bar: scrollback + a prompt input line.
-    fn render_terminal_bar(&self, cx: &Context<Self>) -> impl IntoElement {
+    /// The visible row and column under a window position, and whether it's
+    /// in the right half of the cell.
+    fn term_cell_at(&self, pos: gpui::Point<Pixels>, rem: Pixels) -> (usize, usize, bool) {
+        let p = prefs();
+        let font_px = p.term_font_size as f32 * lu(rem) / 16.0;
+        let (line_px, char_px) = ((font_px * TERM_LINE_HEIGHT).round(), font_px * TERM_CHAR_WIDTH);
+        let [gx, gy, _] = self.term_geom.get();
+        let x = (lu(pos.x) - gx).max(0.0) / char_px;
+        let y = (lu(pos.y) - gy).max(0.0) / line_px;
+        let row = (y as usize).min((p.term_lines as usize).saturating_sub(1));
+        (row, x as usize, x.fract() >= 0.5)
+    }
+
+    /// The terminal bar: the shell's screen, drawn row by row in the theme's
+    /// colors, with its cursor and a scrollbar for the history.
+    fn render_terminal_bar(&self, window_active: bool, rem: Pixels, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
-        let cwd = path_label(&self.active_tab().current_dir);
+        let p = prefs();
         let focused = self.term_focused;
+        let font_px = p.term_font_size as f32 * lu(rem) / 16.0;
+        let line_px = (font_px * TERM_LINE_HEIGHT).round();
+        let char_px = font_px * TERM_CHAR_WIDTH;
+        let rows = p.term_lines as usize;
+        let grid_h = rows as f32 * line_px;
+        let palette = pty::Palette::for_theme(t.text, t.sidebar);
+        let snap = self.pty.as_ref().map(|pty| pty.snapshot(&palette));
+        let hsla = |c: u32| -> gpui::Hsla { rgb(c).into() };
+        let geom = self.term_geom.clone();
 
-        let mut bar = div()
+        let mut grid = div()
+            .relative()
+            .w_full()
+            .h(px(grid_h))
+            .overflow_hidden()
+            // Where the grid is and how wide: sizes the shell and maps clicks.
+            .child(
+                gpui::canvas(
+                    move |bounds, window, _| {
+                        let g = [lu(bounds.origin.x), lu(bounds.origin.y), lu(bounds.size.width)];
+                        if geom.get() != g {
+                            geom.set(g);
+                            // gpui ignores refresh() mid-draw; ask after it.
+                            window.on_next_frame(|w, _| w.refresh());
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_full(),
+            );
+        match &snap {
+            None => {
+                grid = grid.child(
+                    div()
+                        .text_color(rgb(t.text_dim))
+                        .child(if self.pty_exited {
+                            "The shell exited. Press Enter for a new one."
+                        } else {
+                            "Starting the shell\u{2026}"
+                        }),
+                );
+            }
+            Some(snap) => {
+                for (i, row) in snap.rows.iter().enumerate() {
+                    if row.text.is_empty() {
+                        continue;
+                    }
+                    let highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = row
+                        .runs
+                        .iter()
+                        .map(|(r, st)| {
+                            (
+                                r.clone(),
+                                HighlightStyle {
+                                    color: Some(hsla(st.fg)),
+                                    background_color: st.bg.map(hsla),
+                                    font_weight: st.bold.then_some(FontWeight::BOLD),
+                                    font_style: st.italic.then_some(gpui::FontStyle::Italic),
+                                    underline: st.underline.then(|| gpui::UnderlineStyle {
+                                        thickness: px(1.0),
+                                        color: Some(hsla(st.fg)),
+                                        wavy: false,
+                                    }),
+                                    strikethrough: st
+                                        .strike
+                                        .then(|| gpui::StrikethroughStyle { thickness: px(1.0), color: Some(hsla(st.fg)) }),
+                                    ..Default::default()
+                                },
+                            )
+                        })
+                        .collect();
+                    grid = grid.child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(i as f32 * line_px))
+                            .h(px(line_px))
+                            .whitespace_nowrap()
+                            .child(StyledText::new(row.text.clone()).with_highlights(highlights)),
+                    );
+                }
+                // The cursor. Solid (and blinking, if set) while focused in
+                // the active window; a still outline otherwise, as Terminal does.
+                if let Some((r, c, kind)) = snap.cursor {
+                    let (x, y) = (c as f32 * char_px, r as f32 * line_px);
+                    let solid = focused && window_active;
+                    let shown = !solid || self.term_caret_on;
+                    let under: String = snap.rows[r].text.chars().nth(c).filter(|ch| *ch != ' ').map(String::from).unwrap_or_default();
+                    let cell = div().absolute().left(px(x)).top(px(y));
+                    let caret = match kind {
+                        pty::CursorKind::Block if solid => cell
+                            .w(px(char_px))
+                            .h(px(line_px))
+                            .when(shown, |d| d.bg(rgb(t.text)).text_color(rgb(t.sidebar)).child(under)),
+                        pty::CursorKind::Block => {
+                            cell.w(px(char_px)).h(px(line_px)).border_1().border_color(rgb(t.text))
+                        }
+                        pty::CursorKind::Beam => cell.w(px(1.5)).h(px(line_px)).when(shown, |d| d.bg(rgb(t.text))),
+                        pty::CursorKind::Underline => cell
+                            .top(px(y + line_px - 2.0))
+                            .w(px(char_px))
+                            .h(px(2.0))
+                            .when(shown, |d| d.bg(rgb(t.text))),
+                    };
+                    grid = grid.child(caret);
+                }
+                // History scrollbar: where the view sits in the scrollback.
+                if snap.history > 0 {
+                    let total = (snap.history + rows) as f32;
+                    let thumb = (grid_h * rows as f32 / total).max(16.0);
+                    let top = (grid_h - thumb) * (1.0 - snap.display_offset as f32 / snap.history as f32);
+                    grid = grid.child(
+                        div()
+                            .absolute()
+                            .right(px(2.0))
+                            .top(px(top))
+                            .w(px(4.0))
+                            .h(px(thumb))
+                            .rounded_full()
+                            .bg(Theme::alpha(t.text_dim, 0x66)),
+                    );
+                }
+            }
+        }
+
+        div()
             .id("terminal-bar")
             .flex_none()
-            .flex()
-            .flex_col()
             .w_full()
+            .px_3()
+            .py_2()
             .bg(rgb(t.sidebar))
             .border_t_1()
             .border_color(rgb(if focused { t.accent } else { t.border }))
             .text_color(rgb(t.text))
-            .font_family("monospace")
+            // A real family: macOS has no "monospace" alias, so that name fell
+            // back to proportional Helvetica. Menlo was Terminal's default
+            // before SF Mono, which apps can't load by name.
+            .font_family(TERM_FONT)
+            .text_size(px(font_px))
+            .line_height(px(line_px))
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
                     this.term_focused = true;
                     window.focus(&this.focus);
+                    if let Some(pty) = &this.pty {
+                        let (r, c, right) = this.term_cell_at(ev.position, window.rem_size());
+                        pty.clear_selection();
+                        pty.select(r, c, right, true);
+                        this.term_selecting = true;
+                    }
                     cx.notify();
                 }),
-            );
-
-        // Scrollback — only when the history toggle is on and there's output.
-        if prefs().term_history && !self.term_output.is_empty() {
-            let lines: Vec<AnyElement> = self
-                .term_output
-                .iter()
-                .map(|l| {
-                    div()
-                        .text_xs()
-                        .text_color(rgb(t.text_muted))
-                        .child(l.clone())
-                        .into_any_element()
-                })
-                .collect();
-            bar = bar.child(
-                div()
-                    .id("terminal-out")
-                    .max_h(px(140.0))
-                    .overflow_y_scroll()
-                    .track_scroll(&self.term_scroll)
-                    .px_3()
-                    .py_1()
-                    .flex()
-                    .flex_col()
-                    .children(lines),
-            );
-        }
-
-        // Prompt line.
-        bar.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_2()
-                .border_t_1()
-                .border_color(rgb(t.border))
-                .child(div().flex_none().text_color(rgb(t.accent)).child(format!("{cwd} ❯")))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(if self.term_input.is_empty() && !focused {
-                            "Type a command… (cd to navigate, Tab to autocomplete)".to_string()
-                        } else if focused {
-                            format!("{}\u{2502}", self.term_input)
-                        } else {
-                            self.term_input.clone()
-                        }),
-                ),
-        )
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, cx| {
+                if !this.term_selecting || ev.pressed_button != Some(MouseButton::Left) {
+                    this.term_selecting = false;
+                    return;
+                }
+                if let Some(pty) = &this.pty {
+                    let (r, c, right) = this.term_cell_at(ev.position, window.rem_size());
+                    pty.select(r, c, right, false);
+                    cx.notify();
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &gpui::MouseUpEvent, _, _| {
+                    this.term_selecting = false;
+                }),
+            )
+            .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, _, cx| {
+                let Some(pty) = &this.pty else { return };
+                this.term_scroll_acc += lu(ev.delta.pixel_delta(px(line_px)).y) / line_px;
+                let lines = this.term_scroll_acc.trunc() as i32;
+                if lines == 0 {
+                    return;
+                }
+                this.term_scroll_acc -= lines as f32;
+                if pty.alt_screen() {
+                    // Full-screen programs (less, man) scroll with arrow keys.
+                    let key: &[u8] = if lines > 0 { b"\x1b[A" } else { b"\x1b[B" };
+                    pty.write(key.repeat(lines.unsigned_abs() as usize));
+                } else {
+                    pty.scroll(lines);
+                }
+                cx.notify();
+            }))
+            .child(grid)
     }
 
     /// The floating filter box, anchored bottom-right while find is active.
@@ -12639,6 +12911,9 @@ impl Shuffle {
             .content
             .as_deref()
             .is_some_and(|term| tab.content_for.as_deref() != Some(term));
+        // Typing goes to the terminal while it's focused: drop the caret and
+        // the accent border so the box reads as inactive.
+        let has_focus = !(self.term_focused && prefs().terminal);
         // The editable text: placeholder, a highlighted selection span, or the
         // text split around a static caret at the cursor.
         let field = if query.is_empty() {
@@ -12669,7 +12944,9 @@ impl Shuffle {
                 .items_center()
                 .min_w(px(80.0))
                 .child(div().flex_none().child(query[..b].to_string()))
-                .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                .when(has_focus, |d| {
+                    d.child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                })
                 .child(div().flex_none().child(query[b..].to_string()))
         };
         div()
@@ -12684,7 +12961,7 @@ impl Shuffle {
             .rounded_lg()
             .bg(Theme::alpha(t.surface, 0xf2))
             .border_1()
-            .border_color(rgb(t.accent))
+            .border_color(rgb(if has_focus { t.accent } else { t.border }))
             .shadow_lg()
             .text_color(rgb(t.text))
             .child(
@@ -15971,8 +16248,9 @@ impl Render for Shuffle {
         root = root.child(self.render_footer(cx));
 
         // Terminal-mode command bar at the bottom.
+        self.term_tick(window.rem_size(), cx);
         if prefs().terminal {
-            root = root.child(self.render_terminal_bar(cx));
+            root = root.child(self.render_terminal_bar(window.is_window_active(), window.rem_size(), cx));
         }
 
         if let Some(panel) = self.render_jobs_panel(cx) {
@@ -16561,54 +16839,18 @@ fn expand_path(s: &str) -> PathBuf {
     }
 }
 
-/// Resolve a `cd` argument against `cwd` (handles `~`, absolute, relative, `..`).
-fn resolve_dir(cwd: &Path, arg: &str) -> PathBuf {
-    let arg = arg.trim();
-    if arg.is_empty() || arg == "~" {
-        return if arg == "~" { home_dir() } else { cwd.to_path_buf() };
+/// The keystrokes that cd the shell into `dir` when the explorer opens it:
+/// ⌃E ⌃U clear any half-typed line, and the leading space keeps the cd out of
+/// history in shells set to ignore such lines. `None` when the path holds a
+/// control character: those are typed as keys (Enter, ⌃C, escape sequences)
+/// that the line editor acts on before any quoting, so a crafted folder name
+/// could run commands.
+fn follow_cd_line(dir: &Path) -> Option<String> {
+    let path = dir.to_string_lossy();
+    if path.chars().any(char::is_control) {
+        return None;
     }
-    if let Some(rest) = arg.strip_prefix("~/") {
-        return normalize_path(&home_dir().join(rest));
-    }
-    let p = PathBuf::from(arg);
-    let joined = if p.is_absolute() { p } else { cwd.join(p) };
-    normalize_path(&joined)
-}
-
-/// Lexically normalize a path, collapsing `.` and `..` without touching disk.
-fn normalize_path(p: &Path) -> PathBuf {
-    use std::path::Component;
-    let mut out = PathBuf::new();
-    for comp in p.components() {
-        match comp {
-            Component::ParentDir => {
-                out.pop();
-            }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
-        }
-    }
-    out
-}
-
-/// Longest common string prefix across the given strings.
-fn longest_common_prefix<'a>(it: impl Iterator<Item = &'a str>) -> String {
-    let mut prefix: Option<String> = None;
-    for s in it {
-        match prefix {
-            None => prefix = Some(s.to_string()),
-            Some(ref mut p) => {
-                let common: String = p
-                    .chars()
-                    .zip(s.chars())
-                    .take_while(|(a, b)| a == b)
-                    .map(|(a, _)| a)
-                    .collect();
-                *p = common;
-            }
-        }
-    }
-    prefix.unwrap_or_default()
+    Some(format!("\x05\x15 cd -- {}\r", shell_quote(&path)))
 }
 
 /// Open the Settings window (shared by the menu action and the palette).

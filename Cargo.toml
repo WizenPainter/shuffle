@@ -45,6 +45,9 @@ mtp-rs = "0.41"
 bytes = "1"
 objc2-av-foundation = { version = "0.3", default-features = false, features = ["std", "AVPlayer", "AVPlayerItem", "AVAsset"] }
 objc2-av-kit = { version = "0.3", default-features = false, features = ["std", "AVPlayerView", "objc2-app-kit", "objc2-av-foundation"] }
+# The terminal bar: a real PTY running the user's shell, plus the VT parser
+# and screen grid (Alacritty's core, as Zed uses).
+alacritty_terminal = "0.26"
 russh = "=0.65.4"
 russh-sftp = "=4.0.0"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "process", "time", "sync", "fs"] }

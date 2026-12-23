@@ -340,6 +340,30 @@ fn natural_sort_numbers_case_and_unicode() {
     assert_eq!(natural_compare(b"ab", b"abc"), std::cmp::Ordering::Less);
 }
 
+
+    #[test]
+    fn follow_cd_refuses_paths_with_control_characters() {
+        assert_eq!(follow_cd_line(Path::new("/tmp/a b")).as_deref(), Some("\x05\x15 cd -- '/tmp/a b'\r"));
+        assert_eq!(follow_cd_line(Path::new("/tmp/x\ry")), None);
+        assert_eq!(follow_cd_line(Path::new("/tmp/x\x03y")), None);
+        assert_eq!(follow_cd_line(Path::new("/tmp/x\x1b[201~")), None);
+    }
+
+    #[test]
+    fn term_delete_sends_shell_editing_keys() {
+        assert_eq!(TermDelete::Char.bytes(), Some(&b"\x7f"[..]));
+        assert_eq!(TermDelete::Line.bytes(), Some(&b"\x15"[..]));
+        assert_eq!(TermDelete::Nothing.bytes(), None);
+    }
+
+    #[test]
+    fn term_delete_keys_roundtrip() {
+        for d in TermDelete::ALL {
+            assert_eq!(TermDelete::from_key(d.key()), Some(d));
+        }
+        assert_eq!(TermDelete::from_key("bogus"), None);
+    }
+
 #[test]
 fn group_by_kind_row_mapping() {
     let t = Some(SystemTime::UNIX_EPOCH + Duration::from_secs(1000));
