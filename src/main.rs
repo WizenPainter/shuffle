@@ -8245,11 +8245,13 @@ impl Shuffle {
         if self.tab(p).editing_path.is_some() {
             return Some(TextField::Path(p));
         }
-        if self.tab(p).find_query.is_some() {
-            return Some(TextField::Find(p));
-        }
+        // The terminal before the filter: an open filter stays applied while
+        // you type in the terminal; clicking back into the pane refocuses it.
         if self.term_focused && prefs().terminal {
             return Some(TextField::Term);
+        }
+        if self.tab(p).find_query.is_some() {
+            return Some(TextField::Find(p));
         }
         if self.context_menu.is_some() {
             return None;
@@ -8735,16 +8737,17 @@ impl Shuffle {
             return;
         }
 
-        // While the in-directory find bar is open, keys feed the filter.
-        if self.active_tab().find_query.is_some() {
-            self.handle_find_key(ev, cx);
+        // While the terminal input is focused, keys feed it (except Cmd+P, which
+        // still opens the palette). Checked before the filter so a click on the
+        // terminal takes typing away from an open filter box.
+        if self.term_focused && prefs().terminal && !(cmd && key == "p") {
+            self.handle_term_key(ev, cx);
             return;
         }
 
-        // While the terminal input is focused, keys feed it (except Cmd+P, which
-        // still opens the palette).
-        if self.term_focused && prefs().terminal && !(cmd && key == "p") {
-            self.handle_term_key(ev, cx);
+        // While the in-directory find bar is open, keys feed the filter.
+        if self.active_tab().find_query.is_some() {
+            self.handle_find_key(ev, cx);
             return;
         }
 
@@ -12639,6 +12642,9 @@ impl Shuffle {
             .content
             .as_deref()
             .is_some_and(|term| tab.content_for.as_deref() != Some(term));
+        // Typing goes to the terminal while it's focused: drop the caret and
+        // the accent border so the box reads as inactive.
+        let has_focus = !(self.term_focused && prefs().terminal);
         // The editable text: placeholder, a highlighted selection span, or the
         // text split around a static caret at the cursor.
         let field = if query.is_empty() {
@@ -12669,7 +12675,9 @@ impl Shuffle {
                 .items_center()
                 .min_w(px(80.0))
                 .child(div().flex_none().child(query[..b].to_string()))
-                .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                .when(has_focus, |d| {
+                    d.child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                })
                 .child(div().flex_none().child(query[b..].to_string()))
         };
         div()
@@ -12684,7 +12692,7 @@ impl Shuffle {
             .rounded_lg()
             .bg(Theme::alpha(t.surface, 0xf2))
             .border_1()
-            .border_color(rgb(t.accent))
+            .border_color(rgb(if has_focus { t.accent } else { t.border }))
             .shadow_lg()
             .text_color(rgb(t.text))
             .child(
