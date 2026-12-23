@@ -840,6 +840,9 @@ struct Tab {
     /// Selection anchor (char index) within `find_query`; `Some` and different
     /// from `find_cursor` means a range is selected (Option+Shift+Arrow, Cmd+A).
     find_anchor: Option<usize>,
+    /// Keyboard focus has moved from the filter box into its results (↓ or
+    /// Tab): arrows then move the selection, typing returns to the box.
+    find_in_results: bool,
     /// Result set of the active `content:` Spotlight search (absolute paths in
     /// this folder), and the term it corresponds to. `None` = no content
     /// search resolved yet.
@@ -930,6 +933,7 @@ impl Tab {
             find_results: Vec::new(),
             find_cursor: 0,
             find_anchor: None,
+            find_in_results: false,
             content_hits: None,
             content_for: None,
             content_gen: 0,
@@ -8308,9 +8312,12 @@ impl Shuffle {
             TextField::Rename => self.rename_insert(s),
             TextField::Path(p) => self.path_insert(p, s),
             TextField::Find(p) => {
+                // Typing while the results have focus goes back to the box.
+                self.tab_mut(p).find_in_results = false;
                 self.find_insert(p, s);
                 self.recompute_find(p);
                 self.update_content_search(p, cx);
+                self.select_top_match(p, cx);
             }
             TextField::Palette => {
                 self.palette_insert(s);
@@ -9569,6 +9576,7 @@ impl Shuffle {
             tab.current_dir = dir.clone();
             tab.editing_path = None;
             tab.find_query = None;
+            tab.find_in_results = false;
             tab.find_results.clear();
             tab.content_hits = None;
             tab.content_for = None;
@@ -9923,7 +9931,9 @@ impl Shuffle {
         tab.find_query = Some(search.query.clone());
         tab.find_cursor = search.query.chars().count();
         tab.find_anchor = None;
+        tab.find_in_results = false;
         self.recompute_find(pane);
+        self.select_top_match(pane, cx);
         cx.notify();
     }
 
@@ -9934,8 +9944,57 @@ impl Shuffle {
         tab.find_query = Some(String::new());
         tab.find_cursor = 0;
         tab.find_anchor = None;
+        tab.find_in_results = false;
         self.recompute_find(pane);
         cx.notify();
+    }
+
+    /// Select the filter's best match (shown in the preview), so Enter's
+    /// target is visible as you type. No-op when nothing matches.
+    fn select_top_match(&mut self, pane: usize, cx: &mut Context<Self>) {
+        if self.tab(pane).find_results.is_empty() {
+            return;
+        }
+        self.kb_pivot = None;
+        // Moving from "no anchor" lands on index 0 (see `arrow_grid`).
+        self.tab_mut(pane).anchor = None;
+        self.arrow_grid(pane, 0, cx);
+    }
+
+    /// Open the highlighted filter result (the anchor, if it's still among
+    /// the results), else the best match; then close the filter.
+    fn open_find_selection(&mut self, pane: usize, cx: &mut Context<Self>) {
+        let tab = self.tab(pane);
+        let dir = tab.current_dir.clone();
+        let pick = tab
+            .anchor
+            .as_ref()
+            .and_then(|a| tab.find_results.iter().copied().find(|&i| dir.join(&tab.entries[i].name) == *a))
+            .or_else(|| tab.find_results.first().copied());
+        let Some(i) = pick else {
+            cx.notify();
+            return;
+        };
+        let entry = &tab.entries[i];
+        let target = dir.join(&entry.name);
+        let is_dir = entry.is_dir;
+        let t = self.tab_mut(pane);
+        t.find_query = None;
+        t.find_in_results = false;
+        t.find_results.clear();
+        self.open_path(pane, target, is_dir, cx);
+    }
+
+    /// Whether the filter result under the anchor is on the first row
+    /// (List/Gallery: the first result; Icons: the first grid row), where ↑
+    /// hands focus back to the filter box.
+    fn find_anchor_on_first_row(&self, pane: usize) -> bool {
+        let paths = self.display_paths(pane);
+        let Some(i) = self.tab(pane).anchor.as_ref().and_then(|a| paths.iter().position(|p| p == a)) else {
+            return true;
+        };
+        let per_row = if self.tab(pane).view == ViewMode::Icons { self.icon_cols(pane) } else { 1 };
+        i < per_row
     }
 
     /// The find query's selected range (char indices), if any.
@@ -10131,6 +10190,11 @@ impl Shuffle {
                 tab.content_hits = Some(hits);
                 tab.content_for = Some(term);
                 this.recompute_find(pane);
+                // Keep the user's pick unless the new hits dropped it.
+                let paths = this.display_paths(pane);
+                if !this.tab(pane).anchor.as_ref().is_some_and(|a| paths.contains(a)) {
+                    this.select_top_match(pane, cx);
+                }
                 cx.notify();
             });
         })
@@ -10144,29 +10208,89 @@ impl Shuffle {
         let alt = ks.modifiers.alt;
         let shift = ks.modifiers.shift;
         let pane = self.active_pane;
-        match ks.key.as_str() {
+        let key = ks.key.as_str();
+        // Focus is in the results: arrows move the selection like the normal
+        // listing; ↑ from the first row (or ⇧Tab) goes back to the box.
+        if self.tab(pane).find_in_results && !cmd {
+            let delta = match key {
+                "up" => Some((0, -1)),
+                "down" => Some((0, 1)),
+                "left" => Some((-1, 0)),
+                "right" => Some((1, 0)),
+                _ => None,
+            };
+            if delta.is_some() || matches!(key, "home" | "end" | "pageup" | "pagedown") {
+                self.hovered = None;
+            }
+            let view = self.tab(pane).view;
+            if (key == "up" && !shift && self.find_anchor_on_first_row(pane)) || (key == "tab" && shift) {
+                self.tab_mut(pane).find_in_results = false;
+                cx.notify();
+                return;
+            }
+            if let Some((dx, dy)) = delta {
+                if shift {
+                    let step = if view == ViewMode::Icons { dx + dy * self.icon_cols(pane) as i32 } else { dy };
+                    if step != 0 {
+                        self.extend_selection(pane, step, cx);
+                    }
+                } else {
+                    self.kb_pivot = None;
+                    self.arrow_move(pane, dx, dy, cx);
+                }
+                return;
+            }
+            if matches!(key, "home" | "end" | "pageup" | "pagedown") {
+                let n = self.display_paths(pane).len() as i32;
+                let page = self.page_rows(pane);
+                let step = match key {
+                    "home" => -n,
+                    "end" => n,
+                    "pageup" => -page,
+                    _ => page,
+                };
+                if shift {
+                    self.extend_selection(pane, step, cx);
+                } else {
+                    self.kb_pivot = None;
+                    self.arrow_grid(pane, step, cx);
+                }
+                return;
+            }
+            if key == "tab" {
+                return;
+            }
+        }
+        // Editing keys hand focus back to the box.
+        if matches!(key, "backspace") || (cmd && key == "v") {
+            self.tab_mut(pane).find_in_results = false;
+        }
+        match key {
             "escape" => {
                 let tab = self.tab_mut(pane);
                 tab.find_query = None;
+                tab.find_in_results = false;
                 tab.find_results.clear();
                 tab.content_hits = None;
                 tab.content_for = None;
                 cx.notify();
             }
-            "enter" => {
-                // Open the top match: navigate into dirs, open files.
-                let tab = self.tab(pane);
-                if let Some(&i) = tab.find_results.first() {
-                    let entry = &tab.entries[i];
-                    let target = tab.current_dir.join(&entry.name);
-                    let is_dir = entry.is_dir;
-                    let t = self.tab_mut(pane);
-                    t.find_query = None;
-                    t.find_results.clear();
-                    self.open_path(pane, target, is_dir, cx);
-                } else {
-                    cx.notify();
+            // Open the highlighted result: navigate into dirs, open files.
+            "enter" => self.open_find_selection(pane, cx),
+            // ↓ / Tab move focus from the box into the results.
+            "down" | "tab" if !cmd && !shift => {
+                if !self.tab(pane).find_results.is_empty() {
+                    let tab = self.tab(pane);
+                    let dir = tab.current_dir.clone();
+                    let anchored = tab.anchor.as_ref().is_some_and(|a| {
+                        tab.find_results.iter().any(|&i| dir.join(&tab.entries[i].name) == *a)
+                    });
+                    if !anchored {
+                        self.select_top_match(pane, cx);
+                    }
+                    self.tab_mut(pane).find_in_results = true;
                 }
+                cx.notify();
             }
             // Cmd+Left/Right jump to start/end (Shift extends); otherwise Left/
             // Right move by char, Option by word, Shift extends the selection.
@@ -10234,6 +10358,7 @@ impl Shuffle {
                 }
                 self.recompute_find(pane);
                 self.update_content_search(pane, cx);
+                self.select_top_match(pane, cx);
                 cx.notify();
             }
             "c" if cmd => {
@@ -10252,6 +10377,7 @@ impl Shuffle {
                     self.find_insert(pane, t.trim());
                     self.recompute_find(pane);
                     self.update_content_search(pane, cx);
+                    self.select_top_match(pane, cx);
                     cx.notify();
                 }
             }
@@ -10762,6 +10888,10 @@ impl Shuffle {
         }
         self.active_pane = pane;
         self.term_focused = false;
+        // A click on a filter result moves keyboard focus into the results.
+        if self.tab(pane).find_query.is_some() {
+            self.tab_mut(pane).find_in_results = true;
+        }
         let mods = ev.modifiers();
         if mods.platform {
             self.toggle_entry(pane, path, cx);
@@ -12627,7 +12757,7 @@ impl Shuffle {
     }
 
     /// The floating filter box, anchored bottom-right while find is active.
-    fn render_find_box(&self, pane: usize, query: &str) -> impl IntoElement {
+    fn render_find_box(&self, pane: usize, query: &str, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
         let tab = self.tab(pane);
         let count = tab.find_results.len();
@@ -12639,6 +12769,9 @@ impl Shuffle {
             .content
             .as_deref()
             .is_some_and(|term| tab.content_for.as_deref() != Some(term));
+        // While focus is in the results, drop the caret and the accent border
+        // so the box reads as inactive.
+        let has_focus = !tab.find_in_results;
         // The editable text: placeholder, a highlighted selection span, or the
         // text split around a static caret at the cursor.
         let field = if query.is_empty() {
@@ -12669,10 +12802,25 @@ impl Shuffle {
                 .items_center()
                 .min_w(px(80.0))
                 .child(div().flex_none().child(query[..b].to_string()))
-                .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                .when(has_focus, |d| {
+                    d.child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                })
                 .child(div().flex_none().child(query[b..].to_string()))
         };
         div()
+            .id(("find-box", pane))
+            // Clicking the box takes keyboard focus back from the results
+            // (or the terminal).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _ev: &MouseDownEvent, _w, cx| {
+                    this.active_pane = pane;
+                    this.term_focused = false;
+                    this.tab_mut(pane).find_in_results = false;
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .absolute()
             .bottom(px(16.0))
             .right(px(16.0))
@@ -12684,7 +12832,7 @@ impl Shuffle {
             .rounded_lg()
             .bg(Theme::alpha(t.surface, 0xf2))
             .border_1()
-            .border_color(rgb(t.accent))
+            .border_color(rgb(if has_focus { t.accent } else { t.border }))
             .shadow_lg()
             .text_color(rgb(t.text))
             .child(
@@ -12713,7 +12861,7 @@ impl Shuffle {
     fn render_filter_box(&self, pane: usize, cx: &Context<Self>) -> AnyElement {
         let t = theme();
         match self.tab(pane).find_query.clone() {
-            Some(q) => self.render_find_box(pane, &q).into_any_element(),
+            Some(q) => self.render_find_box(pane, &q, cx).into_any_element(),
             // The always-on pill can be hidden in Settings; "/" still opens it.
             None if !prefs().show_filter_button => gpui::Empty.into_any_element(),
             None => div()
