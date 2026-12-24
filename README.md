@@ -68,7 +68,7 @@ brew install --cask ConfusedG33K/tap/shuffle
 ## Platform support
 
 Built for **macOS**, tuned for **Apple Silicon (M series)**. It is a standard
-Metal app and runs on any modern Mac (macOS 12+). Intel builds from source.
+Metal app and runs on any modern Mac (macOS 12+). The download runs on both Apple Silicon and Intel.
 
 ## Building from source
 
