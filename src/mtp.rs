@@ -300,6 +300,7 @@ fn download_tree(st: &Storage, obj: &ObjectInfo, local: &Path) -> Result<(), Fai
         return Ok(());
     }
     let mut out = fs::File::create(local)?;
+    set_quarantine(&out); // while it is still empty
     let mut stream = block_on(st.download(obj.handle, ByteRange::Full))?;
     while let Some(chunk) = block_on(stream.next_chunk()) {
         out.write_all(&chunk?)?;

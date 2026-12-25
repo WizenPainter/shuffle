@@ -2062,6 +2062,7 @@ fn files_and_folders_travel_to_and_from_a_phone() {
 
     let back = scratch("mtp-back");
     phone.download(&format!("{st}/Music/Album"), &back.join("Album")).unwrap();
+    assert!(quarantine_of(&back.join("Album/song.mp3")).unwrap().ends_with(";Shuffle;"));
     assert_eq!(fs::read(back.join("Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
     assert_eq!(fs::read(back.join("Album/Live/encore.mp3")).unwrap(), b"encore");
 
@@ -2636,6 +2637,7 @@ mod live_sshd {
                 let back = s.local("back");
                 sftp_get(&s.srv, &real, &back, false).unwrap();
                 assert_eq!(fs::read(&back).unwrap(), b"new");
+                assert!(quarantine_of(&back).unwrap().ends_with(";Shuffle;"), "{at}");
                 assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
             }
         }
@@ -2906,5 +2908,33 @@ fn passwords_saved_before_are_scrubbed_and_the_file_is_private() {
     fs::remove_file(&file).unwrap();
     save_server_history(&file, &[want[0].to_string()]);
     assert_eq!(mode(), 0o600);
+    let _ = fs::remove_dir_all(&d);
+}
+
+fn quarantine_of(p: &Path) -> Option<String> {
+    let out = Command::new("/usr/bin/xattr").args(["-p", "com.apple.quarantine"]).arg(p).output().unwrap();
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
+#[test]
+fn downloads_are_quarantined_before_they_have_their_name() {
+    let d = scratch("quarantine");
+    let f = d.join("tool.command");
+    fs::write(&f, b"#!/bin/sh\n").unwrap();
+    let key = f.to_string_lossy().into_owned();
+    // As downloads get their name: marked by then.
+    let prog = JobProgress::default();
+    fs::rename(&f, d.join("temp")).unwrap();
+    prog.set_part(&key, Some(Part { temp: "temp".into(), ..Default::default() }));
+    finish_download(&prog, &f, false).unwrap();
+    let mark = quarantine_of(&f).unwrap();
+    let fields: Vec<&str> = mark.split(';').collect();
+    assert_eq!((fields[0], fields[2], fields.len()), ("0081", "Shuffle", 4), "{mark}");
+    let when = i64::from_str_radix(fields[1], 16).unwrap();
+    assert!((Local::now().timestamp() - when).abs() < 60);
+    // One that is there already isn't replaced.
+    assert!(Command::new("/usr/bin/xattr").args(["-w", "com.apple.quarantine", "0083;00000000;Safari;"]).arg(&f).status().unwrap().success());
+    set_quarantine(&fs::File::open(&f).unwrap());
+    assert_eq!(quarantine_of(&f).unwrap(), "0083;00000000;Safari;");
     let _ = fs::remove_dir_all(&d);
 }

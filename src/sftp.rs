@@ -210,6 +210,8 @@ pub(crate) fn finish_download(prog: &JobProgress, local: &Path, replace: bool) -
     let key = local.to_string_lossy();
     let part = prog.part(&key).ok_or("The downloaded file is gone.")?;
     let temp = local.with_file_name(&part.temp);
+    // Before it has its name, so it can't be opened unmarked.
+    set_quarantine(&fs::File::open(&temp).map_err(|e| e.to_string())?);
     let r = if replace { fs::rename(&temp, local) } else { rename_no_clobber(&temp, local) };
     r.map_err(|e| match e.kind() {
         std::io::ErrorKind::AlreadyExists => NAME_TAKEN.to_string(),
