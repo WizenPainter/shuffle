@@ -2252,3 +2252,14 @@ fn a_tab_is_found_by_id_after_others_close_or_move() {
     panes[1].tabs[0].leave_remote(PathBuf::from("/tmp"));
     assert_eq!(find_tab(&panes, idb), Some((1, 0)));
 }
+
+#[test]
+fn a_new_tab_from_a_server_tab_stays_on_the_server() {
+    let mut tab = Tab::new(PathBuf::from("/var/www"));
+    assert!(tab.another_here().remote.is_none());
+    tab.remote = Some(Remote::Sftp(parse_sftp_url("alex@web").unwrap()));
+    let new = tab.another_here();
+    assert_eq!(new.current_dir, Path::new("/var/www"));
+    assert!(new.remote == tab.remote);
+    assert_ne!(new.id, tab.id);
+}

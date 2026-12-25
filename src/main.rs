@@ -986,6 +986,13 @@ impl Tab {
         self.entries.iter().any(|e| e.is_dir && self.current_dir.join(&e.name) == path)
     }
 
+    /// A new tab on the same folder, on the same server or phone if it is on one.
+    fn another_here(&self) -> Tab {
+        let mut tab = Tab::new(self.current_dir.clone());
+        tab.remote = self.remote.clone();
+        tab
+    }
+
     /// Turn a phone or server tab into a Mac tab showing `dir`: a fresh start
     /// (the remote's paths mean nothing here), keeping the view and sort order.
     fn leave_remote(&mut self, dir: PathBuf) {
@@ -2674,7 +2681,7 @@ impl Shuffle {
         let pane = self.active_pane.min(self.panes.len() - 1);
         if self.tab(pane).current_dir != dir || self.tab(pane).remote.is_some() || self.tab(pane).settings || self.tab(pane).search.is_some() {
             self.new_tab_in(pane, cx);
-            self.navigate_in(pane, dir, cx);
+            self.navigate_to(dir, cx); // a Mac folder, even next to a server tab
         }
         if !is_dir {
             self.reveal_in_pane(pane, path, cx);
@@ -8160,7 +8167,7 @@ impl Shuffle {
                 let pane = self.active_pane;
                 self.new_tab_in(pane, cx);
                 let dir = if is_dir { path.clone() } else { parent() };
-                self.navigate_in(pane, dir, cx);
+                self.navigate_to(dir, cx); // a Mac folder, even next to a server tab
                 if !is_dir {
                     self.reveal_in_pane(pane, path, cx);
                 }
@@ -8593,7 +8600,7 @@ impl Shuffle {
             }
             KeyAction::GoParent => self.go_parent(pane, cx),
             KeyAction::OpenNewTab => {
-                if let Some(p) = anchor.filter(|p| p.is_dir()) {
+                if let Some(p) = anchor.filter(|p| self.tab(pane).is_folder(p)) {
                     self.new_tab_in(pane, cx);
                     self.navigate_in(pane, p, cx);
                 }
@@ -10487,9 +10494,9 @@ impl Shuffle {
 
     /// Open a new tab in `pane`, starting in that pane's current directory.
     fn new_tab_in(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let dir = self.tab(pane).current_dir.clone();
+        let tab = self.tab(pane).another_here();
         let p = self.pane_mut(pane);
-        p.tabs.push(Tab::new(dir));
+        p.tabs.push(tab);
         p.active = p.tabs.len() - 1;
         self.active_pane = pane;
         // Fill the new tab's metadata in the background.
@@ -10630,10 +10637,7 @@ impl Shuffle {
         if pane >= self.panes.len() || tab >= self.panes[pane].tabs.len() {
             return;
         }
-        let dir = self.panes[pane].tabs[tab].current_dir.clone();
-        let remote = self.panes[pane].tabs[tab].remote.clone();
-        let mut new = Tab::new(dir);
-        new.remote = remote;
+        let new = self.panes[pane].tabs[tab].another_here();
         let p = self.pane_mut(pane);
         p.tabs.insert(tab + 1, new);
         p.active = tab + 1;
