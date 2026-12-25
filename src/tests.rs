@@ -1293,6 +1293,23 @@ fn create_failed_notice_names_the_reason() {
 }
 
 #[test]
+fn a_refused_rename_keeps_both_items_and_names_the_reason() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("rename-refused");
+    let (a, b, c) = (d.join("a.txt"), d.join("b.txt"), d.join("c.txt"));
+    fs::write(&a, "a").unwrap();
+    fs::write(&b, "b").unwrap();
+    let taken = rename_no_clobber(&a, &b).unwrap_err();
+    assert_eq!(rename_failed_notice(&a, &b, &taken), "Couldn\u{2019}t rename \u{201c}a.txt\u{201d}: \u{201c}b.txt\u{201d} already exists there.");
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+    let denied = rename_no_clobber(&a, &c).unwrap_err();
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(rename_failed_notice(&a, &c, &denied), "Couldn\u{2019}t rename \u{201c}a.txt\u{201d}: you don\u{2019}t have permission to change its folder.");
+    assert_eq!((fs::read_to_string(&a).unwrap(), fs::read_to_string(&b).unwrap()), ("a".into(), "b".into()));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
 fn folder_app_refusal_explains_that_macos_blocks_the_change() {
     // -50 (paramErr) is what macOS 26 returns for every app, Finder included.
     assert_eq!(
