@@ -2232,3 +2232,23 @@ fn try_each_goes_on_past_failures_and_reports_them_together() {
     assert_eq!(tried.borrow().len(), 1);
     assert!(e.contains("not tried"), "{e}");
 }
+
+#[test]
+fn a_tab_is_found_by_id_after_others_close_or_move() {
+    let tab = || Tab::new(PathBuf::from("/"));
+    let (a, b, c) = (tab(), tab(), tab());
+    let (ida, idb, idc) = (a.id, b.id, c.id);
+    let mut panes = vec![
+        Pane::with_tabs(vec![a, b], ColumnWidths::default()),
+        Pane::with_tabs(vec![c], ColumnWidths::default()),
+    ];
+    assert_eq!(find_tab(&panes, idb), Some((0, 1)));
+    panes[0].remove_tab(0);
+    assert_eq!((find_tab(&panes, ida), find_tab(&panes, idb)), (None, Some((0, 0))));
+    let moved = panes[0].tabs.remove(0);
+    panes[1].tabs.insert(0, moved);
+    assert_eq!((find_tab(&panes, idb), find_tab(&panes, idc)), (Some((1, 0)), Some((1, 1))));
+    // Going back to a Mac folder keeps the tab's identity.
+    panes[1].tabs[0].leave_remote(PathBuf::from("/tmp"));
+    assert_eq!(find_tab(&panes, idb), Some((1, 0)));
+}

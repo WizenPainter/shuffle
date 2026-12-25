@@ -815,6 +815,9 @@ enum ViewMode {
 /// One open tab: an independent directory view with its own history, scroll,
 /// find, and path-edit state.
 struct Tab {
+    /// Never reused, so work finishing later can find this tab again after
+    /// tabs were closed, reordered or moved to the other pane.
+    id: u64,
     current_dir: PathBuf,
     entries: Vec<Entry>,
     /// Back/forward navigation history and our position within it.
@@ -920,7 +923,9 @@ struct Tab {
 impl Tab {
     fn new(dir: PathBuf) -> Self {
         // Starts empty: the listing is read off the UI thread by `reload_pane`.
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Tab {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             current_dir: dir.clone(),
             entries: Vec::new(),
             history: vec![dir.clone()],
@@ -988,8 +993,18 @@ impl Tab {
         local.view = self.view;
         local.sort_key = self.sort_key;
         local.sort_asc = self.sort_asc;
+        local.id = self.id;
         *self = local;
     }
+}
+
+/// Where the tab with this id is now, as (pane, tab) positions; `None` once
+/// it has been closed.
+fn find_tab(panes: &[Pane], id: u64) -> Option<(usize, usize)> {
+    panes
+        .iter()
+        .enumerate()
+        .find_map(|(p, pane)| pane.tabs.iter().position(|t| t.id == id).map(|t| (p, t)))
 }
 
 /// Where a paste's items come from, and so what it does.
@@ -2432,20 +2447,30 @@ impl Shuffle {
         .detach();
     }
 
-    /// Run a remote operation off-thread, then reload the pane (it may have
+    /// Load tab `id` again after a remote operation on it. One in the
+    /// background is only marked, and loads when it is next shown.
+    fn reload_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((pane, tab)) = find_tab(&self.panes, id) else { return };
+        if self.panes[pane].active == tab {
+            self.reload_pane(pane, cx);
+        } else {
+            self.panes[pane].tabs[tab].listed = None;
+        }
+    }
+
+    /// Run a remote operation off-thread, then reload the pane's tab (it may have
     /// done part of its work even when it failed) and show any error. The
     /// closure captures the server + parameters it needs.
     fn run_remote<F>(&mut self, pane: usize, op: F, cx: &mut Context<Self>)
     where
         F: FnOnce() -> Result<(), String> + Send + 'static,
     {
+        let tab_id = self.tab(pane).id;
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { op() }).await;
             let _ = this.update(cx, |this, cx| {
                 this.remote_error = result.err();
-                if pane < this.panes.len() {
-                    this.reload_pane(pane, cx);
-                }
+                this.reload_tab(tab_id, cx);
                 cx.notify();
             });
         })
@@ -2478,6 +2503,7 @@ impl Shuffle {
         let path = self.tab(pane).current_dir.join(&name);
         let remote_path = path.to_string_lossy().into_owned();
         let remote = remote.for_connect();
+        let tab_id = self.tab(pane).id;
         cx.spawn(async move |this, cx| {
             let rp = remote_path.clone();
             let r = cx
@@ -2490,15 +2516,17 @@ impl Shuffle {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if pane >= this.panes.len() {
-                    return;
-                }
                 match r {
                     Ok(()) => {
                         this.remote_error = None;
-                        this.tab_mut(pane).selection = std::iter::once(path.clone()).collect();
-                        this.tab_mut(pane).anchor = Some(path);
-                        this.reload_pane(pane, cx);
+                        if let Some((p, t)) = find_tab(&this.panes, tab_id) {
+                            let tab = &mut this.panes[p].tabs[t];
+                            if Some(tab.current_dir.as_path()) == path.parent() {
+                                tab.selection = std::iter::once(path.clone()).collect();
+                                tab.anchor = Some(path);
+                            }
+                        }
+                        this.reload_tab(tab_id, cx);
                     }
                     Err(e) => {
                         this.remote_error = Some(e);
@@ -10497,10 +10525,10 @@ impl Shuffle {
         tab.history = vec![PathBuf::from("/")];
         tab.hist_pos = 0;
         tab.entries.clear();
+        let tab_id = tab.id;
         let p = self.pane_mut(pane);
         p.tabs.push(tab);
         p.active = p.tabs.len() - 1;
-        let tab_ix = p.active;
         self.active_pane = pane;
         self.remote_error = None;
         cx.notify();
@@ -10511,25 +10539,35 @@ impl Shuffle {
                 .background_spawn(async move { remote.home() })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if pane >= this.panes.len() || tab_ix >= this.panes[pane].tabs.len() {
+                // The tab this was for: it may have moved meanwhile, been
+                // closed, or been taken elsewhere (then the answer is moot).
+                let still = Remote::Sftp(server.clone());
+                let Some((pane, tab_ix)) =
+                    find_tab(&this.panes, tab_id).filter(|&(p, t)| this.panes[p].tabs[t].remote.as_ref() == Some(&still))
+                else {
                     return;
-                }
+                };
                 match home {
                     Ok(home) => {
                         let dir = PathBuf::from(&home);
-                        {
-                            let tab = &mut this.panes[pane].tabs[tab_ix];
+                        let tab = &mut this.panes[pane].tabs[tab_ix];
+                        // Unless a folder was opened in it by hand.
+                        if tab.history.len() == 1 && tab.current_dir == Path::new("/") {
                             tab.current_dir = dir.clone();
                             tab.deepest = Some(dir.clone());
                             tab.history = vec![dir];
                             tab.hist_pos = 0;
                         }
-                        this.reload_pane(pane, cx);
+                        this.reload_tab(tab_id, cx);
                     }
                     Err(e) => {
                         // Drop the failed placeholder tab and reopen the editor
                         // pre-filled so the user can fix the settings and retry.
-                        if pane < this.panes.len() && tab_ix < this.panes[pane].tabs.len() {
+                        if this.panes.len() == 1 && this.panes[pane].tabs.len() == 1 {
+                            // The only tab left can't close: show the Mac again.
+                            this.tab_mut(pane).leave_remote(home_dir());
+                            this.reload_pane(pane, cx);
+                        } else {
                             this.close_tab(pane, tab_ix, cx);
                         }
                         // A server we haven't seen: ask before trusting it.
@@ -10632,6 +10670,12 @@ impl Shuffle {
         }
         if self.active_pane >= self.panes.len() {
             self.active_pane = self.panes.len() - 1;
+        }
+        // The tab now showing may be a server one marked to load when shown.
+        for p in 0..self.panes.len() {
+            if self.tab(p).remote.is_some() && self.tab(p).listed.is_none() {
+                self.reload_pane(p, cx);
+            }
         }
         cx.notify();
     }
