@@ -9371,7 +9371,20 @@ impl Shuffle {
 
         // Wrapper: positions the palette and hosts the ⌘K dropdown OUTSIDE the
         // panel's overflow_hidden, so the menu is never clipped.
-        let mut wrap = div().relative().mt(px(90.0)).w(px(680.0)).child(panel);
+        // Presses inside the palette or its ⌘K menu stop here, so only presses
+        // on the backdrop around them close it. A press on the palette itself
+        // (not the menu) dismisses an open ⌘K menu, as Escape does.
+        let panel = panel.on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+            if this.palette_actions.take().is_some() {
+                cx.notify();
+            }
+        }));
+        let mut wrap = div()
+            .relative()
+            .mt(px(90.0))
+            .w(px(680.0))
+            .on_any_mouse_down(|_, _, cx: &mut App| cx.stop_propagation())
+            .child(panel);
 
         // The ⌘K actions panel: drops down from the palette's bottom-right
         // corner (there's always window space below — the palette hugs the top).
@@ -9430,6 +9443,10 @@ impl Shuffle {
             .bg(rgba(0x00000033))
             // Block scroll/click from reaching the file list behind the palette.
             .occlude()
+            // A press anywhere outside the palette and its menu closes both.
+            .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.close_palette(cx);
+            }))
             .child(wrap)
     }
 
