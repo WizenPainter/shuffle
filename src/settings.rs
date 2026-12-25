@@ -991,6 +991,12 @@ impl Settings {
                         }),
                     )
                     .into_any_element(),
+                ],
+            ),
+            settings_section(
+                "Terminal",
+                Some("The command input at the bottom of the explorer."),
+                vec![
                     toggle_row(
                         "tg-terminal",
                         "Terminal mode",
@@ -1005,13 +1011,95 @@ impl Settings {
                     )
                     .into_any_element(),
                     toggle_row(
-                        "tg-term-history",
-                        "Terminal history",
-                        "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line).",
-                        p.term_history,
+                        "tg-term-follow",
+                        "Follow the explorer",
+                        "cd the shell into each folder you open. The explorer always follows the shell.",
+                        p.term_follow,
                         cx.listener(|_, _: &ClickEvent, _, cx| {
                             let mut np = prefs();
-                            np.term_history = !np.term_history;
+                            np.term_follow = !np.term_follow;
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                    choice_row(
+                        "ch-term-caret",
+                        "Terminal caret",
+                        "Line or block, like macOS Terminal.",
+                        &["Line", "Block"],
+                        usize::from(p.term_caret_block),
+                        |i, _, cx| {
+                            let mut np = prefs();
+                            np.term_caret_block = i == 1;
+                            apply_prefs(np, cx);
+                        },
+                    )
+                    .into_any_element(),
+                    toggle_row(
+                        "tg-term-caret-blink",
+                        "Blinking caret",
+                        "Blink while the terminal is focused.",
+                        p.term_caret_blink,
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.term_caret_blink = !np.term_caret_blink;
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                    term_delete_row(
+                        "ch-term-cmd-bksp",
+                        "\u{2318} Backspace",
+                        p.term_cmd_bksp,
+                        |np, d| np.term_cmd_bksp = d,
+                    ),
+                    term_delete_row(
+                        "ch-term-alt-bksp",
+                        "\u{2325} Backspace",
+                        p.term_alt_bksp,
+                        |np, d| np.term_alt_bksp = d,
+                    ),
+                    term_delete_row(
+                        "ch-term-ctrl-bksp",
+                        "\u{2303} Backspace",
+                        p.term_ctrl_bksp,
+                        |np, d| np.term_ctrl_bksp = d,
+                    ),
+                    stepper_row(
+                        "st-term-size",
+                        "Text size",
+                        "Size of the terminal text.",
+                        format!("{} pt", p.term_font_size),
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.term_font_size = np.term_font_size.saturating_sub(1).max(TERM_FONT_SIZE_MIN);
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.term_font_size = (np.term_font_size + 1).min(TERM_FONT_SIZE_MAX);
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
+                    stepper_row(
+                        "st-term-lines",
+                        "Height",
+                        "Rows of terminal shown.",
+                        format!("{} rows", p.term_lines),
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.term_lines = np.term_lines.saturating_sub(1).max(TERM_LINES_MIN);
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.term_lines = (np.term_lines + 1).min(TERM_LINES_MAX);
                             apply_prefs(np, cx);
                             cx.notify();
                         }),
@@ -2380,6 +2468,96 @@ fn toggle_row(
                 ),
         )
         .child(switch)
+}
+
+/// A settings row with a segmented control on the right: one segment per
+/// option, `selected` highlighted. `on_pick` gets the clicked segment's index.
+pub(crate) fn choice_row(
+    id: &'static str,
+    title: &str,
+    desc: &str,
+    options: &[&str],
+    selected: usize,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let t = theme();
+    let on_pick = std::rc::Rc::new(on_pick);
+    let segments: Vec<AnyElement> = options
+        .iter()
+        .enumerate()
+        .map(|(i, label)| {
+            let on = i == selected;
+            let on_pick = on_pick.clone();
+            div()
+                .id((id, i))
+                .px_3()
+                .h(px(20.0))
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_xs()
+                .bg(if on { rgb(t.accent) } else { rgb(t.surface) })
+                .text_color(if on { rgb(0xffffff) } else { rgb(t.text) })
+                .when(!on, |d| d.hover(|s| s.bg(rgb(t.hover))))
+                .child(label.to_string())
+                .on_click(move |_, window, cx| on_pick(i, window, cx))
+                .into_any_element()
+        })
+        .collect();
+
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap_4()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_color(rgb(t.text)).child(title.to_string()))
+                .child(div().text_xs().text_color(rgb(t.text_muted)).child(desc.to_string())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .flex()
+                .gap(px(2.0))
+                .p(px(2.0))
+                .rounded_lg()
+                .bg(rgb(t.surface))
+                .children(segments),
+        )
+}
+
+/// Font of the terminal bar.
+pub(crate) const TERM_FONT: &str = "Menlo";
+
+/// A settings row choosing what one modified Backspace deletes in the terminal.
+pub(crate) fn term_delete_row(
+    id: &'static str,
+    title: &str,
+    current: TermDelete,
+    set: fn(&mut Prefs, TermDelete),
+) -> AnyElement {
+    let labels: Vec<&str> = TermDelete::ALL.iter().map(|d| d.label()).collect();
+    choice_row(
+        id,
+        title,
+        "What this shortcut deletes.",
+        &labels,
+        current.index(),
+        move |i, _, cx| {
+            let mut np = prefs();
+            set(&mut np, TermDelete::ALL[i]);
+            apply_prefs(np, cx);
+        },
+    )
+    .into_any_element()
 }
 
 /// A settings row with a single push button on the right.

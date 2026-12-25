@@ -4,13 +4,102 @@ use crate::*;
 
 // ----- feature preferences (the General tab toggles) -------------------------
 
+/// Terminal text size limits and default, in points.
+pub(crate) const TERM_FONT_SIZE_MIN: u8 = 10;
+pub(crate) const TERM_FONT_SIZE_MAX: u8 = 20;
+pub(crate) const TERM_FONT_SIZE_DEFAULT: u8 = 13;
+/// Terminal height limits and default, in rows.
+pub(crate) const TERM_LINES_MIN: u8 = 3;
+pub(crate) const TERM_LINES_MAX: u8 = 40;
+pub(crate) const TERM_LINES_DEFAULT: u8 = 8;
+/// Terminal row height, relative to its text size: tight enough for box
+/// drawing and full-screen programs to join up, as in Terminal.
+pub(crate) const TERM_LINE_HEIGHT: f32 = 1.2;
+/// Menlo's advance width over its size: one character cell's width.
+pub(crate) const TERM_CHAR_WIDTH: f32 = 0.602;
+
+/// What a modified Backspace deletes in the terminal (Settings › General ›
+/// Terminal), sent as the key the shell's line editor binds to it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum TermDelete {
+    /// One character, like plain Backspace.
+    Char,
+    /// The previous word (Esc Backspace).
+    Word,
+    /// Back to the previous space (⌃W).
+    Segment,
+    /// The whole line (⌃U).
+    Line,
+    /// Nothing. The key is swallowed - to prevent accidental file deletes.
+    Nothing,
+}
+
+impl TermDelete {
+    /// Order of the segments in the settings control.
+    pub(crate) const ALL: [TermDelete; 5] =
+        [TermDelete::Char, TermDelete::Word, TermDelete::Segment, TermDelete::Line, TermDelete::Nothing];
+
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            TermDelete::Char => "Char",
+            TermDelete::Word => "Word",
+            TermDelete::Segment => "To space",
+            TermDelete::Line => "Line",
+            TermDelete::Nothing => "Off",
+        }
+    }
+
+    pub(crate) fn key(self) -> &'static str {
+        match self {
+            TermDelete::Char => "char",
+            TermDelete::Word => "word",
+            TermDelete::Segment => "segment",
+            TermDelete::Line => "line",
+            TermDelete::Nothing => "none",
+        }
+    }
+
+    pub(crate) fn from_key(s: &str) -> Option<TermDelete> {
+        TermDelete::ALL.into_iter().find(|d| d.key() == s)
+    }
+
+    pub(crate) fn index(self) -> usize {
+        TermDelete::ALL.iter().position(|d| *d == self).unwrap_or(0)
+    }
+
+    /// The bytes to send, or `None` to swallow the key.
+    pub(crate) fn bytes(self) -> Option<&'static [u8]> {
+        match self {
+            TermDelete::Char => Some(b"\x7f"),
+            TermDelete::Word => Some(b"\x1b\x7f"),
+            TermDelete::Segment => Some(b"\x17"),
+            TermDelete::Line => Some(b"\x15"),
+            TermDelete::Nothing => None,
+        }
+    }
+}
+
 /// User-toggleable features.
 #[derive(Clone, Copy)]
 pub(crate) struct Prefs {
     /// Show a terminal-style command input at the bottom of the explorer.
     pub(crate) terminal: bool,
-    /// Also show a scrollback of what you've typed / command output.
-    pub(crate) term_history: bool,
+    /// cd the shell into each folder the explorer opens (the explorer
+    /// always follows the shell's cd).
+    pub(crate) term_follow: bool,
+    /// Terminal input caret: a full character-cell block (like macOS
+    /// Terminal) instead of a thin line.
+    pub(crate) term_caret_block: bool,
+    /// Blink the terminal input caret.
+    pub(crate) term_caret_blink: bool,
+    /// What Cmd / Option / Ctrl + Backspace delete in the terminal input.
+    pub(crate) term_cmd_bksp: TermDelete,
+    pub(crate) term_alt_bksp: TermDelete,
+    pub(crate) term_ctrl_bksp: TermDelete,
+    /// Terminal text size in points (before Interface Size scaling).
+    pub(crate) term_font_size: u8,
+    /// The terminal's height, in rows.
+    pub(crate) term_lines: u8,
     /// Show a file preview in the inspector when a file is selected.
     pub(crate) preview: bool,
     /// Show ‹ › page arrows on multi-page PDF previews in the inspector.
@@ -80,7 +169,14 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             terminal: false,
-            term_history: false,
+            term_follow: true,
+            term_caret_block: false,
+            term_caret_blink: false,
+            term_cmd_bksp: TermDelete::Line,
+            term_alt_bksp: TermDelete::Word,
+            term_ctrl_bksp: TermDelete::Word,
+            term_font_size: TERM_FONT_SIZE_DEFAULT,
+            term_lines: TERM_LINES_DEFAULT,
             preview: false,
             preview_pages: true,
             info: false,
@@ -119,7 +215,14 @@ impl gpui::Global for PrefsGlobal {}
 thread_local! {
     static ACTIVE_PREFS: RefCell<Prefs> = const { RefCell::new(Prefs {
         terminal: false,
-        term_history: false,
+        term_follow: true,
+        term_caret_block: false,
+        term_caret_blink: false,
+        term_cmd_bksp: TermDelete::Line,
+        term_alt_bksp: TermDelete::Word,
+        term_ctrl_bksp: TermDelete::Word,
+        term_font_size: TERM_FONT_SIZE_DEFAULT,
+        term_lines: TERM_LINES_DEFAULT,
         preview: false,
         preview_pages: true,
         info: false,
@@ -250,8 +353,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale
+            "terminal={}\nterm_follow={}\nterm_caret_block={}\nterm_caret_blink={}\nterm_cmd_bksp={}\nterm_alt_bksp={}\nterm_ctrl_bksp={}\nterm_font_size={}\nterm_lines={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\n",
+            p.terminal, p.term_follow, p.term_caret_block, p.term_caret_blink, p.term_cmd_bksp.key(), p.term_alt_bksp.key(), p.term_ctrl_bksp.key(), p.term_font_size, p.term_lines, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale
         );
         let _ = fs::write(&file, body);
     }
@@ -269,7 +372,34 @@ pub(crate) fn load_prefs() -> Prefs {
                 let on = v.trim() == "true";
                 match k.trim() {
                     "terminal" => p.terminal = on,
-                    "term_history" => p.term_history = on,
+                    "term_follow" => p.term_follow = on,
+                    "term_caret_block" => p.term_caret_block = on,
+                    "term_caret_blink" => p.term_caret_blink = on,
+                    "term_cmd_bksp" => {
+                        if let Some(d) = TermDelete::from_key(v.trim()) {
+                            p.term_cmd_bksp = d;
+                        }
+                    }
+                    "term_alt_bksp" => {
+                        if let Some(d) = TermDelete::from_key(v.trim()) {
+                            p.term_alt_bksp = d;
+                        }
+                    }
+                    "term_ctrl_bksp" => {
+                        if let Some(d) = TermDelete::from_key(v.trim()) {
+                            p.term_ctrl_bksp = d;
+                        }
+                    }
+                    "term_font_size" => {
+                        if let Ok(n) = v.trim().parse::<u8>() {
+                            p.term_font_size = n.clamp(TERM_FONT_SIZE_MIN, TERM_FONT_SIZE_MAX);
+                        }
+                    }
+                    "term_lines" => {
+                        if let Ok(n) = v.trim().parse::<u8>() {
+                            p.term_lines = n.clamp(TERM_LINES_MIN, TERM_LINES_MAX);
+                        }
+                    }
                     "preview" => p.preview = on,
                     "preview_pages" => p.preview_pages = on,
                     "info" => p.info = on,
