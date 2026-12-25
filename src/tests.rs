@@ -1278,7 +1278,7 @@ fn top_k_keeps_best_deterministically() {
 fn creating_in_the_read_only_system_root_explains_why_it_failed() {
     let err = fs::create_dir("/shuffle-test-untitled-folder").expect_err("/ is read-only on macOS");
     assert_eq!(
-        create_failed_notice("folder", Path::new("/"), &err),
+        create_failed_notice(true, Path::new("/"), &err),
         "Couldn\u{2019}t create a folder in \u{201c}Macintosh HD\u{201d}: macOS keeps the top level of the system disk read-only."
     );
 }
@@ -1288,8 +1288,8 @@ fn create_failed_notice_names_the_reason() {
     let dir = Path::new("/Volumes/STICK");
     let read_only = std::io::Error::from(std::io::ErrorKind::ReadOnlyFilesystem);
     let denied = std::io::Error::from(std::io::ErrorKind::PermissionDenied);
-    assert_eq!(create_failed_notice("file", dir, &read_only), "Couldn\u{2019}t create a file in \u{201c}STICK\u{201d}: the disk is read-only.");
-    assert_eq!(create_failed_notice("folder", dir, &denied), "Couldn\u{2019}t create a folder in \u{201c}STICK\u{201d}: you don\u{2019}t have permission to write there.");
+    assert_eq!(create_failed_notice(false, dir, &read_only), "Couldn\u{2019}t create a file in \u{201c}STICK\u{201d}: the disk is read-only.");
+    assert_eq!(create_failed_notice(true, dir, &denied), "Couldn\u{2019}t create a folder in \u{201c}STICK\u{201d}: you don\u{2019}t have permission to write there.");
 }
 
 #[test]
@@ -2113,9 +2113,9 @@ fn a_phone_tab_sent_to_a_mac_folder_becomes_a_mac_tab() {
 #[test]
 fn failed_file_operations_say_what_failed() {
     let one = [PathBuf::from("/x/a.txt")];
-    assert_eq!(failed_notice("move", &one, " to the Trash"), "Couldn\u{2019}t move \u{201c}a.txt\u{201d} to the Trash");
+    assert_eq!(quoted_items(&one), "\u{201c}a.txt\u{201d}");
     let two = [PathBuf::from("/x/a"), PathBuf::from("/x/b")];
-    assert_eq!(failed_notice("compress", &two, ""), "Couldn\u{2019}t compress 2 items");
+    assert_eq!(quoted_items(&two), "2 items");
     assert!(ran_ok(&mut Command::new("/usr/bin/true")));
     assert!(!ran_ok(&mut Command::new("/usr/bin/false")) && !ran_ok(&mut Command::new("/no/such/tool")));
 }
@@ -2175,15 +2175,14 @@ fn settings_index_anchors_exist() {
         if let Some(sec) = e.anchor.strip_prefix("sec:") {
             assert_eq!(sec, e.section, "{}: section anchor names another section", e.title);
         } else if let Some(title) = e.anchor.strip_prefix("color:") {
-            assert!(src.contains(&format!("color_block(\n                        \"{title}\"")), "no color block {title}");
+            assert!(src.contains(&format!("color_block(\n                        tn!(\"{title}\")")), "no color block {title}");
         } else {
             // The id literal appears in the index and at least once more: the row.
             let lit = format!("\"{}\",", e.anchor);
             assert!(src.matches(&lit).count() >= 2, "no settings row with id {}", e.anchor);
         }
         assert!(
-            src.contains(&format!("settings_section(\n                \"{}\"", e.section))
-                || src.contains(&format!("\"{}\",\n                Some(", e.section)),
+            src.contains(&format!("settings_section(\n                tn!(\"{}\")", e.section)) || src.contains(&format!("settings_section(tn!(\"{}\")", e.section)),
             "no settings section {}",
             e.section
         );
@@ -3557,4 +3556,122 @@ fn downloads_are_quarantined_before_they_have_their_name() {
     set_quarantine(&fs::File::open(&f).unwrap());
     assert_eq!(quarantine_of(&f).unwrap(), "0083;00000000;Safari;");
     let _ = fs::remove_dir_all(&d);
+}
+
+/// Every text the interface can show in another language: the literal in each
+/// `tr("…")`, `trf!("…"` and `tn!("…")`, in source order.
+fn source_texts() -> Vec<String> {
+    let mut files: Vec<PathBuf> = fs::read_dir("src").unwrap().map(|e| e.unwrap().path()).collect();
+    files.retain(|f| !matches!(f.file_name().unwrap().to_str(), Some("tests.rs" | "lang.rs")));
+    files.sort_by_key(|f| (f.file_name().unwrap() != "main.rs", f.clone()));
+    let mut out: Vec<String> = Vec::new();
+    for f in files {
+        let src = fs::read_to_string(&f).unwrap();
+        for (at, _) in src.match_indices('"') {
+            let before = src[..at].trim_end();
+            let call = ["tr(", "trf!(", "tn!("].iter().any(|c| {
+                before.strip_suffix(c).is_some_and(|b| !b.ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+            });
+            if !call {
+                continue;
+            }
+            let mut text = String::new();
+            let mut chars = src[at + 1..].chars().peekable();
+            loop {
+                match chars.next().unwrap() {
+                    '"' => break,
+                    '\\' => match chars.next().unwrap() {
+                        'n' => text.push('\n'),
+                        'u' => {
+                            let hex: String = chars.by_ref().skip(1).take_while(|c| *c != '}').collect();
+                            text.push(char::from_u32(u32::from_str_radix(&hex, 16).unwrap()).unwrap());
+                        }
+                        '\n' => while chars.next_if(|c| c.is_whitespace()).is_some() {},
+                        c => text.push(c),
+                    },
+                    c => text.push(c),
+                }
+            }
+            if !out.contains(&text) {
+                out.push(text);
+            }
+        }
+    }
+    out
+}
+
+fn translation_file(l: &lang::Language) -> String {
+    format!("lang/{}.po", l.code)
+}
+
+/// Brings `lang/*.po` up to date with the source: adds new texts (still
+/// untranslated), drops those no longer used, and keeps the rest as it is.
+#[test]
+#[ignore]
+fn update_translations() {
+    let texts = source_texts();
+    for l in lang::LANGUAGES.iter().filter(|l| l.code != "en") {
+        let old = fs::read_to_string(translation_file(l)).unwrap_or_default();
+        let blocks: HashMap<String, &str> = old
+            .split("\n\n")
+            .filter_map(|b| lang::parse_po(b).pop().map(|(id, _)| (id, b.trim())))
+            .collect();
+        let header = format!("msgid \"\"\nmsgstr \"\"\n\"Language: {}\\n\"\n\"Content-Type: text/plain; charset=UTF-8\\n\"", l.code);
+        let mut new = vec![blocks.get("").map_or(header, |b| b.to_string())];
+        new.extend(texts.iter().map(|text| match blocks.get(text) {
+            Some(block) => block.to_string(),
+            None => {
+                let id = text.replace('\\', "\\\\").replace('"', "\\\"").replace('\n', "\\n");
+                format!("msgid \"{id}\"\nmsgstr \"\"")
+            }
+        }));
+        fs::write(translation_file(l), new.join("\n\n") + "\n").unwrap();
+    }
+}
+
+#[test]
+fn translations_match_the_source() {
+    let texts = source_texts();
+    assert!(texts.len() > 500, "{}", texts.len());
+    let holes = |s: &str| {
+        let mut v: Vec<String> = s.split('{').skip(1).filter_map(|p| p.split_once('}')).map(|(n, _)| n.to_string()).collect();
+        v.sort();
+        v.dedup();
+        v
+    };
+    for l in lang::LANGUAGES.iter().filter(|l| l.code != "en") {
+        let mut pairs = lang::parse_po(&fs::read_to_string(translation_file(l)).unwrap());
+        pairs.retain(|(id, _)| !id.is_empty());
+        let ids: Vec<&String> = pairs.iter().map(|(id, _)| id).collect();
+        assert!(ids.iter().copied().eq(&texts), "{} is out of date: run the update_translations test (see src/lang.rs)", translation_file(l));
+        for (id, text) in pairs.iter().filter(|(_, t)| !t.is_empty()) {
+            assert_eq!(holes(id), holes(text), "{}: the {{…}} of {id:?} and {text:?} differ", l.code);
+            let ends = |s: &str| (s.starts_with(' '), s.ends_with(' '));
+            assert!(id == ", " || ends(id) == ends(text), "{}: spaces around {text:?}", l.code);
+            if id.starts_with('%') {
+                let bad = chrono::format::StrftimeItems::new(text).any(|i| matches!(i, chrono::format::Item::Error));
+                assert!(!bad, "{}: {text:?} isn't a date format", l.code);
+            }
+        }
+    }
+}
+
+#[test]
+fn values_are_filled_in_once() {
+    let v = |s: &str| s.to_string();
+    let values = [("name", v("a {items} {name}")), ("items", v("3 items"))];
+    assert_eq!(lang::fill("{items}: “{name}” {other} {", &values), "3 items: “a {items} {name}” {other} {");
+    assert_eq!(trf!("Copied {items}", items = 2), "Copied 2");
+}
+
+#[test]
+fn the_macs_language_is_matched() {
+    let code = |id: &str| lang::match_language(id).map(|i| lang::LANGUAGES[i].code);
+    assert_eq!(code("es-MX"), Some("es"));
+    assert_eq!(code("pt-PT"), Some("pt-BR"));
+    assert_eq!(code("zh-Hans-CN"), Some("zh-Hans"));
+    assert_eq!(code("zh"), Some("zh-Hans"));
+    assert_eq!(code("zh-Hant-TW"), None);
+    assert_eq!(code("en-GB"), Some("en"));
+    assert_eq!(code("nl-NL"), None);
 }

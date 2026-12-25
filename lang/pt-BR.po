@@ -1,0 +1,2329 @@
+msgid ""
+msgstr ""
+"Language: pt-BR\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Download Contents"
+msgstr "Baixar Conteúdo"
+
+msgid "Free Up Space in Folder"
+msgstr "Liberar Espaço na Pasta"
+
+msgid "None"
+msgstr "Nenhuma"
+
+msgid "Name"
+msgstr "Nome"
+
+msgid "Kind"
+msgstr "Tipo"
+
+msgid "Date Modified"
+msgstr "Data de Modificação"
+
+msgid "Date Created"
+msgstr "Data de Criação"
+
+msgid "Size"
+msgstr "Tamanho"
+
+msgid "Folder"
+msgstr "Pasta"
+
+msgid "Folders"
+msgstr "Pastas"
+
+msgid "Images"
+msgstr "Imagens"
+
+msgid "Videos"
+msgstr "Vídeos"
+
+msgid "Audio"
+msgstr "Áudio"
+
+msgid "Office"
+msgstr "Office"
+
+msgid "Text & Code"
+msgstr "Texto e Código"
+
+msgid "Archives"
+msgstr "Arquivos Comprimidos"
+
+msgid "Apps & Installers"
+msgstr "Apps e Instaladores"
+
+msgid "Other"
+msgstr "Outros"
+
+msgid "Flat view: files in all subfolders (up to {count})"
+msgstr "Visualização plana: arquivos de todas as subpastas (até {count})"
+
+msgid "untitled folder"
+msgstr "pasta sem título"
+
+msgid "untitled file"
+msgstr "arquivo sem título"
+
+msgid "Uploading {items} to {server}"
+msgstr "Enviando {items} para {server}"
+
+msgid "Downloading “{name}”"
+msgstr "Baixando “{name}”"
+
+msgid "Download failed: {error}"
+msgstr "Falha ao baixar: {error}"
+
+msgid "Deleting {items}"
+msgstr "Apagando {items}"
+
+msgid "Couldn't delete {items}"
+msgstr "Não foi possível apagar {items}"
+
+msgid "Stopped deleting; what was already deleted is gone"
+msgstr "Operação interrompida; o que já foi apagado não pode ser recuperado"
+
+msgid "Moving {items} to the Trash"
+msgstr "Movendo {items} para o Lixo"
+
+msgid "Couldn’t move {items} to the Trash"
+msgstr "Não foi possível mover {items} para o Lixo"
+
+msgid "Copying {items} to {folder}"
+msgstr "Copiando {items} para {folder}"
+
+msgid "Moving {items} to {folder}"
+msgstr "Movendo {items} para {folder}"
+
+msgid "Upload to {server} done, but {skipped}"
+msgstr "Envio para {server} concluído, mas {skipped}"
+
+msgid "Uploaded {items} to {server}"
+msgstr "Enviado para {server}: {items}"
+
+msgid "Downloaded “{name}”"
+msgstr "Download concluído: “{name}”"
+
+msgid "Transfer cancelled"
+msgstr "Transferência cancelada"
+
+msgid "Folders can't be downloaded by dragging yet: drag the files inside them"
+msgstr "Ainda não é possível baixar pastas arrastando: arraste os arquivos que estão nelas"
+
+msgid "Drag between two servers or phones isn't supported: download, then upload"
+msgstr "Não é possível arrastar entre dois servidores ou telefones: baixe e depois envie"
+
+msgid "Copy of {items}"
+msgstr "Copiar {items}"
+
+msgid "Move of {items}"
+msgstr "Mover {items}"
+
+msgid "{size} ({count} bytes)"
+msgstr "{size} ({count} bytes)"
+
+msgid "{size} on disk · {items}"
+msgstr "{size} no disco · {items}"
+
+msgid "Calculating…"
+msgstr "Calculando…"
+
+msgid "Where"
+msgstr "Onde"
+
+msgid "Created"
+msgstr "Criação"
+
+msgid "Modified"
+msgstr "Modificação"
+
+msgid "Last opened"
+msgstr "Última abertura"
+
+msgid "Dimensions"
+msgstr "Dimensões"
+
+msgid "Color"
+msgstr "Cor"
+
+msgid "Signed"
+msgstr "Assinatura"
+
+msgid "Owner"
+msgstr "Proprietário"
+
+msgid "Permissions"
+msgstr "Permissões"
+
+msgid "Copy Path"
+msgstr "Copiar Caminho"
+
+msgid "Path copied"
+msgstr "Caminho copiado"
+
+msgid "Reveal in Finder"
+msgstr "Mostrar no Finder"
+
+msgid "Done"
+msgstr "OK"
+
+msgid "Move the selection"
+msgstr "Mover a seleção"
+
+msgid "Extend the selection"
+msgstr "Estender a seleção"
+
+msgid "⇧ + arrows"
+msgstr "⇧ + setas"
+
+msgid "First / last item"
+msgstr "Primeiro / último item"
+
+msgid "Home / End"
+msgstr "Home / End"
+
+msgid "Page up / down"
+msgstr "Página acima / abaixo"
+
+msgid "PgUp / PgDn"
+msgstr "PgUp / PgDn"
+
+msgid "Quick Look"
+msgstr "Visualização Rápida"
+
+msgid "Space"
+msgstr "Espaço"
+
+msgid "Show / hide the preview pane"
+msgstr "Mostrar / ocultar o painel de pré-visualização"
+
+msgid "⇧Space"
+msgstr "⇧Espaço"
+
+msgid "Open the selection"
+msgstr "Abrir a seleção"
+
+msgid "Rename"
+msgstr "Renomear"
+
+msgid "Enclosing folder"
+msgstr "Pasta superior"
+
+msgid "Move to Trash"
+msgstr "Mover para o Lixo"
+
+msgid "Clear the selection"
+msgstr "Limpar a seleção"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Filter this folder"
+msgstr "Filtrar esta pasta"
+
+msgid "type any letter"
+msgstr "digite qualquer letra"
+
+msgid "Palette actions for a result"
+msgstr "Ações da paleta para um resultado"
+
+msgid "⌘K (in the palette)"
+msgstr "⌘K (na paleta)"
+
+msgid "Keyboard Shortcuts"
+msgstr "Atalhos de Teclado"
+
+msgid "Rebind in Settings · F1 / Esc to close"
+msgstr "Altere em Ajustes · F1 / Esc para fechar"
+
+msgid "Type to filter…"
+msgstr "Digite para filtrar…"
+
+msgid "Settings"
+msgstr "Ajustes"
+
+msgid "Searching…"
+msgstr "Buscando…"
+
+msgid "{items} found"
+msgstr "Resultado: {items}"
+
+msgid "1 folder"
+msgstr "1 pasta"
+
+msgid "{count} folders"
+msgstr "{count} pastas"
+
+msgid "1 file"
+msgstr "1 arquivo"
+
+msgid "{count} files"
+msgstr "{count} arquivos"
+
+msgid ", "
+msgstr ", "
+
+msgid "{items} selected ({size}) of {total}"
+msgstr "Seleção: {items} ({size}) de {total}"
+
+msgid "{items} selected of {total}"
+msgstr "Seleção: {items} de {total}"
+
+msgid "✂ {items} to move"
+msgstr "✂ {items} para mover"
+
+msgid "F1 · Shortcuts"
+msgstr "F1 · Atalhos"
+
+msgid "Couldn’t rename {items}: {error}"
+msgstr "Não foi possível renomear {items}: {error}"
+
+msgid "Renamed {items}"
+msgstr "Renomeado: {items}"
+
+msgid "Find"
+msgstr "Buscar"
+
+msgid "Replace with"
+msgstr "Substituir por"
+
+msgid "Text"
+msgstr "Texto"
+
+msgid "after name ▾"
+msgstr "depois do nome ▾"
+
+msgid "before name ▾"
+msgstr "antes do nome ▾"
+
+msgid "Start at"
+msgstr "Começar em"
+
+msgid "…and {count} more"
+msgstr "…e mais {count}"
+
+msgid "Rename {n} Items"
+msgstr "Renomear {n} Itens"
+
+msgid "Replace Text"
+msgstr "Substituir Texto"
+
+msgid "Add Text"
+msgstr "Adicionar Texto"
+
+msgid "Number"
+msgstr "Numerar"
+
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgid "Nothing to undo"
+msgstr "Nada para desfazer"
+
+msgid "Nothing to redo"
+msgstr "Nada para refazer"
+
+msgid "Undoing: {action}"
+msgstr "Desfazendo: {action}"
+
+msgid "Redoing: {action}"
+msgstr "Refazendo: {action}"
+
+msgid "Undone: {action}"
+msgstr "Desfeito: {action}"
+
+msgid "Redone: {action}"
+msgstr "Refeito: {action}"
+
+msgid "Couldn't undo: {action}"
+msgstr "Não foi possível desfazer: {action}"
+
+msgid "Couldn't redo: {action}"
+msgstr "Não foi possível refazer: {action}"
+
+msgid "(changed since, so left in place)"
+msgstr "(houve alterações depois, então nada foi mexido)"
+
+msgid "({items} changed since and left in place)"
+msgstr "(exceto {items}, por alterações posteriores)"
+
+msgid "(the items have moved since)"
+msgstr "(os itens mudaram de lugar desde então)"
+
+msgid "Retry (continues where it stopped)"
+msgstr "Tentar novamente (continua de onde parou)"
+
+msgid "Dismiss"
+msgstr "Dispensar"
+
+msgid "Resume"
+msgstr "Retomar"
+
+msgid "Pause"
+msgstr "Pausar"
+
+msgid "{done} of {total}"
+msgstr "{done} de {total}"
+
+msgid "Preparing…"
+msgstr "Preparando…"
+
+msgid " — Paused"
+msgstr " — Em pausa"
+
+msgid "Names can’t contain “/”"
+msgstr "Nomes não podem conter “/”"
+
+msgid "Names can’t contain “:”"
+msgstr "Nomes não podem conter “:”"
+
+msgid "That name is reserved"
+msgstr "Esse nome é reservado"
+
+msgid "That name is too long"
+msgstr "Esse nome é longo demais"
+
+msgid "Another item here already has this name"
+msgstr "Já existe outro item com esse nome aqui"
+
+msgid "Duplicating {name}"
+msgstr "Duplicando {name}"
+
+msgid "{name} symlink"
+msgstr "{name} link simbólico"
+
+msgid "Couldn't create a symlink to “{name}”: {error}"
+msgstr "Não foi possível criar um link simbólico para “{name}”: {error}"
+
+msgid "Couldn’t compress {items}"
+msgstr "Não foi possível comprimir {items}"
+
+msgid "Couldn’t extract {items}"
+msgstr "Não foi possível extrair {items}"
+
+msgid "Couldn’t download “{name}”: {error}"
+msgstr "Não foi possível baixar “{name}”: {error}"
+
+msgid "Couldn’t download {count} files (e.g. “{name}”: {error})"
+msgstr "Não foi possível baixar {count} arquivos (por exemplo, “{name}”: {error})"
+
+msgid "Syncing changes with {name}…"
+msgstr "Sincronizando alterações com {name}…"
+
+msgid "Sync failed: {error}"
+msgstr "Falha na sincronização: {error}"
+
+msgid "Started {name} — syncing changes…"
+msgstr "{name} em execução — sincronizando alterações…"
+
+msgid "{name} is still syncing in the background — folder reloaded with what's arrived so far."
+msgstr "A sincronização com {name} continua em segundo plano — a pasta foi recarregada com o que já chegou."
+
+msgid "Up to date with {name}."
+msgstr "Sincronização com {name} em dia."
+
+msgid "Synced changes from {name}: {count}. Folder updated."
+msgstr "Alterações sincronizadas de {name}: {count}. Pasta atualizada."
+
+msgid "Syncing changes with {name}… {items} transferring"
+msgstr "Sincronizando alterações com {name}… transferindo {items}"
+
+msgid "Syncing changes with {name}… {count} so far"
+msgstr "Sincronizando alterações com {name}… {count} até agora"
+
+msgid "Open {n} Items"
+msgstr "Abrir {n} Itens"
+
+msgid "Open"
+msgstr "Abrir"
+
+msgid "Open With"
+msgstr "Abrir Com"
+
+msgid "Quick Look {n} Items"
+msgstr "Visualização Rápida de {n} Itens"
+
+msgid "Sync Now"
+msgstr "Sincronizar Agora"
+
+msgid "Download Now"
+msgstr "Baixar Agora"
+
+msgid "Free Up Space"
+msgstr "Liberar Espaço"
+
+msgid "Extract Here"
+msgstr "Extrair Aqui"
+
+msgid "Show Package Contents"
+msgstr "Mostrar Conteúdo do Pacote"
+
+msgid "Copy {n} Items"
+msgstr "Copiar {n} Itens"
+
+msgid "Copy"
+msgstr "Copiar"
+
+msgid "Copy Paths"
+msgstr "Copiar Caminhos"
+
+msgid "Paste 1 Item Into Folder"
+msgstr "Colar 1 Item na Pasta"
+
+msgid "Paste {n} Items Into Folder"
+msgstr "Colar {n} Itens na Pasta"
+
+msgid "Duplicate {n} Items"
+msgstr "Duplicar {n} Itens"
+
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgid "Make Alias"
+msgstr "Criar Alias"
+
+msgid "Make Symlink in Other Pane"
+msgstr "Criar Link Simbólico no Outro Painel"
+
+msgid "Make {n} Symlinks in Other Pane"
+msgstr "Criar {n} Links Simbólicos no Outro Painel"
+
+msgid "Make Symlink"
+msgstr "Criar Link Simbólico"
+
+msgid "Make {n} Symlinks"
+msgstr "Criar {n} Links Simbólicos"
+
+msgid "Compress {n} Items"
+msgstr "Comprimir {n} Itens"
+
+msgid "Compress"
+msgstr "Comprimir"
+
+msgid "Share…"
+msgstr "Compartilhar…"
+
+msgid "Get Info"
+msgstr "Obter Informações"
+
+msgid "Rename {n} Items…"
+msgstr "Renomear {n} Itens…"
+
+msgid "Copy to “{folder}”"
+msgstr "Copiar para “{folder}”"
+
+msgid "Move to “{folder}”"
+msgstr "Mover para “{folder}”"
+
+msgid "Remove Bookmark"
+msgstr "Remover dos Marcadores"
+
+msgid "Add to Bookmarks"
+msgstr "Adicionar aos Marcadores"
+
+msgid "Add to Group"
+msgstr "Adicionar ao Grupo"
+
+msgid "Tags"
+msgstr "Etiquetas"
+
+msgid "Quick Actions"
+msgstr "Ações Rápidas"
+
+msgid "Services"
+msgstr "Serviços"
+
+msgid "Move {n} Items to Trash"
+msgstr "Mover {n} Itens para o Lixo"
+
+msgid "Paste 1 Item"
+msgstr "Colar 1 Item"
+
+msgid "Paste {n} Items"
+msgstr "Colar {n} Itens"
+
+msgid "Sync Now with {provider}"
+msgstr "Sincronizar Agora com {provider}"
+
+msgid "Forget This Saved Search"
+msgstr "Esquecer Esta Busca Salva"
+
+msgid "Save Search {search}"
+msgstr "Salvar Busca {search}"
+
+msgid "Hide Files in Subfolders"
+msgstr "Ocultar Arquivos das Subpastas"
+
+msgid "Show Files in Subfolders"
+msgstr "Mostrar Arquivos das Subpastas"
+
+msgid "New Folder"
+msgstr "Nova Pasta"
+
+msgid "New File"
+msgstr "Novo Arquivo"
+
+msgid "Open (Download)"
+msgstr "Abrir (Baixar)"
+
+msgid "Edit (Saves Back to Server)"
+msgstr "Editar (Salva no Servidor)"
+
+msgid "Download to Downloads"
+msgstr "Baixar em Downloads"
+
+msgid "Open in Terminal"
+msgstr "Abrir no Terminal"
+
+msgid "Delete from Phone"
+msgstr "Apagar do Telefone"
+
+msgid "Delete from Server"
+msgstr "Apagar do Servidor"
+
+msgid "Couldn't open a terminal: {error}"
+msgstr "Não foi possível abrir um terminal: {error}"
+
+msgid "“{name}” has changes that never reached the server: save it to upload them"
+msgstr "“{name}” tem alterações que não chegaram ao servidor: salve o arquivo para enviá-las"
+
+msgid "Downloading “{name}” for editing…"
+msgstr "Baixando “{name}” para edição…"
+
+msgid "Editing “{name}”: each save uploads it to the server"
+msgstr "Editando “{name}”: cada vez que você salva, o arquivo é enviado ao servidor"
+
+msgid "Couldn't open “{name}” for editing: {error}"
+msgstr "Não foi possível abrir “{name}” para edição: {error}"
+
+msgid "Saved “{name}” to {server}"
+msgstr "“{name}” salvo em {server}"
+
+msgid "Couldn't save “{name}” to the server: {err}"
+msgstr "Não foi possível salvar “{name}” no servidor: {err}"
+
+msgid "No applications"
+msgstr "Nenhum aplicativo"
+
+msgid "No groups"
+msgstr "Nenhum grupo"
+
+msgid "Red"
+msgstr "Vermelho"
+
+msgid "Orange"
+msgstr "Laranja"
+
+msgid "Yellow"
+msgstr "Amarelo"
+
+msgid "Green"
+msgstr "Verde"
+
+msgid "Blue"
+msgstr "Azul"
+
+msgid "Purple"
+msgstr "Roxo"
+
+msgid "Gray"
+msgstr "Cinza"
+
+msgid "Rotate Left"
+msgstr "Girar à Esquerda"
+
+msgid "Rotate Right"
+msgstr "Girar à Direita"
+
+msgid "Markup"
+msgstr "Marcação"
+
+msgid "Create PDF"
+msgstr "Criar PDF"
+
+msgid "Convert to JPEG"
+msgstr "Converter em JPEG"
+
+msgid "Convert to PNG"
+msgstr "Converter em PNG"
+
+msgid "Convert to HEIC"
+msgstr "Converter em HEIC"
+
+msgid "Remove Background"
+msgstr "Remover Fundo"
+
+msgid "No quick actions"
+msgstr "Nenhuma ação rápida"
+
+msgid "Set Desktop Picture"
+msgstr "Definir Imagem da Mesa"
+
+msgid "Open in {name}"
+msgstr "Abrir no {name}"
+
+msgid "No services"
+msgstr "Nenhum serviço"
+
+msgid "Compressed to “{name}” in “{folder}”"
+msgstr "Comprimido como “{name}” em “{folder}”"
+
+msgid "“{name}” is missing files that couldn’t be read"
+msgstr "Faltam em “{name}” arquivos que não puderam ser lidos"
+
+msgid "Group by Kind"
+msgstr "Agrupar por Tipo"
+
+msgid "“{name}”"
+msgstr "“{name}”"
+
+msgid "Delete {items} from the server?"
+msgstr "Apagar {items} do servidor?"
+
+msgid "Delete {items} from the phone?"
+msgstr "Apagar {items} do telefone?"
+
+msgid "Delete {items} immediately?"
+msgstr "Apagar {items} imediatamente?"
+
+msgid "Move {items} to the Trash?"
+msgstr "Mover {items} para o Lixo?"
+
+msgid "This can’t be undone — nothing goes to the Trash."
+msgstr "Esta ação não pode ser desfeita — nada vai para o Lixo."
+
+msgid "They can be recovered from the Trash."
+msgstr "Será possível recuperar tudo pelo Lixo."
+
+msgid "Delete"
+msgstr "Apagar"
+
+msgid "Trust “{label}”?"
+msgstr "Confiar em “{label}”?"
+
+msgid "This is the first connection to this server from this Mac. Check that the fingerprint below matches the server's (its admin can tell you, or run ssh-keygen -lf on its host key) before trusting it."
+msgstr "Esta é a primeira conexão deste Mac com este servidor. Antes de confiar, verifique se a impressão digital abaixo é a mesma do servidor (o administrador pode informá-la, ou execute ssh-keygen -lf na chave de host do servidor)."
+
+msgid "Trust and Connect"
+msgstr "Confiar e Conectar"
+
+msgid "An item named “{name}” already exists in “{folder}”."
+msgstr "Já existe um item chamado “{name}” em “{folder}”."
+
+msgid "Replace moves the existing item to the Trash; Undo brings it back."
+msgstr "Substituir move o item existente para o Lixo; Desfazer o traz de volta."
+
+msgid "Apply to all ({left} items)"
+msgstr "Aplicar a todos ({left} itens)"
+
+msgid "Stop"
+msgstr "Parar"
+
+msgid "Skip"
+msgstr "Ignorar"
+
+msgid "Keep Both"
+msgstr "Manter Ambos"
+
+msgid "Replace"
+msgstr "Substituir"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "A senha nesse endereço contém “/”, “?” ou “#”: escreva %2F, %3F ou %23 no lugar, ou use a outra aba."
+
+msgid "Quick Connect"
+msgstr "Conexão Rápida"
+
+msgid "Credentials"
+msgstr "Credenciais"
+
+msgid "Recent"
+msgstr "Recentes"
+
+msgid "Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH."
+msgstr "Endereço — smb://, afp://, ftp://, https:// (WebDAV) ou sftp://user@host para navegar via SSH."
+
+msgid "Name (optional)"
+msgstr "Nome (opcional)"
+
+msgid "Host"
+msgstr "Host"
+
+msgid "Username"
+msgstr "Nome de usuário"
+
+msgid "Port (optional)"
+msgstr "Porta (opcional)"
+
+msgid "Password"
+msgstr "Senha"
+
+msgid "Password is stored in your macOS Keychain — Tab moves between fields."
+msgstr "A senha é armazenada nas Chaves do macOS — Tab alterna entre os campos."
+
+msgid "Connect to Server"
+msgstr "Conectar ao Servidor"
+
+msgid "Reconnect on launch"
+msgstr "Reconectar ao abrir o app"
+
+msgid "Connect"
+msgstr "Conectar"
+
+msgid "Connect over SSH"
+msgstr "Conectar via SSH"
+
+msgid "How should Shuffle authenticate to SFTP servers? You can change this anytime in Settings → Connections."
+msgstr "Como o Shuffle deve se autenticar em servidores SFTP? Você pode mudar isso quando quiser em Ajustes → Conexões."
+
+msgid "Use my ~/.ssh configuration"
+msgstr "Usar minha configuração em ~/.ssh"
+
+msgid "Connect with your existing SSH keys, config aliases, and known_hosts. Nothing is stored in the app. Recommended."
+msgstr "Conecte com suas chaves SSH, aliases de configuração e known_hosts já existentes. Nada é armazenado no app. Recomendado."
+
+msgid "Enter credentials per server"
+msgstr "Digitar credenciais para cada servidor"
+
+msgid "Type a username and password for each server; passwords are saved in your macOS Keychain."
+msgstr "Digite um nome de usuário e uma senha para cada servidor; as senhas são salvas nas Chaves do macOS."
+
+msgid "Group name"
+msgstr "Nome do grupo"
+
+msgid "New Group"
+msgstr "Novo Grupo"
+
+msgid "Create"
+msgstr "Criar"
+
+msgid "Move Up"
+msgstr "Mover para Cima"
+
+msgid "Move Down"
+msgstr "Mover para Baixo"
+
+msgid "Delete Group"
+msgstr "Apagar Grupo"
+
+msgid "Remove from Group"
+msgstr "Remover do Grupo"
+
+msgid "Eject"
+msgstr "Ejetar"
+
+msgid "Remove from Favorites"
+msgstr "Remover dos Favoritos"
+
+msgid "Edit…"
+msgstr "Editar…"
+
+msgid "Remove"
+msgstr "Remover"
+
+msgid "New Tab"
+msgstr "Nova Aba"
+
+msgid "Duplicate Tab"
+msgstr "Duplicar Aba"
+
+msgid "Close Tab"
+msgstr "Fechar Aba"
+
+msgid "Close Other Tabs"
+msgstr "Fechar Outras Abas"
+
+msgid "No actions"
+msgstr "Nenhuma ação"
+
+msgid "couldn't locate the app bundle"
+msgstr "não foi possível localizar o pacote do app"
+
+msgid "Shuffle {ver} is available (you have v{current})."
+msgstr "O Shuffle {ver} está disponível (você tem a v{current})."
+
+msgid "Update"
+msgstr "Atualizar"
+
+msgid "Downloading Shuffle {ver}… the app will relaunch itself."
+msgstr "Baixando o Shuffle {ver}… o app será reaberto sozinho."
+
+msgid "Update failed: {reason}."
+msgstr "Falha na atualização: {reason}."
+
+msgid "Download manually"
+msgstr "Baixar manualmente"
+
+msgid "Copy current directory"
+msgstr "Copiar diretório atual"
+
+msgid "Path not found"
+msgstr "Caminho não encontrado"
+
+msgid "Open folder"
+msgstr "Abrir pasta"
+
+msgid "Open in new tab"
+msgstr "Abrir em nova aba"
+
+msgid "Copy path"
+msgstr "Copiar caminho"
+
+msgid "Open file"
+msgstr "Abrir arquivo"
+
+msgid "Show in enclosing folder"
+msgstr "Mostrar na pasta"
+
+msgid "Open folder in new tab"
+msgstr "Abrir pasta em nova aba"
+
+msgid "That works on the Mac only — copy the items to a Mac folder first"
+msgstr "Isso só funciona no Mac — primeiro copie os itens para uma pasta do Mac"
+
+msgid "Showing hidden files"
+msgstr "Mostrando arquivos ocultos"
+
+msgid "Hiding hidden files"
+msgstr "Arquivos ocultos não são mais mostrados"
+
+msgid "Cut works on the Mac only — copy, paste, then delete"
+msgstr "Recortar só funciona no Mac — copie, cole e depois apague"
+
+msgid "Copied {items} — paste in a Mac folder"
+msgstr "Copiado: {items} — cole em uma pasta do Mac"
+
+msgid "Cut {items} — paste to move"
+msgstr "Recortado: {items} — cole para mover"
+
+msgid "Copied {items}"
+msgstr "Copiado: {items}"
+
+msgid "Paste these in a Mac folder — not from one phone or server to another"
+msgstr "Cole em uma pasta do Mac — não é possível colar de um telefone ou servidor em outro"
+
+msgid "Nothing to paste"
+msgstr "Nada para colar"
+
+msgid "Type a path, or a file/folder name…"
+msgstr "Digite um caminho ou o nome de um arquivo ou pasta…"
+
+msgid "Run"
+msgstr "Executar"
+
+msgid "Show in folder"
+msgstr "Mostrar na pasta"
+
+msgid "All results"
+msgstr "Todos os resultados"
+
+msgid "Actions"
+msgstr "Ações"
+
+msgid "Navigate"
+msgstr "Navegar"
+
+msgid "Close"
+msgstr "Fechar"
+
+msgid "Indexing…"
+msgstr "Indexando…"
+
+msgid "Partial index"
+msgstr "Índice parcial"
+
+msgid "“{name}”: {error}"
+msgstr "“{name}”: {error}"
+
+msgid "No preview"
+msgstr "Sem pré-visualização"
+
+msgid "Loading preview…"
+msgstr "Carregando pré-visualização…"
+
+msgid "Showing the first 1 MB"
+msgstr "Mostrando o primeiro 1 MB"
+
+msgid "Showing the first rows"
+msgstr "Mostrando as primeiras linhas"
+
+msgid "Archive · {items}"
+msgstr "Arquivo comprimido · {items}"
+
+msgid "Empty folder"
+msgstr "Pasta vazia"
+
+msgid "This format can’t play here — open it in its app"
+msgstr "Não é possível reproduzir este formato aqui — abra-o no app correspondente"
+
+msgid "Fit"
+msgstr "Ajustar"
+
+msgid "Loading…"
+msgstr "Carregando…"
+
+msgid "Signature"
+msgstr "Assinatura"
+
+msgid "Information"
+msgstr "Informações"
+
+msgid "cd: no such directory: {arg}"
+msgstr "cd: diretório não encontrado: {arg}"
+
+msgid "This bar runs commands on the Mac, so it's off in phone tabs."
+msgstr "Esta barra executa comandos no Mac, por isso fica desativada nas abas de telefone."
+
+msgid "This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there."
+msgstr "Esta barra executa comandos no Mac, não no servidor. Para executá-los no servidor, clique na pasta com o botão direito e escolha Abrir no Terminal."
+
+msgid "Search results aren't a folder — open one to run commands in it."
+msgstr "Os resultados da busca não são uma pasta — abra uma pasta para executar comandos nela."
+
+msgid "Type a command… (cd to navigate, Tab to autocomplete)"
+msgstr "Digite um comando… (cd para navegar, Tab para completar)"
+
+msgid "filter…  kind: ext: size: date: content:"
+msgstr "filtrar…  kind: ext: size: date: content:"
+
+msgid "Filter"
+msgstr "Filtrar"
+
+msgid "searching…"
+msgstr "buscando…"
+
+msgid "Ejecting “{name}”…"
+msgstr "Ejetando “{name}”…"
+
+msgid "Ejected “{name}”"
+msgstr "Ejetado: “{name}”"
+
+msgid "Couldn’t eject “{name}”: {error}"
+msgstr "Não foi possível ejetar “{name}”: {error}"
+
+msgid "WATERFALL"
+msgstr "CASCATA"
+
+msgid "No subfolders"
+msgstr "Nenhuma subpasta"
+
+msgid "Expand sidebar"
+msgstr "Expandir barra lateral"
+
+msgid "Collapse sidebar"
+msgstr "Recolher barra lateral"
+
+msgid "FAVORITES"
+msgstr "FAVORITOS"
+
+msgid "DEVICES"
+msgstr "DISPOSITIVOS"
+
+msgid "Pin current folder"
+msgstr "Fixar pasta atual"
+
+msgid "BOOKMARKS"
+msgstr "MARCADORES"
+
+msgid "Click + to pin a folder"
+msgstr "Clique em + para fixar uma pasta"
+
+msgid "Right-click a file to add it"
+msgstr "Clique em um arquivo com o botão direito para adicioná-lo"
+
+msgid "RECENTS"
+msgstr "RECENTES"
+
+msgid "No recent folders"
+msgstr "Nenhuma pasta recente"
+
+msgid "SAVED SEARCHES"
+msgstr "BUSCAS SALVAS"
+
+msgid "CLOUD"
+msgstr "NUVEM"
+
+msgid "SERVERS"
+msgstr "SERVIDORES"
+
+msgid "{alias}\nFrom ~/.ssh/config — click to connect"
+msgstr "{alias}\nDe ~/.ssh/config — clique para conectar"
+
+msgid "Connect to Server…"
+msgstr "Conectar ao Servidor…"
+
+msgid "Search results for “{query}”"
+msgstr "Resultados da busca por “{query}”"
+
+msgid "Search (⌘P)"
+msgstr "Buscar (⌘P)"
+
+msgid "New Folder (⇧⌘N)"
+msgstr "Nova Pasta (⇧⌘N)"
+
+msgid "Move to Trash (⌫)"
+msgstr "Mover para o Lixo (⌫)"
+
+msgid "Move to Trash (select an item first)"
+msgstr "Mover para o Lixo (selecione um item primeiro)"
+
+msgid "Sort By"
+msgstr "Ordenar Por"
+
+msgid "Sort By (not available in Column view)"
+msgstr "Ordenar Por (não disponível na visualização em colunas)"
+
+msgid "Share… (⇧⌘S)"
+msgstr "Compartilhar… (⇧⌘S)"
+
+msgid "Share (select an item first)"
+msgstr "Compartilhar (selecione um item primeiro)"
+
+msgid "List"
+msgstr "Lista"
+
+msgid "Icons"
+msgstr "Ícones"
+
+msgid "Columns"
+msgstr "Colunas"
+
+msgid "Gallery"
+msgstr "Galeria"
+
+msgid "View: {view}"
+msgstr "Visualização: {view}"
+
+msgid "List view"
+msgstr "Visualização em lista"
+
+msgid "Icon view"
+msgstr "Visualização em ícones"
+
+msgid "Column view"
+msgstr "Visualização em colunas"
+
+msgid "Gallery view"
+msgstr "Visualização em galeria"
+
+msgid "as List"
+msgstr "como Lista"
+
+msgid "as Icons"
+msgstr "como Ícones"
+
+msgid "as Columns"
+msgstr "como Colunas"
+
+msgid "as Gallery"
+msgstr "como Galeria"
+
+msgid "⚙ Settings"
+msgstr "⚙ Ajustes"
+
+msgid "Search: {query}"
+msgstr "Busca: {query}"
+
+msgid "Select an item"
+msgstr "Selecione um item"
+
+msgid "Found in"
+msgstr "Local"
+
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "“{display}” apresentou uma chave de servidor que o Shuffle ainda não conhece. Conecte-se pela barra lateral para verificá-la."
+
+msgid "{label}\nAndroid phone (MTP) on USB"
+msgstr "{label}\nTelefone Android (MTP) via USB"
+
+msgid "Eject “{label}”"
+msgstr "Ejetar “{label}”"
+
+msgid "unknown error"
+msgstr "erro desconhecido"
+
+msgid "Click to copy path"
+msgstr "Clique para copiar o caminho"
+
+msgid "Copied"
+msgstr "Copiado"
+
+msgid "Actions for this folder…"
+msgstr "Ações para esta pasta…"
+
+msgid "Still running: {one}. Quitting stops it part-way."
+msgstr "Ainda em andamento: {one}. Encerrar o app interrompe a operação no meio."
+
+msgid "Still running: {first} and {count} more. Quitting stops them part-way."
+msgstr "Ainda em andamento: {first} e mais {count}. Encerrar o app interrompe as operações no meio."
+
+msgid "Your changes to “{one}” haven’t been sent to the server yet."
+msgstr "Suas alterações em “{one}” ainda não foram enviadas ao servidor."
+
+msgid "Your changes to {count} server files haven’t been sent yet."
+msgstr "Suas alterações em {count} arquivos do servidor ainda não foram enviadas."
+
+msgid "the disk “{disk}” isn’t connected."
+msgstr "o disco “{disk}” não está conectado."
+
+msgid "this folder can’t be found. It may have been moved or deleted."
+msgstr "esta pasta não foi encontrada. Ela pode ter sido movida ou apagada."
+
+msgid "macOS isn’t letting Shuffle open this folder. Allow it in System Settings › Privacy & Security › Files & Folders, then reopen Shuffle."
+msgstr "o macOS não permite que o Shuffle abra esta pasta. Autorize em Ajustes do Sistema › Privacidade e Segurança › Arquivos e Pastas e abra o Shuffle novamente."
+
+msgid "you don’t have permission to see what’s in this folder."
+msgstr "você não tem permissão para ver o conteúdo desta pasta."
+
+msgid "this folder can’t be read: {err}"
+msgstr "não é possível ler esta pasta: {err}"
+
+msgid "Name can't be empty"
+msgstr "O nome não pode ficar vazio"
+
+msgid "Names can’t contain “/” or “:”"
+msgstr "Nomes não podem conter “/” ou “:”"
+
+msgid "Name already taken"
+msgstr "Esse nome já está em uso"
+
+msgid "a folder cannot be copied into itself or its own descendant"
+msgstr "não é possível copiar uma pasta para dentro dela mesma ou de uma de suas subpastas"
+
+msgid "Directory"
+msgstr "Diretório"
+
+msgid "Microsoft Excel"
+msgstr "Microsoft Excel"
+
+msgid "Microsoft Word"
+msgstr "Microsoft Word"
+
+msgid "Microsoft PowerPoint"
+msgstr "Microsoft PowerPoint"
+
+msgid "PDF Document"
+msgstr "Documento PDF"
+
+msgid "Text Document"
+msgstr "Documento de Texto"
+
+msgid "CSV File"
+msgstr "Arquivo CSV"
+
+msgid "DWG File"
+msgstr "Arquivo DWG"
+
+msgid "DXF File"
+msgstr "Arquivo DXF"
+
+msgid "JPEG Image"
+msgstr "Imagem JPEG"
+
+msgid "{format} Image"
+msgstr "Imagem {format}"
+
+msgid "{format} Video"
+msgstr "Vídeo {format}"
+
+msgid "{format} Audio"
+msgstr "Áudio {format}"
+
+msgid "{format} Archive"
+msgstr "Arquivo Comprimido {format}"
+
+msgid "Source Code"
+msgstr "Código-Fonte"
+
+msgid "Application"
+msgstr "Aplicativo"
+
+msgid "{format} File"
+msgstr "Arquivo {format}"
+
+msgid "Document"
+msgstr "Documento"
+
+msgid "THIS MAC"
+msgstr "ESTE MAC"
+
+msgid "{errors} (stopped there, {items} not tried)"
+msgstr "{errors} (interrompido nesse ponto; faltou tentar {items})"
+
+msgid "; and {count} more"
+msgstr "; e mais {count}"
+
+msgid "{n} of {count} items failed: {errors}{more}"
+msgstr "Falha em {n} de {count} itens: {errors}{more}"
+
+msgid "Grayscale"
+msgstr "Tons de cinza"
+
+msgid "Grayscale + Alpha"
+msgstr "Tons de cinza + Alfa"
+
+msgid "RGB + Alpha"
+msgstr "RGB + Alfa"
+
+msgid "Not signed"
+msgstr "Sem assinatura"
+
+msgid "%b %e, %Y %l:%M %p"
+msgstr "%d/%m/%Y %H:%M"
+
+msgid "macOS keeps the top level of the system disk read-only."
+msgstr "o macOS mantém o nível superior do disco do sistema como somente leitura."
+
+msgid "the disk is read-only."
+msgstr "o disco é somente leitura."
+
+msgid "you don’t have permission to write there."
+msgstr "você não tem permissão para gravar nesse local."
+
+msgid "Couldn’t create a folder in “{name}”: {reason}"
+msgstr "Não foi possível criar uma pasta em “{name}”: {reason}"
+
+msgid "Couldn’t create a file in “{name}”: {reason}"
+msgstr "Não foi possível criar um arquivo em “{name}”: {reason}"
+
+msgid "“{name}” already exists there."
+msgstr "“{name}” já existe nesse local."
+
+msgid "you don’t have permission to change its folder."
+msgstr "você não tem permissão para alterar a pasta em que ele está."
+
+msgid "Couldn’t rename “{name}”: {reason}"
+msgstr "Não foi possível renomear “{name}”: {reason}"
+
+msgid "About Shuffle"
+msgstr "Sobre o Shuffle"
+
+msgid "Settings…"
+msgstr "Ajustes…"
+
+msgid "Quit Shuffle"
+msgstr "Encerrar Shuffle"
+
+msgid "File"
+msgstr "Arquivo"
+
+msgid "View"
+msgstr "Visualizar"
+
+msgid "Hide/Show Sidebar"
+msgstr "Ocultar/Mostrar Barra Lateral"
+
+msgid "Search…"
+msgstr "Buscar…"
+
+msgid "Go"
+msgstr "Ir"
+
+msgid "Back"
+msgstr "Voltar"
+
+msgid "Forward"
+msgstr "Avançar"
+
+msgid "Home"
+msgstr "Início"
+
+msgid "Applications"
+msgstr "Aplicativos"
+
+msgid "Computer"
+msgstr "Computador"
+
+msgid "Quit Shuffle?"
+msgstr "Encerrar o Shuffle?"
+
+msgid "Keep Working"
+msgstr "Não Encerrar"
+
+msgid "Quit Anyway"
+msgstr "Encerrar Mesmo Assim"
+
+msgid "this version of macOS doesn’t let apps replace Finder for folders. Open With and dropping folders on Shuffle’s Dock icon still work."
+msgstr "esta versão do macOS não permite que apps substituam o Finder para pastas. Abrir Com e arrastar pastas para o ícone do Shuffle no Dock continuam funcionando."
+
+msgid "macOS refused the change (error {status})"
+msgstr "o macOS recusou a alteração (erro {status})"
+
+msgid "timed out talking to the cloud provider"
+msgstr "o serviço de nuvem demorou demais para responder"
+
+msgid "Also ⌦ (forward delete, fn⌫)"
+msgstr "Também ⌦ (apagar para a frente, fn⌫)"
+
+msgid "Also ⌫"
+msgstr "Também ⌫"
+
+msgid "Command palette"
+msgstr "Paleta de comandos"
+
+msgid "Search (opens / closes the palette)"
+msgstr "Buscar (abre / fecha a paleta)"
+
+msgid "New tab"
+msgstr "Nova aba"
+
+msgid "Close tab"
+msgstr "Fechar aba"
+
+msgid "Filter current folder"
+msgstr "Filtrar pasta atual"
+
+msgid "Select all"
+msgstr "Selecionar tudo"
+
+msgid "New file"
+msgstr "Novo arquivo"
+
+msgid "New folder"
+msgstr "Nova pasta"
+
+msgid "Make alias"
+msgstr "Criar alias"
+
+msgid "Make symlink (in the other pane when split)"
+msgstr "Criar link simbólico (no outro painel, se a visualização estiver dividida)"
+
+msgid "Refresh (syncs cloud folders)"
+msgstr "Atualizar (sincroniza pastas na nuvem)"
+
+msgid "Switch split pane"
+msgstr "Alternar entre painéis"
+
+msgid "Flat view: files in all subfolders on / off"
+msgstr "Visualização plana: ativar / desativar arquivos de todas as subpastas"
+
+msgid "Rename selected items…"
+msgstr "Renomear itens selecionados…"
+
+msgid "Undo last file operation"
+msgstr "Desfazer última operação com arquivos"
+
+msgid "Redo"
+msgstr "Refazer"
+
+msgid "Show / hide hidden files"
+msgstr "Mostrar / ocultar arquivos ocultos"
+
+msgid "Copy files"
+msgstr "Copiar arquivos"
+
+msgid "Cut files (paste moves them)"
+msgstr "Recortar arquivos (ao colar, são movidos)"
+
+msgid "Paste files"
+msgstr "Colar arquivos"
+
+msgid "Move pasted files here"
+msgstr "Mover para cá os arquivos copiados"
+
+msgid "Delete immediately…"
+msgstr "Apagar imediatamente…"
+
+msgid "View as List"
+msgstr "Visualizar como Lista"
+
+msgid "View as Icons"
+msgstr "Visualizar como Ícones"
+
+msgid "View as Columns"
+msgstr "Visualizar como Colunas"
+
+msgid "View as Gallery"
+msgstr "Visualizar como Galeria"
+
+msgid "Go to folder…"
+msgstr "Ir para a pasta…"
+
+msgid "Go to Home"
+msgstr "Ir para Início"
+
+msgid "Go to Desktop"
+msgstr "Ir para Mesa"
+
+msgid "Go to Downloads"
+msgstr "Ir para Downloads"
+
+msgid "Go to Documents"
+msgstr "Ir para Documentos"
+
+msgid "Go to Applications"
+msgstr "Ir para Aplicativos"
+
+msgid "Next tab"
+msgstr "Próxima aba"
+
+msgid "Previous tab"
+msgstr "Aba anterior"
+
+msgid "Keyboard shortcuts"
+msgstr "Atalhos de teclado"
+
+msgid "Scroll preview up"
+msgstr "Rolar pré-visualização para cima"
+
+msgid "Scroll preview down"
+msgstr "Rolar pré-visualização para baixo"
+
+msgid "Zoom preview in"
+msgstr "Ampliar pré-visualização"
+
+msgid "Zoom preview out"
+msgstr "Reduzir pré-visualização"
+
+msgid "Zoom preview to fit"
+msgstr "Ajustar pré-visualização ao painel"
+
+msgid "Larger interface"
+msgstr "Interface maior"
+
+msgid "Smaller interface"
+msgstr "Interface menor"
+
+msgid "Interface to 100%"
+msgstr "Interface em 100%"
+
+msgid "Palette: cursor to start"
+msgstr "Paleta: cursor no início"
+
+msgid "Palette: cursor to end"
+msgstr "Paleta: cursor no fim"
+
+msgid "Palette: select all"
+msgstr "Paleta: selecionar tudo"
+
+msgid "Palette: delete to start"
+msgstr "Paleta: apagar até o início"
+
+msgid "Palette: previous history"
+msgstr "Paleta: busca anterior do histórico"
+
+msgid "Palette: next history"
+msgstr "Paleta: próxima busca do histórico"
+
+msgid "Space (Quick Look)"
+msgstr "Espaço (Visualização Rápida)"
+
+msgid "⇧Space (preview pane)"
+msgstr "⇧Espaço (painel de pré-visualização)"
+
+msgid "↩ (rename / open)"
+msgstr "↩ (renomear / abrir)"
+
+msgid "⌫ (enclosing folder)"
+msgstr "⌫ (pasta superior)"
+
+msgid "fn⌫ (Move to Trash)"
+msgstr "fn⌫ (Mover para o Lixo)"
+
+msgid "Esc (clear selection)"
+msgstr "Esc (limpar seleção)"
+
+msgid "Title"
+msgstr "Título"
+
+msgid "Artist"
+msgstr "Artista"
+
+msgid "Album"
+msgstr "Álbum"
+
+msgid "Duration"
+msgstr "Duração"
+
+msgid "Codecs"
+msgstr "Codecs"
+
+msgid "Bit rate"
+msgstr "Taxa de bits"
+
+msgid "Sample rate"
+msgstr "Taxa de amostragem"
+
+msgid "Channels"
+msgstr "Canais"
+
+msgid "Mono"
+msgstr "Mono"
+
+msgid "Stereo"
+msgstr "Estéreo"
+
+msgid "{count} channels"
+msgstr "{count} canais"
+
+msgid "Phone"
+msgstr "Telefone"
+
+msgid "Couldn’t open {name}: {error}. Unlock the phone and choose “File transfer” for USB."
+msgstr "Não foi possível abrir {name}: {error}. Desbloqueie o telefone e escolha “Transferência de arquivos” para o USB."
+
+msgid "Nothing to rename"
+msgstr "Nada para renomear"
+
+msgid "A phone item can only be renamed within its folder"
+msgstr "Um item do telefone só pode ser renomeado dentro da pasta em que está"
+
+msgid "Open one of the phone’s storages first"
+msgstr "Primeiro abra um dos armazenamentos do telefone"
+
+msgid "“{name}” is already on the phone as a file"
+msgstr "“{name}” já existe no telefone como arquivo"
+
+msgid "“{name}” is already on the phone"
+msgstr "“{name}” já existe no telefone"
+
+msgid "Open Shuffle settings"
+msgstr "Abrir ajustes do Shuffle"
+
+msgid "Search results aren't a folder: paste or create files in a real folder"
+msgstr "Os resultados da busca não são uma pasta: cole ou crie arquivos em uma pasta de verdade"
+
+msgid "Language"
+msgstr "Idioma"
+
+msgid "Explorer"
+msgstr "Explorador"
+
+msgid "Window"
+msgstr "Janela"
+
+msgid "Inspector"
+msgstr "Inspetor"
+
+msgid "Command Palette"
+msgstr "Paleta de Comandos"
+
+msgid "Sidebar"
+msgstr "Barra Lateral"
+
+msgid "Connections"
+msgstr "Conexões"
+
+msgid "Script Actions"
+msgstr "Ações de Script"
+
+msgid "Software Update"
+msgstr "Atualização de Software"
+
+msgid "Developer"
+msgstr "Desenvolvedor"
+
+msgid "Theme"
+msgstr "Tema"
+
+msgid "Interface Size"
+msgstr "Tamanho da Interface"
+
+msgid "Colors"
+msgstr "Cores"
+
+msgid "Menu"
+msgstr "Menu"
+
+msgid "App Icon"
+msgstr "Ícone do App"
+
+msgid "Icon Pack"
+msgstr "Pacote de Ícones"
+
+msgid "Remember window size"
+msgstr "Lembrar tamanho da janela"
+
+msgid "Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below."
+msgstr "Abre com o tamanho que a janela tinha quando você encerrou o Shuffle pela última vez. Desative para abrir sempre com o tamanho abaixo."
+
+msgid "Width"
+msgstr "Largura"
+
+msgid "Window width when Shuffle opens, in points."
+msgstr "Largura da janela ao abrir o Shuffle, em pontos."
+
+msgid "Height"
+msgstr "Altura"
+
+msgid "Window height when Shuffle opens, in points."
+msgstr "Altura da janela ao abrir o Shuffle, em pontos."
+
+msgid "Use current size"
+msgstr "Usar tamanho atual"
+
+msgid "Resize the window the way you like it, then click to open at that size ({width} × {height} now)."
+msgstr "Redimensione a janela como preferir e clique para abrir sempre com esse tamanho (agora {width} × {height})."
+
+msgid "Search settings"
+msgstr "Buscar nos ajustes"
+
+msgid "Search settings…"
+msgstr "Buscar nos ajustes…"
+
+msgid "No matching settings"
+msgstr "Nenhum ajuste encontrado"
+
+msgid "General"
+msgstr "Geral"
+
+msgid "Keybinds"
+msgstr "Atalhos"
+
+msgid "Customization"
+msgstr "Personalização"
+
+msgid "Beta"
+msgstr "Beta"
+
+msgid "Same as macOS"
+msgstr "Igual ao macOS"
+
+msgid "Suggest a Correction"
+msgstr "Sugerir Correção"
+
+msgid "Show {label} in Favorites"
+msgstr "Mostrar {label} nos Favoritos"
+
+msgid "Search window opacity"
+msgstr "Opacidade da janela de busca"
+
+msgid "How opaque the Cmd+P search window is. Click the number to type a value (20–100). Lower lets the explorer show through."
+msgstr "O quanto a janela de busca do Cmd+P é opaca. Clique no número para digitar um valor (20–100). Valores menores deixam ver o explorador por trás."
+
+msgid "Interface size"
+msgstr "Tamanho da interface"
+
+msgid "{min}–{max}%. Also ⌃⌘= / ⌃⌘− / ⌃⌘0 (rebindable under Shortcuts)."
+msgstr "{min}–{max}%. Também com ⌃⌘= / ⌃⌘− / ⌃⌘0 (você pode alterar em Atalhos)."
+
+msgid "Reset"
+msgstr "Redefinir"
+
+msgid "Scripts folder"
+msgstr "Pasta de scripts"
+
+msgid "Scripts loaded: {count}. The README there explains the format."
+msgstr "Scripts carregados: {count}. O README da pasta explica o formato."
+
+msgid "Open Scripts Folder"
+msgstr "Abrir Pasta de Scripts"
+
+msgid "On: connect using your existing SSH keys, ~/.ssh/config aliases, and known_hosts — nothing is stored in the app. Off: use the private-key path you set per server."
+msgstr "Ativado: conecta com suas chaves SSH, aliases de ~/.ssh/config e known_hosts já existentes — nada é armazenado no app. Desativado: usa o caminho da chave privada que você definir para cada servidor."
+
+msgid "Show ~/.ssh/config hosts in the sidebar"
+msgstr "Mostrar hosts de ~/.ssh/config na barra lateral"
+
+msgid "Every Host alias in your SSH config (and the files it includes) appears under Servers, ready to click. Wildcard patterns are left out."
+msgstr "Todos os aliases de Host da sua configuração SSH (e dos arquivos que ela inclui) aparecem em Servidores, prontos para clicar. Padrões com curingas ficam de fora."
+
+msgid "Built-in SSH engine"
+msgstr "Mecanismo SSH integrado"
+
+msgid "One fast connection per server with transfer progress, pause and resume, automatic reconnect, and a prompt before trusting a new server. It still follows your ~/.ssh/config. Off: use the ssh and sftp commands instead."
+msgstr "Uma única conexão rápida por servidor, com progresso das transferências, pausa e retomada, reconexão automática e confirmação antes de confiar em um servidor novo. Continua seguindo seu ~/.ssh/config. Desativado: usa os comandos ssh e sftp."
+
+msgid "No saved servers yet. Add one from the sidebar: Connect to Server… then enter sftp://user@host (or an ~/.ssh alias)."
+msgstr "Nenhum servidor salvo ainda. Adicione um pela barra lateral: Conectar ao Servidor… e digite sftp://user@host (ou um alias de ~/.ssh)."
+
+msgid "How the explorer behaves and what the side panels show."
+msgstr "Como o explorador se comporta e o que os painéis laterais mostram."
+
+msgid "Shuffle follows your Mac unless you pick one here."
+msgstr "O Shuffle segue o idioma do Mac, a menos que você escolha um aqui."
+
+msgid "Navigation and the file list."
+msgstr "Navegação e lista de arquivos."
+
+msgid "Open Settings in a tab"
+msgstr "Abrir Ajustes em uma aba"
+
+msgid "Show Settings as a tab in the main window (⌘, switches to it if it's already open) instead of a separate window."
+msgstr "Mostra os Ajustes como uma aba na janela principal (⌘, vai para ela se já estiver aberta) em vez de uma janela separada."
+
+msgid "Show “..” (up one level)"
+msgstr "Mostrar “..” (um nível acima)"
+
+msgid "Show the leading “..” entry in list view that navigates to the parent folder."
+msgstr "Mostra, no início da visualização em lista, a entrada “..”, que leva à pasta superior."
+
+msgid "Double-click to open folders"
+msgstr "Clicar duas vezes para abrir pastas"
+
+msgid "A single click only selects a folder; double-click opens it, like Finder. Off by default (a single click opens)."
+msgstr "Um clique apenas seleciona a pasta; dois cliques a abrem, como no Finder. Desativado por padrão (um clique abre)."
+
+msgid "Return opens items"
+msgstr "Retorno abre itens"
+
+msgid "Return enters the selected folder or opens the selected file. Off by default: Return renames, like Finder (F2 always renames)."
+msgstr "Retorno entra na pasta selecionada ou abre o arquivo selecionado. Desativado por padrão: Retorno renomeia, como no Finder (F2 sempre renomeia)."
+
+msgid "Open folders in Shuffle"
+msgstr "Abrir pastas no Shuffle"
+
+msgid "Make Shuffle the default app for folders, so “open .” in Terminal and folders opened from other apps show up here instead of Finder. Finder itself keeps working. Turn off to hand folders back to Finder."
+msgstr "Torna o Shuffle o app padrão para pastas: “open .” no Terminal e pastas abertas em outros apps aparecem aqui, não no Finder. O Finder continua funcionando. Desative para devolver as pastas ao Finder."
+
+msgid "⚠ Couldn’t change the default folder app: {error}"
+msgstr "⚠ Não foi possível alterar o app padrão para pastas: {error}"
+
+msgid "Filter button"
+msgstr "Botão Filtrar"
+
+msgid "Show the always-on “Filter” button in the bottom-right corner. Pressing / still opens the filter either way."
+msgstr "Mantém o botão “Filtrar” sempre visível no canto inferior direito. Com ou sem ele, pressionar / abre o filtro."
+
+msgid "Terminal mode"
+msgstr "Modo terminal"
+
+msgid "Show a command input at the bottom to move through the explorer like a terminal (with path/command autocomplete)."
+msgstr "Mostra um campo de comando na parte inferior para navegar pelo explorador como em um terminal (completa caminhos e comandos)."
+
+msgid "Terminal history"
+msgstr "Histórico do terminal"
+
+msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
+msgstr "Mostra acima do campo o histórico do que você digitou e a saída dos comandos (sem isso, só aparece a linha de comando)."
+
+msgid "The size Shuffle opens at."
+msgstr "O tamanho com que o Shuffle abre."
+
+msgid "The side panel shown when you click a file."
+msgstr "O painel lateral que aparece quando você clica em um arquivo."
+
+msgid "Preview"
+msgstr "Pré-visualização"
+
+msgid "Click a file once to preview it (images, PDFs, documents, …) in the inspector panel."
+msgstr "Clique uma vez em um arquivo para pré-visualizá-lo (imagens, PDFs, documentos…) no painel do inspetor."
+
+msgid "Preview page controls"
+msgstr "Controles de página da pré-visualização"
+
+msgid "Show ‹ › arrows under multi-page PDF previews to flip through the pages without opening the file."
+msgstr "Mostra setas ‹ › abaixo da pré-visualização de PDFs com várias páginas para folheá-los sem abrir o arquivo."
+
+msgid "Click a file once to see its details (kind, size, dates, dimensions, color space, and more) in the inspector panel."
+msgstr "Clique uma vez em um arquivo para ver os detalhes dele (tipo, tamanho, datas, dimensões, espaço de cor e mais) no painel do inspetor."
+
+msgid "The Cmd+P search and actions."
+msgstr "A busca e as ações do Cmd+P."
+
+msgid "Command palette history"
+msgstr "Histórico da paleta de comandos"
+
+msgid "Give Cmd+P its own query history: press Up/Down in the palette to cycle through your previous searches."
+msgstr "Dá ao Cmd+P um histórico de buscas próprio: pressione as setas para cima e para baixo na paleta para percorrer suas buscas anteriores."
+
+msgid "Sidebar groups"
+msgstr "Grupos da barra lateral"
+
+msgid "Create custom groups of files/folders in the sidebar. Right-click the sidebar to make a group, then right-click any item to add it."
+msgstr "Crie grupos de arquivos e pastas na barra lateral. Clique nela com o botão direito para criar um grupo e depois clique em qualquer item com o botão direito para adicioná-lo."
+
+msgid "Explorer folder tree"
+msgstr "Árvore de pastas do explorador"
+
+msgid "Turn the sidebar into a navigation tree like Windows Explorer: every folder gets a ▸ to expand its subfolders in place, and a This Mac section adds your home folder and disk, with the open folder revealed automatically."
+msgstr "Transforma a barra lateral em uma árvore de navegação como a do Explorador do Windows: cada pasta ganha um ▸ para expandir as subpastas ali mesmo, e a seção Este Mac traz sua pasta de início e o disco, com a pasta aberta revelada automaticamente."
+
+msgid "Waterfall folder tree"
+msgstr "Árvore de pastas em cascata"
+
+msgid "Show an expandable tree of the current folder's subfolders at the bottom of the sidebar. Click a triangle to drill in, click a name to open it in the pane."
+msgstr "Mostra na parte inferior da barra lateral uma árvore expansível das subpastas da pasta atual. Clique em um triângulo para expandir ou em um nome para abrir a pasta no painel."
+
+msgid "Recent folders"
+msgstr "Pastas recentes"
+
+msgid "How many recently-visited folders to show in the sidebar (0 hides the Recents section)."
+msgstr "Quantas pastas visitadas recentemente mostrar na barra lateral (0 oculta a seção Recentes)."
+
+msgid "Off"
+msgstr "Nenhuma"
+
+msgid "SFTP servers — browse remote hosts over SSH from the sidebar."
+msgstr "Servidores SFTP — navegue por hosts remotos via SSH na barra lateral."
+
+msgid "Run your own shell scripts from the right-click menu."
+msgstr "Execute seus próprios scripts de shell pelo menu do botão direito."
+
+msgid "Run script actions"
+msgstr "Executar ações de script"
+
+msgid "Show your own shell scripts (from the Scripts folder) in the right-click menu for matching files, and run them with the selected paths. Only scripts you put there run — treat it like your ~/bin."
+msgstr "Mostra seus próprios scripts de shell (da pasta de scripts) no menu do botão direito dos arquivos compatíveis e os executa com os caminhos selecionados. Só são executados os scripts que você colocar lá — trate a pasta como seu ~/bin."
+
+msgid "Diagnostics for checking performance."
+msgstr "Diagnósticos para verificar o desempenho."
+
+msgid "Frame rate meter"
+msgstr "Medidor de quadros por segundo"
+
+msgid "Show a live FPS readout in the top-right of the explorer window. Forces continuous redraws to measure them, so it uses some CPU while on — meant for checking smoothness, not everyday use."
+msgstr "Mostra os FPS em tempo real no canto superior direito da janela do explorador. Para medir, força o redesenho contínuo e consome um pouco de CPU enquanto está ativado — serve para verificar a fluidez, não para o uso diário."
+
+msgid "Reset General to Default"
+msgstr "Restaurar Padrões de Geral"
+
+msgid "Checking…"
+msgstr "Verificando…"
+
+msgid "You’re up to date."
+msgstr "O Shuffle está atualizado."
+
+msgid "{v} is available."
+msgstr "A versão {v} está disponível."
+
+msgid "Couldn’t reach GitHub — try again."
+msgstr "Não foi possível acessar o GitHub — tente novamente."
+
+msgid "Installing {v}… the app will relaunch."
+msgstr "Instalando a versão {v}… o app será reaberto."
+
+msgid "Check for Updates"
+msgstr "Buscar Atualizações"
+
+msgid "Check Again"
+msgstr "Buscar Novamente"
+
+msgid "Try Again"
+msgstr "Tentar Novamente"
+
+msgid "Install & Relaunch"
+msgstr "Instalar e Reabrir"
+
+msgid "Version {version} ({build})"
+msgstr "Versão {version} ({build})"
+
+msgid "Check GitHub for a newer release and install it in place — the app swaps itself and relaunches."
+msgstr "Busca uma versão mais recente no GitHub e a instala — o app se substitui e reabre sozinho."
+
+msgid "built-in {key}"
+msgstr "atalho fixo {key}"
+
+msgid "Also used by {actions} — only one will run"
+msgstr "Também usado por: {actions} — só uma das ações será executada"
+
+msgid "Press keys… (⌫ clear, esc cancel)"
+msgstr "Pressione as teclas… (⌫ remove, esc cancela)"
+
+msgid "Unbound"
+msgstr "Sem atalho"
+
+msgid "Click a shortcut, then press the keys. ⌫ clears it; Esc cancels."
+msgstr "Clique em um atalho e pressione as teclas. ⌫ remove o atalho; Esc cancela."
+
+msgid "⚠ {clashing} shortcuts conflict — marked in red below. Rebind or clear one of each pair."
+msgstr "⚠ {clashing} atalhos em conflito — marcados em vermelho abaixo. Altere ou remova um de cada par."
+
+msgid "Shortcuts"
+msgstr "Atalhos"
+
+msgid "Reset Shortcuts to Default"
+msgstr "Restaurar Atalhos Padrão"
+
+msgid "Match macOS appearance"
+msgstr "Acompanhar a aparência do macOS"
+
+msgid "Switch between a light and a dark preset when macOS does. Click a preset to use it for its mode. Light: {light}, Dark: {dark}."
+msgstr "Alterna entre um tema claro e um escuro junto com o macOS. Clique em um tema para usá-lo no modo correspondente. Claro: {light}. Escuro: {dark}."
+
+msgid "Light mode"
+msgstr "Modo claro"
+
+msgid "Dark mode"
+msgstr "Modo escuro"
+
+msgid "Live preview of the right-click menu."
+msgstr "Pré-visualização em tempo real do menu do botão direito."
+
+msgid "Pick a color below or upload an image (PNG or JPG; square looks best)."
+msgstr "Escolha uma cor abaixo ou carregue uma imagem (PNG ou JPG; de preferência quadrada)."
+
+msgid "Upload Background…"
+msgstr "Carregar Fundo…"
+
+msgid "Choose Background Image"
+msgstr "Escolher Imagem de Fundo"
+
+msgid "Current pack: {name}"
+msgstr "Pacote atual: {name}"
+
+msgid "Using macOS icons"
+msgstr "Usando os ícones do macOS"
+
+msgid "Choose Folder…"
+msgstr "Escolher Pasta…"
+
+msgid "Choose Icon Pack"
+msgstr "Escolher Pacote de Ícones"
+
+msgid "Use macOS icons"
+msgstr "Usar ícones do macOS"
+
+msgid "A folder of images named folder.png, file.png, and per-extension (e.g. pdf.png, png.png). PNG with transparency works best."
+msgstr "Uma pasta com imagens chamadas folder.png, file.png e uma por extensão (por exemplo, pdf.png, png.png). PNG com transparência funciona melhor."
+
+msgid "Make Shuffle yours — palette, menus, and app icon."
+msgstr "Deixe o Shuffle com a sua cara — cores, menus e ícone do app."
+
+msgid "Pick a starting palette, then fine-tune the colors below."
+msgstr "Escolha um tema como ponto de partida e refine as cores abaixo."
+
+msgid "Make everything smaller or larger: text, rows, icons, and spacing."
+msgstr "Deixe tudo menor ou maior: texto, linhas, ícones e espaçamento."
+
+msgid "Core interface colors. Type a hex value or pick from the swatches."
+msgstr "Principais cores da interface. Digite um valor hexadecimal ou escolha uma das amostras."
+
+msgid "Background"
+msgstr "Fundo"
+
+msgid "The main window and file list."
+msgstr "A janela principal e a lista de arquivos."
+
+msgid "Primary text throughout the app."
+msgstr "O texto principal em todo o app."
+
+msgid "Mouseover"
+msgstr "Cursor sobre o item"
+
+msgid "The highlight behind hovered rows and buttons."
+msgstr "O destaque das linhas e dos botões sob o cursor."
+
+msgid "The right-click / dropdown menu appearance."
+msgstr "A aparência do menu do botão direito e dos menus suspensos."
+
+msgid "Menu color"
+msgstr "Cor do menu"
+
+msgid "The menu background."
+msgstr "O fundo do menu."
+
+msgid "Letter color"
+msgstr "Cor das letras"
+
+msgid "The menu text."
+msgstr "O texto do menu."
+
+msgid "Opacity"
+msgstr "Opacidade"
+
+msgid "Menu background opacity (lower is more see-through)."
+msgstr "Opacidade do fundo do menu (quanto menor, mais transparente)."
+
+msgid "Text size"
+msgstr "Tamanho do texto"
+
+msgid "Menu font size in pixels."
+msgstr "Tamanho da fonte do menu, em pixels."
+
+msgid "The Dock and Finder icon."
+msgstr "O ícone no Dock e no Finder."
+
+msgid "Replace macOS file icons with your own image set."
+msgstr "Substitua os ícones de arquivos do macOS pelo seu próprio conjunto de imagens."
+
+msgid "Reset Customization to Default"
+msgstr "Restaurar Padrões de Personalização"
+
+msgid "This translation was made with AI and hasn't been checked by a native speaker yet."
+msgstr "Esta tradução foi feita com IA e ainda não foi revisada por um falante nativo."
+
+msgid "The developer is still learning Chinese."
+msgstr "O desenvolvedor ainda está aprendendo chinês."
+
+msgid "Corrections are welcome and encouraged!"
+msgstr "Correções são muito bem-vindas e incentivadas!"
+
+msgid "Saved servers"
+msgstr "Servidores salvos"
+
+msgid "Check for updates"
+msgstr "Buscar atualizações"
+
+msgid "Theme presets"
+msgstr "Temas predefinidos"
+
+msgid "App icon"
+msgstr "Ícone do app"
+
+msgid "Icon pack"
+msgstr "Pacote de ícones"
+
+msgid "Documents"
+msgstr "Documentos"
+
+msgid "Downloads"
+msgstr "Downloads"
+
+msgid "An item with that name already exists."
+msgstr "Já existe um item com esse nome."
+
+msgid "The downloaded file is gone."
+msgstr "O arquivo baixado não existe mais."
+
+msgid "No saved password — edit the server to set it."
+msgstr "Nenhuma senha salva — edite o servidor para defini-la."
+
+msgid "helper unavailable"
+msgstr "auxiliar indisponível"
+
+msgid "couldn't launch expect: {error}"
+msgstr "não foi possível iniciar o expect: {error}"
+
+msgid "Authentication failed — check the username and password."
+msgstr "Falha na autenticação — verifique o nome de usuário e a senha."
+
+msgid "Host not found."
+msgstr "Host não encontrado."
+
+msgid "Connection timed out."
+msgstr "A conexão expirou."
+
+msgid "Couldn't connect to the server."
+msgstr "Não foi possível conectar ao servidor."
+
+msgid "“{name}” has a line break in its name, which SFTP can't handle. Rename it first."
+msgstr "O nome “{name}” contém uma quebra de linha, o que não funciona com SFTP. Renomeie o item primeiro."
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {host}"
+msgstr "A identidade do servidor não corresponde à que foi salva, por isso a conexão foi recusada (alguém pode estar interceptando a conexão). Se {host} foi reinstalado ou trocou de chaves, remova a chave antiga com: ssh-keygen -R {host}"
+
+msgid "Authentication failed — check the username and your SSH key or password."
+msgstr "Falha na autenticação — verifique o nome de usuário e sua chave SSH ou senha."
+
+msgid "Host “{host}” not found."
+msgstr "Host “{host}” não encontrado."
+
+msgid "Connection refused — is SSH running on that port?"
+msgstr "Conexão recusada — o SSH está em execução nessa porta?"
+
+msgid "The connection was lost. Try again."
+msgstr "A conexão foi perdida. Tente novamente."
+
+msgid "couldn't launch ssh: {error}"
+msgstr "não foi possível iniciar o ssh: {error}"
+
+msgid "command failed"
+msgstr "falha no comando"
+
+msgid "couldn't launch sftp: {error}"
+msgstr "não foi possível iniciar o sftp: {error}"
+
+msgid "connection failed"
+msgstr "falha na conexão"
+
+msgid "“{name}” ({reason})"
+msgstr "“{name}” ({reason})"
+
+msgid "a broken link"
+msgstr "um link quebrado"
+
+msgid "a link to a folder"
+msgstr "um link para uma pasta"
+
+msgid "not a file"
+msgstr "não é um arquivo"
+
+msgid "Couldn't read “{name}”: {error}"
+msgstr "Não foi possível ler “{name}”: {error}"
+
+msgid " and {count} more"
+msgstr " e mais {count}"
+
+msgid "{items} not uploaded: {names}{more}"
+msgstr "faltou enviar {items}: {names}{more}"
+
+msgid "There's a folder with that name."
+msgstr "Existe uma pasta com esse nome."
+
+msgid "The uploaded file is gone."
+msgstr "O arquivo enviado não existe mais."
+
+msgid "Refusing to delete that path."
+msgstr "Por segurança, esse caminho não pode ser apagado."
+
+msgid "Folder is nested too deeply to delete over SFTP."
+msgstr "A pasta tem níveis demais para ser apagada via SFTP."
+
+msgid "No such file or folder."
+msgstr "Arquivo ou pasta não encontrados."
+
+msgid "Permission denied."
+msgstr "Permissão negada."
+
+msgid "The server refused the operation."
+msgstr "O servidor recusou a operação."
+
+msgid "The server doesn't support that operation."
+msgstr "O servidor não é compatível com essa operação."
+
+msgid "The connection was lost ({other})."
+msgstr "A conexão foi perdida ({other})."
+
+msgid "couldn't run ssh: {error}"
+msgstr "não foi possível executar o ssh: {error}"
+
+msgid "Invalid SSH configuration."
+msgstr "Configuração SSH inválida."
+
+msgid "couldn't start the proxy for this host: {error}"
+msgstr "não foi possível iniciar o proxy para este host: {error}"
+
+msgid "The network or host is unreachable."
+msgstr "Não é possível acessar a rede ou o host."
+
+msgid "Couldn't connect: {error}"
+msgstr "Não foi possível conectar: {error}"
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {known_name}"
+msgstr "A identidade do servidor não corresponde à que foi salva, por isso a conexão foi recusada (alguém pode estar interceptando a conexão). Se {host} foi reinstalado ou trocou de chaves, remova a chave antiga com: ssh-keygen -R {known_name}"
+
+msgid "{host} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes)."
+msgstr "{host} não está no seu known_hosts, e sua configuração SSH exige isso (StrictHostKeyChecking yes)."
+
+msgid "Couldn't connect through the proxy/jump host: {error}"
+msgstr "Não foi possível conectar pelo proxy/host intermediário: {error}"
+
+msgid "Couldn't open a session: {error}"
+msgstr "Não foi possível abrir uma sessão: {error}"
+
+msgid "The server has no SFTP service: {error}"
+msgstr "O servidor não oferece o serviço SFTP: {error}"
+
+msgid "Couldn't start SFTP: {error}"
+msgstr "Não foi possível iniciar o SFTP: {error}"
+
+msgid "The connection closed during sign-in."
+msgstr "A conexão foi encerrada durante a autenticação."
+
+msgid "internal error"
+msgstr "erro interno"
+
+msgid "The connection was lost."
+msgstr "A conexão foi perdida."
+
+msgid "The server couldn't transfer the file (is its disk full?)."
+msgstr "O servidor não conseguiu transferir o arquivo (será que o disco dele está cheio?)."
+
+msgid "Too many levels of symbolic links."
+msgstr "Níveis demais de links simbólicos."
+
+msgid " The previous version is on the server as “{aside}”."
+msgstr " A versão anterior está no servidor como “{aside}”."
+
+msgid "“{query}” in {folder}"
+msgstr "“{query}” em {folder}"
+
+msgid "Rename of “{name}”"
+msgstr "Renomear “{name}”"
+
+msgid "Rename of {items}"
+msgstr "Renomear {items}"
+
+msgid "Move to Trash of {items}"
+msgstr "Mover {items} para o Lixo"
+
+msgid "New “{name}”"
+msgstr "Criar “{name}”"
+
+msgid "New {items}"
+msgstr "Criar {items}"
+
+msgid "Partial move"
+msgstr "Mover parte dos itens"
+
+msgid "1 item"
+msgstr "1 item"
+
+msgid "{count} items"
+msgstr "{count} itens"
+
+msgid "{name} copy"
+msgstr "{name} cópia"
+
+msgid "Moved {items}"
+msgstr "Movido: {items}"
+
+msgid "{items}, {free} available of {size}"
+msgstr "{items}, {free} disponíveis de {size}"
+
+msgid "the item already there couldn't be moved to the Trash, so it was left in place"
+msgstr "não foi possível mover para o Lixo o item que já estava no destino, por isso ele foi mantido"
+
+msgid "{error}; the item it was to replace is in the Trash"
+msgstr "{error}; o item que seria substituído está no Lixo"
+
+msgid "Couldn't inspect “{name}”: {error}"
+msgstr "Não foi possível examinar “{name}”: {error}"
+
+msgid "Couldn't remove “{name}”: {error}"
+msgstr "Não foi possível remover “{name}”: {error}"
+
+msgid "“{name}” already exists there"
+msgstr "“{name}” já existe nesse local"
+
+msgid "Couldn't move “{name}”: {error}"
+msgstr "Não foi possível mover “{name}”: {error}"
+
+msgid "Couldn't copy “{name}”: {error}"
+msgstr "Não foi possível copiar “{name}”: {error}"
+
+msgid "Couldn't copy “{name}”"
+msgstr "Não foi possível copiar “{name}”"
+
+msgid "“{name}” is locked, so it wasn't moved"
+msgstr "O item “{name}” está bloqueado e não foi movido"
+
+msgid "Couldn't flush “{name}” to disk ({error}); kept the original"
+msgstr "Não foi possível gravar “{name}” no disco ({error}); o original foi mantido"
+
+msgid "Move copied “{name}”, but source cleanup was incomplete: {error} ({count} errors)"
+msgstr "“{name}” foi copiado para o destino, mas nem tudo foi removido da origem: {error} ({count} erros)"
+
+msgid "; sources changed during the move and were kept"
+msgstr "; o que mudou na origem durante a operação foi mantido"
+
+msgid "“{name}” changed during the move; kept the original"
+msgstr "“{name}” mudou durante a operação; o original foi mantido"
+
+msgid "{error} (and {count} more)"
+msgstr "{error} (e mais {count})"
+
+msgid "Undo/redo cancelled; completed steps remain reversible"
+msgstr "Desfazer/refazer foi cancelado; as etapas concluídas ainda podem ser revertidas"
+
+msgid "“{name}” changed or couldn't be read; left in place"
+msgstr "“{name}” mudou ou não pôde ser lido; nada foi mexido"
+
+msgid "Couldn't restore item; kept the complete copy"
+msgstr "Não foi possível restaurar o item; a cópia completa foi mantida"
+
+msgid "Couldn't undo “{label}”: changed, missing, or couldn't move to Trash"
+msgstr "Não foi possível desfazer “{label}”: o item mudou, não existe mais ou não pôde ser movido para o Lixo"
+
+msgid "couldn't download the update"
+msgstr "não foi possível baixar a atualização"
+
+msgid "couldn't mount the update"
+msgstr "não foi possível montar a atualização"
+
+msgid "couldn't find the mounted volume"
+msgstr "não foi possível encontrar o volume montado"
+
+msgid "the update didn't contain Shuffle.app"
+msgstr "a atualização não continha o Shuffle.app"
+
+msgid "the update's signature was invalid"
+msgstr "a assinatura da atualização é inválida"
+
+msgid "the update wasn't notarized by Apple"
+msgstr "a atualização não foi autenticada pela Apple"
+
+msgid "the update was signed by an unexpected developer"
+msgstr "a atualização foi assinada por um desenvolvedor inesperado"

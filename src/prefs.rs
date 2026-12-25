@@ -74,6 +74,8 @@ pub(crate) struct Prefs {
     /// Launch window size in points (used when `window_remember` is off).
     pub(crate) window_w: u16,
     pub(crate) window_h: u16,
+    /// Code of the interface language; `None` follows the Mac.
+    pub(crate) language: Option<&'static str>,
 }
 
 impl Default for Prefs {
@@ -108,6 +110,7 @@ impl Default for Prefs {
             window_remember: false,
             window_w: WINDOW_W_DEFAULT,
             window_h: WINDOW_H_DEFAULT,
+            language: None,
         }
     }
 }
@@ -147,6 +150,7 @@ thread_local! {
         window_remember: false,
         window_w: WINDOW_W_DEFAULT,
         window_h: WINDOW_H_DEFAULT,
+        language: None,
     }) };
 }
 
@@ -231,15 +235,20 @@ pub(crate) fn set_active_prefs(p: Prefs) {
     ssh::ENABLED.store(p.ssh_native, Ordering::Relaxed);
     SSH_USE_SYSTEM.store(p.ssh_use_system, Ordering::Relaxed);
     set_ui_scale(p.ui_scale);
+    lang::set_language(p.language);
     ACTIVE_PREFS.with(|c| *c.borrow_mut() = p);
 }
 
 /// Apply prefs everywhere: update the render copy, persist, store in the global.
 pub(crate) fn apply_prefs(p: Prefs, cx: &mut App) {
     SHOW_HIDDEN.store(p.show_hidden, Ordering::Relaxed);
+    let before = lang::current().code;
     set_active_prefs(p);
     save_prefs(&p);
     cx.set_global(PrefsGlobal(p));
+    if lang::current().code != before {
+        cx.defer(language_changed);
+    }
     cx.refresh_windows();
 }
 
@@ -250,8 +259,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\nlanguage={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale, p.language.unwrap_or("system")
         );
         let _ = fs::write(&file, body);
     }
@@ -317,6 +326,7 @@ pub(crate) fn load_prefs() -> Prefs {
                             p.ui_scale = n.clamp(UI_SCALE_MIN, UI_SCALE_MAX);
                         }
                     }
+                    "language" => p.language = lang::LANGUAGES.iter().map(|l| l.code).find(|c| *c == v.trim()),
                     _ => {}
                 }
             }

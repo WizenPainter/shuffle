@@ -29,7 +29,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use crate::{part_name, remote_sibling, Entry, JobProgress, Part, SftpServer, UploadPlan, NAME_TAKEN};
+use crate::{lang::tr, part_name, remote_sibling, Entry, JobProgress, Part, SftpServer, UploadPlan, NAME_TAKEN};
 
 type Fut<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
@@ -140,16 +140,16 @@ impl From<russh_sftp::client::error::Error> for OpErr {
         match e {
             E::Status(s) => OpErr {
                 msg: match s.status_code {
-                    StatusCode::NoSuchFile => "No such file or folder.".into(),
-                    StatusCode::PermissionDenied => "Permission denied.".into(),
+                    StatusCode::NoSuchFile => tr("No such file or folder.").into(),
+                    StatusCode::PermissionDenied => tr("Permission denied.").into(),
                     StatusCode::Failure if !s.error_message.trim().is_empty() => s.error_message.trim().to_string(),
-                    StatusCode::Failure => "The server refused the operation.".into(),
-                    StatusCode::OpUnsupported => "The server doesn't support that operation.".into(),
+                    StatusCode::Failure => tr("The server refused the operation.").into(),
+                    StatusCode::OpUnsupported => tr("The server doesn't support that operation.").into(),
                     other => format!("{other:?}"),
                 },
                 lost: false,
             },
-            other => OpErr { msg: format!("The connection was lost ({other})."), lost: true },
+            other => OpErr { msg: trf!("The connection was lost ({other}).", other = other), lost: true },
         }
     }
 }
@@ -277,10 +277,10 @@ fn resolve(server: &SftpServer, use_system: bool) -> Result<Resolved, String> {
         .stdin(Stdio::null())
         .stderr(Stdio::piped())
         .output()
-        .map_err(|e| format!("couldn't run ssh: {e}"))?;
+        .map_err(|e| trf!("couldn't run ssh: {error}", error = e))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(err.lines().last().unwrap_or("Invalid SSH configuration.").to_string());
+        return Err(err.lines().last().unwrap_or(tr("Invalid SSH configuration.")).to_string());
     }
     let mut r = parse_ssh_g(&String::from_utf8_lossy(&out.stdout));
     if r.hostname.is_empty() {
@@ -485,21 +485,21 @@ fn spawn_proxy(r: &Resolved) -> Result<Option<tokio::process::Child>, String> {
     };
     let mut cmd = cmd;
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).kill_on_drop(true);
-    cmd.spawn().map(Some).map_err(|e| format!("couldn't start the proxy for this host: {e}"))
+    cmd.spawn().map(Some).map_err(|e| trf!("couldn't start the proxy for this host: {error}", error = e))
 }
 
 fn friendly_net_error(e: &str) -> String {
     let low = e.to_ascii_lowercase();
     if low.contains("refused") {
-        "Connection refused — is SSH running on that port?".into()
+        tr("Connection refused — is SSH running on that port?").into()
     } else if low.contains("timed out") || low.contains("elapsed") {
-        "Connection timed out.".into()
+        tr("Connection timed out.").into()
     } else if low.contains("nodename") || low.contains("not known") || low.contains("failed to lookup") {
-        "Host not found.".into()
+        tr("Host not found.").into()
     } else if low.contains("unreachable") {
-        "The network or host is unreachable.".into()
+        tr("The network or host is unreachable.").into()
     } else {
-        format!("Couldn't connect: {e}")
+        trf!("Couldn't connect: {error}", error = e)
     }
 }
 
@@ -542,23 +542,16 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
     .await;
     let host_verdict = verdict.lock().ok().and_then(|v| v.clone());
     let mut handle = match connected {
-        Err(_) => return Err(ConnErr::Fatal("Connection timed out.".into())),
+        Err(_) => return Err(ConnErr::Fatal(tr("Connection timed out.").into())),
         Ok(Ok(h)) => h,
         Ok(Err(e)) => {
             return Err(ConnErr::Fatal(match host_verdict {
                 Some(HostVerdict::Unknown(u)) => u.to_error(),
-                Some(HostVerdict::Changed) => format!(
-                    "The server's identity doesn't match the one saved for it, so the connection was refused \
-                     (this can mean someone is intercepting it). If {} was reinstalled or changed keys, \
-                     remove the old key with: ssh-keygen -R {}",
-                    server.host.trim(),
-                    known_hosts_name(&r.host_key_alias.clone().unwrap_or_else(|| r.hostname.clone()), r.port)
-                ),
-                Some(HostVerdict::Refused) => format!(
-                    "{} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes).",
-                    server.host.trim()
-                ),
-                _ if proxy.is_some() => format!("Couldn't connect through the proxy/jump host: {e}"),
+                Some(HostVerdict::Changed) => trf!("The server's identity doesn't match the one saved for it, so the connection was refused \
+                     (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, \
+                     remove the old key with: ssh-keygen -R {known_name}", host = server.host.trim(), known_name = known_hosts_name(&r.host_key_alias.clone().unwrap_or_else(|| r.hostname.clone()), r.port)),
+                Some(HostVerdict::Refused) => trf!("{host} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes).", host = server.host.trim()),
+                _ if proxy.is_some() => trf!("Couldn't connect through the proxy/jump host: {error}", error = e),
                 _ => friendly_net_error(&e.to_string()),
             }))
         }
@@ -567,11 +560,11 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
     let channel = handle
         .channel_open_session()
         .await
-        .map_err(|e| ConnErr::Fatal(format!("Couldn't open a session: {e}")))?;
+        .map_err(|e| ConnErr::Fatal(trf!("Couldn't open a session: {error}", error = e)))?;
     channel
         .request_subsystem(true, "sftp")
         .await
-        .map_err(|e| ConnErr::Fatal(format!("The server has no SFTP service: {e}")))?;
+        .map_err(|e| ConnErr::Fatal(trf!("The server has no SFTP service: {error}", error = e)))?;
     let cfg = russh_sftp::client::Config {
         max_concurrent_reads: 64,
         max_concurrent_writes: 64,
@@ -580,17 +573,17 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
     };
     let sftp = SftpSession::new_with_config(channel.into_stream(), cfg)
         .await
-        .map_err(|e| ConnErr::Fatal(format!("Couldn't start SFTP: {e}")))?;
+        .map_err(|e| ConnErr::Fatal(trf!("Couldn't start SFTP: {error}", error = e)))?;
     Ok(Conn { handle, sftp, _proxy: proxy })
 }
 
 async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &SftpServer) -> Result<(), ConnErr> {
     let user = r.user.clone();
-    let fail = |_| ConnErr::Fatal("The connection closed during sign-in.".into());
+    let fail = |_| ConnErr::Fatal(tr("The connection closed during sign-in.").into());
     if server.use_password {
         let pw = crate::keychain_get_password(server)
-            .ok_or_else(|| ConnErr::Fatal("No saved password — edit the server to set it.".into()))?;
-        let denied = || ConnErr::Fatal("Authentication failed — check the username and password.".into());
+            .ok_or_else(|| ConnErr::Fatal(tr("No saved password — edit the server to set it.").into()))?;
+        let denied = || ConnErr::Fatal(tr("Authentication failed — check the username and password.").into());
         let kbd = match h.authenticate_password(user.as_str(), pw.as_str()).await.map_err(fail)? {
             russh::client::AuthResult::Success => return Ok(()),
             russh::client::AuthResult::Failure { remaining_methods, .. } => {
@@ -654,7 +647,7 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
 async fn get_conn(server: &SftpServer, use_system: bool) -> Result<Arc<Conn>, ConnErr> {
     let key = pool_key(server, use_system);
     let slot = {
-        let mut pool = POOL.lock().map_err(|_| ConnErr::Fatal("internal error".into()))?;
+        let mut pool = POOL.lock().map_err(|_| ConnErr::Fatal(tr("internal error").into()))?;
         pool.entry(key).or_insert_with(|| Arc::new(tokio::sync::Mutex::new(None))).clone()
     };
     let mut guard = slot.lock().await;
@@ -716,7 +709,7 @@ where
                 Err(e) => return Some(Err(e.msg)),
             }
         }
-        Some(Err("The connection was lost.".into()))
+        Some(Err(tr("The connection was lost.").into()))
     })
 }
 
@@ -789,7 +782,7 @@ pub fn rename(server: &SftpServer, from: &str, to: &str, use_system: bool) -> Op
         Box::pin(async move {
             // SFTP rename never replaces an existing file; say so plainly.
             if c.sftp.try_exists(to.as_str()).await.unwrap_or(false) {
-                return Err(op_err("An item with that name already exists."));
+                return Err(op_err(tr("An item with that name already exists.")));
             }
             Ok(c.sftp.rename(from.as_str(), to.as_str()).await?)
         })
@@ -817,7 +810,7 @@ pub fn touch(server: &SftpServer, path: &str, use_system: bool) -> Option<Result
 pub fn delete(server: &SftpServer, path: &str, use_system: bool) -> Option<Result<(), String>> {
     let path = path.trim_end_matches('/').to_string();
     if path.is_empty() || !path.starts_with('/') {
-        return Some(Err("Refusing to delete that path.".into()));
+        return Some(Err(tr("Refusing to delete that path.").into()));
     }
     run(server, use_system, move |c| {
         let path = path.clone();
@@ -886,7 +879,7 @@ async fn data_err(c: &Conn, e: std::io::Error) -> OpErr {
     let lost = !c.alive() || gone() || matches!(&c.sftp.canonicalize(".").await, Err(e) if answer(e).is_none());
     let why = e.to_string();
     let msg = match why.trim() {
-        "" | "Failure" => "The server couldn't transfer the file (is its disk full?).".to_string(),
+        "" | "Failure" => tr("The server couldn't transfer the file (is its disk full?).").to_string(),
         why => why.to_string(),
     };
     OpErr { msg, lost }
@@ -913,7 +906,7 @@ async fn follow_links(c: &Conn, path: &str) -> Result<(String, Option<FileAttrib
         let to = c.sftp.read_link(path.as_str()).await?.to_string();
         path = if to.starts_with('/') { to } else { remote_sibling(&path, &to) };
     }
-    Err(op_err("Too many levels of symbolic links."))
+    Err(op_err(tr("Too many levels of symbolic links.")))
 }
 
 /// Download `remote` (a file) to `local`, under a temporary name until it is
@@ -1116,7 +1109,7 @@ async fn upload_file(
             return Err(op_err(NAME_TAKEN));
         }
         if old.is_dir() {
-            return Err(op_err("There's a folder with that name."));
+            return Err(op_err(tr("There's a folder with that name.")));
         }
         if old.is_character() || old.is_block() || old.is_fifo() {
             return write_in_place(c, local, &target, at, prog).await;
@@ -1256,7 +1249,7 @@ async fn swap_in_two_steps(c: &Conn, key: &str, part: &mut Part, prog: &JobProgr
         let mut e = OpErr::from(e);
         // (Lost: the next try finds both and puts things right.)
         if !e.lost && c.sftp.rename(aside.as_str(), part.target.as_str()).await.is_err() {
-            e.msg.push_str(&format!(" The previous version is on the server as “{aside}”."));
+            e.msg.push_str(&trf!(" The previous version is on the server as “{aside}”.", aside = aside));
         }
         return Err(e);
     }

@@ -87,6 +87,18 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>NSHighResolutionCapable</key> <true/>
     <!-- Lets macOS give folder names (Documents, …) in the user's language. -->
     <key>CFBundleAllowMixedLocalizations</key> <true/>
+    <!-- Same as LANGUAGES in src/lang.rs. -->
+    <key>CFBundleDevelopmentRegion</key> <string>en</string>
+    <key>CFBundleLocalizations</key>
+    <array>
+        <string>en</string>
+        <string>zh-Hans</string>
+        <string>es</string>
+        <string>fr</string>
+        <string>de</string>
+        <string>ja</string>
+        <string>pt-BR</string>
+    </array>
     <key>LSApplicationCategoryType</key> <string>public.app-category.utilities</string>
     <!-- Shuffle can open folders, so it can be made the default folder
          handler (Settings › General › "Open folders in Shuffle") and receive

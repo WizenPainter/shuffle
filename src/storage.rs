@@ -210,7 +210,7 @@ pub(crate) struct SavedSearch {
 
 impl SavedSearch {
     pub(crate) fn label(&self) -> String {
-        format!("\u{201c}{}\u{201d} in {}", self.query, path_label(&self.dir))
+        trf!("“{query}” in {folder}", query = self.query, folder = path_label(&self.dir))
     }
 }
 

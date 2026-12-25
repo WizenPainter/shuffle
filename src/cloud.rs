@@ -42,7 +42,7 @@ pub(crate) fn run_with_deadline(mut cmd: Command, limit: Duration) -> Result<(),
     };
     let err = reader.join().unwrap_or_default();
     match status {
-        None => Err("timed out talking to the cloud provider".into()),
+        None => Err(tr("timed out talking to the cloud provider").into()),
         Some(st) if st.success() => Ok(()),
         Some(_) => Err(err.trim().lines().last().unwrap_or("failed").to_string()),
     }

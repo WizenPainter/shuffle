@@ -202,19 +202,19 @@ pub(crate) fn remote_sibling(path: &str, name: &str) -> String {
     }
 }
 
-pub(crate) const NAME_TAKEN: &str = "An item with that name already exists.";
+pub(crate) const NAME_TAKEN: &str = tn!("An item with that name already exists.");
 
 /// A download is complete: give it its final name. A name taken meanwhile is
 /// only replaced with `replace`; otherwise the download is kept for a retry.
 pub(crate) fn finish_download(prog: &JobProgress, local: &Path, replace: bool) -> Result<(), String> {
     let key = local.to_string_lossy();
-    let part = prog.part(&key).ok_or("The downloaded file is gone.")?;
+    let part = prog.part(&key).ok_or(tr("The downloaded file is gone."))?;
     let temp = local.with_file_name(&part.temp);
     // Before it has its name, so it can't be opened unmarked.
     set_quarantine(&fs::File::open(&temp).map_err(|e| e.to_string())?);
     let r = if replace { fs::rename(&temp, local) } else { rename_no_clobber(&temp, local) };
     r.map_err(|e| match e.kind() {
-        std::io::ErrorKind::AlreadyExists => NAME_TAKEN.to_string(),
+        std::io::ErrorKind::AlreadyExists => tr(NAME_TAKEN).to_string(),
         _ => e.to_string(),
     })?;
     prog.set_part(&key, None);
@@ -369,8 +369,8 @@ fn ensure_master(server: &SftpServer) -> Result<(), String> {
         return Ok(());
     }
     let pw = keychain_get_password(server)
-        .ok_or_else(|| "No saved password — edit the server to set it.".to_string())?;
-    let script = ensure_connect_expect().ok_or_else(|| "helper unavailable".to_string())?;
+        .ok_or_else(|| tr("No saved password — edit the server to set it.").to_string())?;
+    let script = ensure_connect_expect().ok_or_else(|| tr("helper unavailable").to_string())?;
     let port = if server.port == 0 { 22 } else { server.port };
     let out = Command::new("expect")
         .arg(script)
@@ -379,13 +379,13 @@ fn ensure_master(server: &SftpServer) -> Result<(), String> {
         .arg(port.to_string())
         .env("SHUFFLE_SFTP_PW", pw)
         .output()
-        .map_err(|e| format!("couldn't launch expect: {e}"))?;
+        .map_err(|e| trf!("couldn't launch expect: {error}", error = e))?;
     match out.status.code() {
         Some(0) => Ok(()),
-        Some(11) => Err("Authentication failed — check the username and password.".into()),
-        Some(12) => Err("Host not found.".into()),
-        Some(13) => Err("Connection timed out.".into()),
-        _ => Err("Couldn't connect to the server.".into()),
+        Some(11) => Err(tr("Authentication failed — check the username and password.").into()),
+        Some(12) => Err(tr("Host not found.").into()),
+        Some(13) => Err(tr("Connection timed out.").into()),
+        _ => Err(tr("Couldn't connect to the server.").into()),
     }
 }
 
@@ -619,10 +619,7 @@ pub(crate) fn shell_quote(s: &str) -> String {
 pub(crate) fn sftp_quote(s: &str) -> Result<String, String> {
     if s.contains(['\n', '\r']) {
         let name = s.rsplit('/').next().unwrap_or(s);
-        return Err(format!(
-            "“{}” has a line break in its name, which SFTP can't handle. Rename it first.",
-            name.escape_debug()
-        ));
+        return Err(trf!("“{name}” has a line break in its name, which SFTP can't handle. Rename it first.", name = name.escape_debug()));
     }
     Ok(format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\"")))
 }
@@ -632,28 +629,26 @@ pub(crate) fn friendly_ssh_error(server: &SftpServer, stderr: &str, fallback: &s
     let low = stderr.to_ascii_lowercase();
     let host = server.host.trim();
     if low.contains("remote host identification has changed") || low.contains("host key verification failed") {
-        return format!(
-            "The server's identity doesn't match the one saved for it, so the connection was refused \
+        return trf!("The server's identity doesn't match the one saved for it, so the connection was refused \
              (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, \
-             remove the old key with: ssh-keygen -R {host}"
-        );
+             remove the old key with: ssh-keygen -R {host}", host = host);
     }
     if low.contains("permission denied (") || low.contains("too many authentication failures") {
-        return "Authentication failed — check the username and your SSH key or password.".into();
+        return tr("Authentication failed — check the username and your SSH key or password.").into();
     }
     if low.contains("could not resolve hostname") || low.contains("nodename nor servname") {
-        return format!("Host “{host}” not found.");
+        return trf!("Host “{host}” not found.", host = host);
     }
     if low.contains("connection refused") {
-        return "Connection refused — is SSH running on that port?".into();
+        return tr("Connection refused — is SSH running on that port?").into();
     }
     if low.contains("timed out") {
-        return "Connection timed out.".into();
+        return tr("Connection timed out.").into();
     }
     if low.contains("broken pipe") || low.contains("connection reset") || low.contains("connection closed")
         || low.contains("timeout, server")
     {
-        return "The connection was lost. Try again.".into();
+        return tr("The connection was lost. Try again.").into();
     }
     stderr
         .lines()
@@ -678,11 +673,11 @@ fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<S
     // `--` so a target can never be read as an option.
     cmd.arg("--").arg(server.target()).arg(remote_cmd);
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let out = cmd.output().map_err(|e| format!("couldn't launch ssh: {e}"))?;
+    let out = cmd.output().map_err(|e| trf!("couldn't launch ssh: {error}", error = e))?;
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), "command failed"))
+        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), tr("command failed")))
     }
 }
 
@@ -703,7 +698,7 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
     }
     cmd.arg("--").arg(server.target());
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = cmd.spawn().map_err(|e| format!("couldn't launch sftp: {e}"))?;
+    let mut child = cmd.spawn().map_err(|e| trf!("couldn't launch sftp: {error}", error = e))?;
     // On its own thread: sftp echoes every command, so a long script would
     // otherwise fill both pipes and stall.
     let writer = child.stdin.take().map(|mut stdin| {
@@ -719,7 +714,7 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
-        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), "connection failed"))
+        Err(friendly_ssh_error(server, &String::from_utf8_lossy(&out.stderr), tr("connection failed")))
     }
 }
 
@@ -901,13 +896,13 @@ pub(crate) fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system:
     let script = format!("rename -l {} {}", sftp_quote(from)?, sftp_quote(to)?);
     let taken = || cli_stat(server, to, use_system).map(|s| s.is_some());
     if taken()? {
-        return Err(NAME_TAKEN.into());
+        return Err(tr(NAME_TAKEN).into());
     }
     // `-l`: the plain rename. By default sftp asks for the POSIX one, which
     // replaces what is there (say, a file created since the check above).
     sftp_batch(server, &script, use_system)
         .map(|_| ())
-        .map_err(|e| if taken() == Ok(true) { NAME_TAKEN.into() } else { e })
+        .map_err(|e| if taken() == Ok(true) { tr(NAME_TAKEN).into() } else { e })
 }
 
 /// Upload a local file/folder to the remote path `dest` (recursive for
@@ -936,28 +931,28 @@ pub(crate) fn plan_upload(local: &Path, dest: &str, skipped: &mut Vec<String>) -
         for k in kids {
             let to = format!("{}/{}", remote.trim_end_matches('/'), path_label(&k));
             let mut skip = |why: String| {
-                skipped.push(format!("“{}” ({why})", k.strip_prefix(root).unwrap_or(&k).display()));
+                skipped.push(trf!("“{name}” ({reason})", name = k.strip_prefix(root).unwrap_or(&k).display(), reason = why));
             };
             let link = fs::symlink_metadata(&k).is_ok_and(|m| m.is_symlink());
             match fs::metadata(&k) {
-                Err(_) if link => skip("a broken link".into()),
+                Err(_) if link => skip(tr("a broken link").into()),
                 Err(e) => skip(e.to_string()),
-                Ok(m) if m.is_dir() && link => skip("a link to a folder".into()),
+                Ok(m) if m.is_dir() && link => skip(tr("a link to a folder").into()),
                 Ok(m) if m.is_dir() => {
                     if let Err(e) = walk(root, &k, &to, out, skipped) {
-                        skipped.push(format!("“{}” ({e})", k.strip_prefix(root).unwrap_or(&k).display()));
+                        skipped.push(trf!("“{name}” ({reason})", name = k.strip_prefix(root).unwrap_or(&k).display(), reason = e));
                     }
                 }
                 Ok(m) if m.is_file() => match fs::File::open(&k) {
                     Ok(_) => out.push((k, to, Some(m.len()))),
                     Err(e) => skip(e.to_string()),
                 },
-                Ok(_) => skip("not a file".into()),
+                Ok(_) => skip(tr("not a file").into()),
             }
         }
         Ok(())
     }
-    let failed = |e: std::io::Error| format!("Couldn't read “{}”: {e}", path_label(local));
+    let failed = |e: std::io::Error| trf!("Couldn't read “{name}”: {error}", name = path_label(local), error = e);
     let md = fs::metadata(local).map_err(failed)?;
     let mut out = Vec::new();
     if md.is_dir() {
@@ -973,11 +968,11 @@ pub(crate) fn skipped_notice(prog: &JobProgress) -> Option<String> {
     let skipped = prog.skipped.lock().ok()?;
     let more = match skipped.len() {
         0 => return None,
-        n if n > 5 => format!(" and {} more", n - 5),
+        n if n > 5 => trf!(" and {count} more", count = n - 5),
         _ => String::new(),
     };
     let shown = &skipped[..skipped.len().min(5)];
-    Some(format!("{} not uploaded: {}{more}", items_label(skipped.len()), shown.join(", ")))
+    Some(trf!("{items} not uploaded: {names}{more}", items = items_label(skipped.len()), names = shown.join(", "), more = more))
 }
 
 /// `sftp_upload` as part of a job: `prog` carries what it has written across
@@ -1016,7 +1011,7 @@ fn cli_upload_folder(server: &SftpServer, plan: &UploadPlan, prog: &JobProgress,
     let dest = plan[0].1.as_str();
     if !prog.part(dest).is_some_and(|p| p.done) {
         if cli_stat(server, dest, use_system)?.is_some() {
-            return Err(NAME_TAKEN.into());
+            return Err(tr(NAME_TAKEN).into());
         }
         sftp_batch(server, &format!("mkdir {}", sftp_quote(dest)?), use_system)?;
         prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
@@ -1099,7 +1094,7 @@ fn cli_upload_file(
     // An earlier try of this job may have stopped anywhere, even mid-swap.
     cli_discard(server, prog, dest, use_system);
     if prog.part(dest).is_some() {
-        return Err("The connection was lost. Try again.".into());
+        return Err(tr("The connection was lost. Try again.").into());
     }
     let in_place = || batch(format!("put {l} {d}"));
     let finish = || {
@@ -1107,8 +1102,8 @@ fn cli_upload_file(
         Ok(())
     };
     let old = match cli_stat(server, dest, use_system)? {
-        Some(_) if !replace => return Err(NAME_TAKEN.into()),
-        Some(None) => return Err("There's a folder with that name.".into()),
+        Some(_) if !replace => return Err(tr(NAME_TAKEN).into()),
+        Some(None) => return Err(tr("There's a folder with that name.").into()),
         Some(Some(s)) if s.kind != '-' || s.mode & 0o200 == 0 => return in_place().and_then(|_| finish()),
         old => old.flatten(),
     };
@@ -1131,7 +1126,7 @@ fn cli_upload_file(
             Ok(()) => finish(),
             Err(e) => {
                 cli_discard(server, prog, dest, use_system);
-                Err(if matches!(cli_stat(server, dest, use_system), Ok(Some(_))) { NAME_TAKEN.into() } else { e })
+                Err(if matches!(cli_stat(server, dest, use_system), Ok(Some(_))) { tr(NAME_TAKEN).into() } else { e })
             }
         };
     };
@@ -1141,7 +1136,7 @@ fn cli_upload_file(
         return if e.contains("Permission denied") { in_place().and_then(|_| finish()) } else { Err(e) };
     }
     let keep = || {
-        let new = cli_stat(server, &temp, use_system)?.flatten().ok_or("The uploaded file is gone.")?;
+        let new = cli_stat(server, &temp, use_system)?.flatten().ok_or(tr("The uploaded file is gone."))?;
         if (&new.uid, &new.gid) != (&old.uid, &old.gid) {
             batch(format!("chown {} {t}\nchgrp {} {t}", old.uid, old.gid))?;
         }
@@ -1238,7 +1233,7 @@ pub(crate) fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> 
     }
     let trimmed = path.trim_end_matches('/');
     if trimmed.is_empty() || !path.starts_with('/') {
-        return Err("Refusing to delete that path.".into());
+        return Err(tr("Refusing to delete that path.").into());
     }
     match ssh_exec(server, &format!("rm -rf -- {}", shell_quote(trimmed)), use_system) {
         Ok(_) => Ok(()),
@@ -1254,7 +1249,7 @@ pub(crate) fn sftp_delete_tree(server: &SftpServer, path: &str, use_system: bool
         return Ok(());
     }
     if depth > 64 {
-        return Err("Folder is nested too deeply to delete over SFTP.".into());
+        return Err(tr("Folder is nested too deeply to delete over SFTP.").into());
     }
     let (entries, _) = sftp_ls_raw(server, path, use_system)?;
     let mut files = String::new();

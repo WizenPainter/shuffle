@@ -1,0 +1,2329 @@
+msgid ""
+msgstr ""
+"Language: zh-Hans\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Download Contents"
+msgstr "下载内容"
+
+msgid "Free Up Space in Folder"
+msgstr "释放文件夹占用的空间"
+
+msgid "None"
+msgstr "无"
+
+msgid "Name"
+msgstr "名称"
+
+msgid "Kind"
+msgstr "种类"
+
+msgid "Date Modified"
+msgstr "修改日期"
+
+msgid "Date Created"
+msgstr "创建日期"
+
+msgid "Size"
+msgstr "大小"
+
+msgid "Folder"
+msgstr "文件夹"
+
+msgid "Folders"
+msgstr "文件夹"
+
+msgid "Images"
+msgstr "图像"
+
+msgid "Videos"
+msgstr "视频"
+
+msgid "Audio"
+msgstr "音频"
+
+msgid "Office"
+msgstr "办公文稿"
+
+msgid "Text & Code"
+msgstr "文本与代码"
+
+msgid "Archives"
+msgstr "归档"
+
+msgid "Apps & Installers"
+msgstr "应用与安装器"
+
+msgid "Other"
+msgstr "其他"
+
+msgid "Flat view: files in all subfolders (up to {count})"
+msgstr "扁平视图：所有子文件夹中的文件（最多 {count} 个）"
+
+msgid "untitled folder"
+msgstr "未命名文件夹"
+
+msgid "untitled file"
+msgstr "未命名文件"
+
+msgid "Uploading {items} to {server}"
+msgstr "正在将 {items}上传到 {server}"
+
+msgid "Downloading “{name}”"
+msgstr "正在下载“{name}”"
+
+msgid "Download failed: {error}"
+msgstr "下载失败：{error}"
+
+msgid "Deleting {items}"
+msgstr "正在删除 {items}"
+
+msgid "Couldn't delete {items}"
+msgstr "无法删除 {items}"
+
+msgid "Stopped deleting; what was already deleted is gone"
+msgstr "已停止删除；已经删除的内容无法恢复"
+
+msgid "Moving {items} to the Trash"
+msgstr "正在将 {items}移到废纸篓"
+
+msgid "Couldn’t move {items} to the Trash"
+msgstr "无法移到废纸篓：{items}"
+
+msgid "Copying {items} to {folder}"
+msgstr "正在将 {items}拷贝到“{folder}”"
+
+msgid "Moving {items} to {folder}"
+msgstr "正在将 {items}移到“{folder}”"
+
+msgid "Upload to {server} done, but {skipped}"
+msgstr "已完成上传到 {server}，但 {skipped}"
+
+msgid "Uploaded {items} to {server}"
+msgstr "已将 {items}上传到 {server}"
+
+msgid "Downloaded “{name}”"
+msgstr "已下载“{name}”"
+
+msgid "Transfer cancelled"
+msgstr "传输已取消"
+
+msgid "Folders can't be downloaded by dragging yet: drag the files inside them"
+msgstr "尚不支持通过拖移下载文件夹：请拖移其中的文件"
+
+msgid "Drag between two servers or phones isn't supported: download, then upload"
+msgstr "不支持在两台服务器或手机之间拖移：请先下载，再上传"
+
+msgid "Copy of {items}"
+msgstr "拷贝 {items}"
+
+msgid "Move of {items}"
+msgstr "移动 {items}"
+
+msgid "{size} ({count} bytes)"
+msgstr "{size}（{count} 字节）"
+
+msgid "{size} on disk · {items}"
+msgstr "占用磁盘 {size} · {items}"
+
+msgid "Calculating…"
+msgstr "正在计算…"
+
+msgid "Where"
+msgstr "位置"
+
+msgid "Created"
+msgstr "创建时间"
+
+msgid "Modified"
+msgstr "修改时间"
+
+msgid "Last opened"
+msgstr "上次打开时间"
+
+msgid "Dimensions"
+msgstr "尺寸"
+
+msgid "Color"
+msgstr "颜色"
+
+msgid "Signed"
+msgstr "已签名"
+
+msgid "Owner"
+msgstr "所有者"
+
+msgid "Permissions"
+msgstr "权限"
+
+msgid "Copy Path"
+msgstr "拷贝路径"
+
+msgid "Path copied"
+msgstr "路径已拷贝"
+
+msgid "Reveal in Finder"
+msgstr "在访达中显示"
+
+msgid "Done"
+msgstr "完成"
+
+msgid "Move the selection"
+msgstr "移动所选位置"
+
+msgid "Extend the selection"
+msgstr "扩展所选范围"
+
+msgid "⇧ + arrows"
+msgstr "⇧ + 方向键"
+
+msgid "First / last item"
+msgstr "第一个/最后一个项目"
+
+msgid "Home / End"
+msgstr "Home / End"
+
+msgid "Page up / down"
+msgstr "向上/向下翻页"
+
+msgid "PgUp / PgDn"
+msgstr "PgUp / PgDn"
+
+msgid "Quick Look"
+msgstr "快速查看"
+
+msgid "Space"
+msgstr "空格键"
+
+msgid "Show / hide the preview pane"
+msgstr "显示/隐藏预览面板"
+
+msgid "⇧Space"
+msgstr "⇧空格键"
+
+msgid "Open the selection"
+msgstr "打开所选项目"
+
+msgid "Rename"
+msgstr "重新命名"
+
+msgid "Enclosing folder"
+msgstr "上层文件夹"
+
+msgid "Move to Trash"
+msgstr "移到废纸篓"
+
+msgid "Clear the selection"
+msgstr "取消选择"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Filter this folder"
+msgstr "过滤此文件夹"
+
+msgid "type any letter"
+msgstr "键入任意字母"
+
+msgid "Palette actions for a result"
+msgstr "对结果执行面板操作"
+
+msgid "⌘K (in the palette)"
+msgstr "⌘K（在面板中）"
+
+msgid "Keyboard Shortcuts"
+msgstr "键盘快捷键"
+
+msgid "Rebind in Settings · F1 / Esc to close"
+msgstr "在“设置”中更改 · 按 F1 或 Esc 关闭"
+
+msgid "Type to filter…"
+msgstr "键入以过滤…"
+
+msgid "Settings"
+msgstr "设置"
+
+msgid "Searching…"
+msgstr "正在搜索…"
+
+msgid "{items} found"
+msgstr "找到 {items}"
+
+msgid "1 folder"
+msgstr "1 个文件夹"
+
+msgid "{count} folders"
+msgstr "{count} 个文件夹"
+
+msgid "1 file"
+msgstr "1 个文件"
+
+msgid "{count} files"
+msgstr "{count} 个文件"
+
+msgid ", "
+msgstr "、"
+
+msgid "{items} selected ({size}) of {total}"
+msgstr "已选择 {items}（{size}），共 {total} 个"
+
+msgid "{items} selected of {total}"
+msgstr "已选择 {items}，共 {total} 个"
+
+msgid "✂ {items} to move"
+msgstr "✂ {items}待移动"
+
+msgid "F1 · Shortcuts"
+msgstr "F1 · 快捷键"
+
+msgid "Couldn’t rename {items}: {error}"
+msgstr "{items}无法重新命名：{error}"
+
+msgid "Renamed {items}"
+msgstr "已重新命名 {items}"
+
+msgid "Find"
+msgstr "查找"
+
+msgid "Replace with"
+msgstr "替换成"
+
+msgid "Text"
+msgstr "文本"
+
+msgid "after name ▾"
+msgstr "名称之后 ▾"
+
+msgid "before name ▾"
+msgstr "名称之前 ▾"
+
+msgid "Start at"
+msgstr "开始数字为"
+
+msgid "…and {count} more"
+msgstr "…以及另外 {count} 个"
+
+msgid "Rename {n} Items"
+msgstr "重新命名 {n} 个项目"
+
+msgid "Replace Text"
+msgstr "替换文本"
+
+msgid "Add Text"
+msgstr "添加文本"
+
+msgid "Number"
+msgstr "编号"
+
+msgid "Cancel"
+msgstr "取消"
+
+msgid "Nothing to undo"
+msgstr "没有可撤销的操作"
+
+msgid "Nothing to redo"
+msgstr "没有可重做的操作"
+
+msgid "Undoing: {action}"
+msgstr "正在撤销：{action}"
+
+msgid "Redoing: {action}"
+msgstr "正在重做：{action}"
+
+msgid "Undone: {action}"
+msgstr "已撤销：{action}"
+
+msgid "Redone: {action}"
+msgstr "已重做：{action}"
+
+msgid "Couldn't undo: {action}"
+msgstr "无法撤销：{action}"
+
+msgid "Couldn't redo: {action}"
+msgstr "无法重做：{action}"
+
+msgid "(changed since, so left in place)"
+msgstr "（项目之后有更改，因此保留在原处）"
+
+msgid "({items} changed since and left in place)"
+msgstr "（{items}之后有更改，已保留在原处）"
+
+msgid "(the items have moved since)"
+msgstr "（项目之后已被移走）"
+
+msgid "Retry (continues where it stopped)"
+msgstr "重试（从停止处继续）"
+
+msgid "Dismiss"
+msgstr "关闭"
+
+msgid "Resume"
+msgstr "继续"
+
+msgid "Pause"
+msgstr "暂停"
+
+msgid "{done} of {total}"
+msgstr "{done}，共 {total}"
+
+msgid "Preparing…"
+msgstr "正在准备…"
+
+msgid " — Paused"
+msgstr " — 已暂停"
+
+msgid "Names can’t contain “/”"
+msgstr "名称不能包含“/”"
+
+msgid "Names can’t contain “:”"
+msgstr "名称不能包含“:”"
+
+msgid "That name is reserved"
+msgstr "此名称为系统保留"
+
+msgid "That name is too long"
+msgstr "此名称过长"
+
+msgid "Another item here already has this name"
+msgstr "此处已有其他项目使用此名称"
+
+msgid "Duplicating {name}"
+msgstr "正在复制“{name}”"
+
+msgid "{name} symlink"
+msgstr "{name}的符号链接"
+
+msgid "Couldn't create a symlink to “{name}”: {error}"
+msgstr "无法创建指向“{name}”的符号链接：{error}"
+
+msgid "Couldn’t compress {items}"
+msgstr "无法压缩：{items}"
+
+msgid "Couldn’t extract {items}"
+msgstr "无法解压缩：{items}"
+
+msgid "Couldn’t download “{name}”: {error}"
+msgstr "无法下载“{name}”：{error}"
+
+msgid "Couldn’t download {count} files (e.g. “{name}”: {error})"
+msgstr "无法下载 {count} 个文件（例如“{name}”：{error}）"
+
+msgid "Syncing changes with {name}…"
+msgstr "正在与 {name} 同步更改…"
+
+msgid "Sync failed: {error}"
+msgstr "同步失败：{error}"
+
+msgid "Started {name} — syncing changes…"
+msgstr "已启动 {name}，正在同步更改…"
+
+msgid "{name} is still syncing in the background — folder reloaded with what's arrived so far."
+msgstr "{name} 仍在后台同步；文件夹已重新载入目前收到的内容。"
+
+msgid "Up to date with {name}."
+msgstr "已与 {name} 保持同步。"
+
+msgid "Synced changes from {name}: {count}. Folder updated."
+msgstr "已同步来自 {name} 的 {count} 项更改。文件夹已更新。"
+
+msgid "Syncing changes with {name}… {items} transferring"
+msgstr "正在与 {name} 同步更改… {items}正在传输"
+
+msgid "Syncing changes with {name}… {count} so far"
+msgstr "正在与 {name} 同步更改… 目前 {count} 项"
+
+msgid "Open {n} Items"
+msgstr "打开 {n} 个项目"
+
+msgid "Open"
+msgstr "打开"
+
+msgid "Open With"
+msgstr "打开方式"
+
+msgid "Quick Look {n} Items"
+msgstr "快速查看 {n} 个项目"
+
+msgid "Sync Now"
+msgstr "现在同步"
+
+msgid "Download Now"
+msgstr "现在下载"
+
+msgid "Free Up Space"
+msgstr "释放空间"
+
+msgid "Extract Here"
+msgstr "解压缩到此处"
+
+msgid "Show Package Contents"
+msgstr "显示包内容"
+
+msgid "Copy {n} Items"
+msgstr "拷贝 {n} 个项目"
+
+msgid "Copy"
+msgstr "拷贝"
+
+msgid "Copy Paths"
+msgstr "拷贝路径"
+
+msgid "Paste 1 Item Into Folder"
+msgstr "将 1 个项目粘贴到文件夹中"
+
+msgid "Paste {n} Items Into Folder"
+msgstr "将 {n} 个项目粘贴到文件夹中"
+
+msgid "Duplicate {n} Items"
+msgstr "复制 {n} 个项目"
+
+msgid "Duplicate"
+msgstr "复制"
+
+msgid "Make Alias"
+msgstr "制作替身"
+
+msgid "Make Symlink in Other Pane"
+msgstr "在另一窗格中创建符号链接"
+
+msgid "Make {n} Symlinks in Other Pane"
+msgstr "在另一窗格中创建 {n} 个符号链接"
+
+msgid "Make Symlink"
+msgstr "创建符号链接"
+
+msgid "Make {n} Symlinks"
+msgstr "创建 {n} 个符号链接"
+
+msgid "Compress {n} Items"
+msgstr "压缩 {n} 个项目"
+
+msgid "Compress"
+msgstr "压缩"
+
+msgid "Share…"
+msgstr "共享…"
+
+msgid "Get Info"
+msgstr "显示简介"
+
+msgid "Rename {n} Items…"
+msgstr "重新命名 {n} 个项目…"
+
+msgid "Copy to “{folder}”"
+msgstr "拷贝到“{folder}”"
+
+msgid "Move to “{folder}”"
+msgstr "移到“{folder}”"
+
+msgid "Remove Bookmark"
+msgstr "移除书签"
+
+msgid "Add to Bookmarks"
+msgstr "添加到书签"
+
+msgid "Add to Group"
+msgstr "添加到分组"
+
+msgid "Tags"
+msgstr "标签"
+
+msgid "Quick Actions"
+msgstr "快速操作"
+
+msgid "Services"
+msgstr "服务"
+
+msgid "Move {n} Items to Trash"
+msgstr "将 {n} 个项目移到废纸篓"
+
+msgid "Paste 1 Item"
+msgstr "粘贴 1 个项目"
+
+msgid "Paste {n} Items"
+msgstr "粘贴 {n} 个项目"
+
+msgid "Sync Now with {provider}"
+msgstr "现在与 {provider} 同步"
+
+msgid "Forget This Saved Search"
+msgstr "移除此存储的搜索"
+
+msgid "Save Search {search}"
+msgstr "存储搜索{search}"
+
+msgid "Hide Files in Subfolders"
+msgstr "隐藏子文件夹中的文件"
+
+msgid "Show Files in Subfolders"
+msgstr "显示子文件夹中的文件"
+
+msgid "New Folder"
+msgstr "新建文件夹"
+
+msgid "New File"
+msgstr "新建文件"
+
+msgid "Open (Download)"
+msgstr "打开（下载）"
+
+msgid "Edit (Saves Back to Server)"
+msgstr "编辑（存储回服务器）"
+
+msgid "Download to Downloads"
+msgstr "下载到“下载”文件夹"
+
+msgid "Open in Terminal"
+msgstr "在终端中打开"
+
+msgid "Delete from Phone"
+msgstr "从手机中删除"
+
+msgid "Delete from Server"
+msgstr "从服务器中删除"
+
+msgid "Couldn't open a terminal: {error}"
+msgstr "无法打开终端：{error}"
+
+msgid "“{name}” has changes that never reached the server: save it to upload them"
+msgstr "“{name}”有尚未传到服务器的更改：请存储文件以上传这些更改"
+
+msgid "Downloading “{name}” for editing…"
+msgstr "正在下载“{name}”以供编辑…"
+
+msgid "Editing “{name}”: each save uploads it to the server"
+msgstr "正在编辑“{name}”：每次存储都会上传到服务器"
+
+msgid "Couldn't open “{name}” for editing: {error}"
+msgstr "无法打开“{name}”进行编辑：{error}"
+
+msgid "Saved “{name}” to {server}"
+msgstr "已将“{name}”存储到 {server}"
+
+msgid "Couldn't save “{name}” to the server: {err}"
+msgstr "无法将“{name}”存储到服务器：{err}"
+
+msgid "No applications"
+msgstr "没有应用程序"
+
+msgid "No groups"
+msgstr "没有分组"
+
+msgid "Red"
+msgstr "红色"
+
+msgid "Orange"
+msgstr "橙色"
+
+msgid "Yellow"
+msgstr "黄色"
+
+msgid "Green"
+msgstr "绿色"
+
+msgid "Blue"
+msgstr "蓝色"
+
+msgid "Purple"
+msgstr "紫色"
+
+msgid "Gray"
+msgstr "灰色"
+
+msgid "Rotate Left"
+msgstr "向左旋转"
+
+msgid "Rotate Right"
+msgstr "向右旋转"
+
+msgid "Markup"
+msgstr "标记"
+
+msgid "Create PDF"
+msgstr "创建 PDF"
+
+msgid "Convert to JPEG"
+msgstr "转换为 JPEG"
+
+msgid "Convert to PNG"
+msgstr "转换为 PNG"
+
+msgid "Convert to HEIC"
+msgstr "转换为 HEIC"
+
+msgid "Remove Background"
+msgstr "移除背景"
+
+msgid "No quick actions"
+msgstr "没有快速操作"
+
+msgid "Set Desktop Picture"
+msgstr "设定桌面图片"
+
+msgid "Open in {name}"
+msgstr "在 {name} 中打开"
+
+msgid "No services"
+msgstr "没有服务"
+
+msgid "Compressed to “{name}” in “{folder}”"
+msgstr "已压缩为“{name}”，位于“{folder}”"
+
+msgid "“{name}” is missing files that couldn’t be read"
+msgstr "“{name}”缺少无法读取的文件"
+
+msgid "Group by Kind"
+msgstr "按种类分组"
+
+msgid "“{name}”"
+msgstr "“{name}”"
+
+msgid "Delete {items} from the server?"
+msgstr "要从服务器中删除 {items}吗？"
+
+msgid "Delete {items} from the phone?"
+msgstr "要从手机中删除 {items}吗？"
+
+msgid "Delete {items} immediately?"
+msgstr "要立即删除 {items}吗？"
+
+msgid "Move {items} to the Trash?"
+msgstr "要将 {items}移到废纸篓吗？"
+
+msgid "This can’t be undone — nothing goes to the Trash."
+msgstr "此操作无法撤销，项目不会移到废纸篓。"
+
+msgid "They can be recovered from the Trash."
+msgstr "可以从废纸篓中恢复。"
+
+msgid "Delete"
+msgstr "删除"
+
+msgid "Trust “{label}”?"
+msgstr "要信任“{label}”吗？"
+
+msgid "This is the first connection to this server from this Mac. Check that the fingerprint below matches the server's (its admin can tell you, or run ssh-keygen -lf on its host key) before trusting it."
+msgstr "这台 Mac 首次连接此服务器。信任前，请确认下方的指纹与服务器的指纹一致（可询问服务器管理员，或对服务器的主机密钥运行 ssh-keygen -lf）。"
+
+msgid "Trust and Connect"
+msgstr "信任并连接"
+
+msgid "An item named “{name}” already exists in “{folder}”."
+msgstr "“{folder}”中已存在名为“{name}”的项目。"
+
+msgid "Replace moves the existing item to the Trash; Undo brings it back."
+msgstr "“替换”会将现有项目移到废纸篓；撤销即可恢复。"
+
+msgid "Apply to all ({left} items)"
+msgstr "全部应用（{left} 个项目）"
+
+msgid "Stop"
+msgstr "停止"
+
+msgid "Skip"
+msgstr "跳过"
+
+msgid "Keep Both"
+msgstr "保留两者"
+
+msgid "Replace"
+msgstr "替换"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "该地址中的密码含有“/”、“?”或“#”：请写成 %2F、%3F 或 %23，或改用另一个标签页。"
+
+msgid "Quick Connect"
+msgstr "快速连接"
+
+msgid "Credentials"
+msgstr "凭证"
+
+msgid "Recent"
+msgstr "最近使用"
+
+msgid "Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH."
+msgstr "地址：smb://、afp://、ftp://、https://（WebDAV），或使用 sftp://user@host 通过 SSH 浏览。"
+
+msgid "Name (optional)"
+msgstr "名称（可选）"
+
+msgid "Host"
+msgstr "主机"
+
+msgid "Username"
+msgstr "用户名"
+
+msgid "Port (optional)"
+msgstr "端口（可选）"
+
+msgid "Password"
+msgstr "密码"
+
+msgid "Password is stored in your macOS Keychain — Tab moves between fields."
+msgstr "密码存储在 macOS 钥匙串中。按 Tab 键可切换栏位。"
+
+msgid "Connect to Server"
+msgstr "连接服务器"
+
+msgid "Reconnect on launch"
+msgstr "启动时重新连接"
+
+msgid "Connect"
+msgstr "连接"
+
+msgid "Connect over SSH"
+msgstr "通过 SSH 连接"
+
+msgid "How should Shuffle authenticate to SFTP servers? You can change this anytime in Settings → Connections."
+msgstr "Shuffle 应如何向 SFTP 服务器认证？你可以随时在“设置”→“连接”中更改。"
+
+msgid "Use my ~/.ssh configuration"
+msgstr "使用我的 ~/.ssh 配置"
+
+msgid "Connect with your existing SSH keys, config aliases, and known_hosts. Nothing is stored in the app. Recommended."
+msgstr "使用现有的 SSH 密钥、配置别名和 known_hosts 连接。应用中不会存储任何信息。推荐。"
+
+msgid "Enter credentials per server"
+msgstr "为每台服务器输入凭证"
+
+msgid "Type a username and password for each server; passwords are saved in your macOS Keychain."
+msgstr "为每台服务器键入用户名和密码；密码存储在 macOS 钥匙串中。"
+
+msgid "Group name"
+msgstr "分组名称"
+
+msgid "New Group"
+msgstr "新建分组"
+
+msgid "Create"
+msgstr "创建"
+
+msgid "Move Up"
+msgstr "上移"
+
+msgid "Move Down"
+msgstr "下移"
+
+msgid "Delete Group"
+msgstr "删除分组"
+
+msgid "Remove from Group"
+msgstr "从分组中移除"
+
+msgid "Eject"
+msgstr "推出"
+
+msgid "Remove from Favorites"
+msgstr "从个人收藏中移除"
+
+msgid "Edit…"
+msgstr "编辑…"
+
+msgid "Remove"
+msgstr "移除"
+
+msgid "New Tab"
+msgstr "新建标签页"
+
+msgid "Duplicate Tab"
+msgstr "复制标签页"
+
+msgid "Close Tab"
+msgstr "关闭标签页"
+
+msgid "Close Other Tabs"
+msgstr "关闭其他标签页"
+
+msgid "No actions"
+msgstr "没有操作"
+
+msgid "couldn't locate the app bundle"
+msgstr "找不到应用程序包"
+
+msgid "Shuffle {ver} is available (you have v{current})."
+msgstr "Shuffle {ver} 现已可用（当前版本为 v{current}）。"
+
+msgid "Update"
+msgstr "更新"
+
+msgid "Downloading Shuffle {ver}… the app will relaunch itself."
+msgstr "正在下载 Shuffle {ver}… 应用将自动重新启动。"
+
+msgid "Update failed: {reason}."
+msgstr "更新失败：{reason}。"
+
+msgid "Download manually"
+msgstr "手动下载"
+
+msgid "Copy current directory"
+msgstr "拷贝当前目录"
+
+msgid "Path not found"
+msgstr "未找到路径"
+
+msgid "Open folder"
+msgstr "打开文件夹"
+
+msgid "Open in new tab"
+msgstr "在新标签页中打开"
+
+msgid "Copy path"
+msgstr "拷贝路径"
+
+msgid "Open file"
+msgstr "打开文件"
+
+msgid "Show in enclosing folder"
+msgstr "在上层文件夹中显示"
+
+msgid "Open folder in new tab"
+msgstr "在新标签页中打开文件夹"
+
+msgid "That works on the Mac only — copy the items to a Mac folder first"
+msgstr "此操作仅适用于 Mac 上的项目：请先将项目拷贝到 Mac 文件夹"
+
+msgid "Showing hidden files"
+msgstr "已显示隐藏文件"
+
+msgid "Hiding hidden files"
+msgstr "已不再显示隐藏文件"
+
+msgid "Cut works on the Mac only — copy, paste, then delete"
+msgstr "剪切仅适用于 Mac 上的项目：请先拷贝并粘贴，然后删除"
+
+msgid "Copied {items} — paste in a Mac folder"
+msgstr "已拷贝 {items}，请粘贴到 Mac 文件夹"
+
+msgid "Cut {items} — paste to move"
+msgstr "已剪切 {items}，粘贴即可移动"
+
+msgid "Copied {items}"
+msgstr "已拷贝 {items}"
+
+msgid "Paste these in a Mac folder — not from one phone or server to another"
+msgstr "请将这些项目粘贴到 Mac 文件夹：不能在手机或服务器之间直接粘贴"
+
+msgid "Nothing to paste"
+msgstr "没有可粘贴的内容"
+
+msgid "Type a path, or a file/folder name…"
+msgstr "键入路径或文件/文件夹名称…"
+
+msgid "Run"
+msgstr "运行"
+
+msgid "Show in folder"
+msgstr "在文件夹中显示"
+
+msgid "All results"
+msgstr "所有结果"
+
+msgid "Actions"
+msgstr "操作"
+
+msgid "Navigate"
+msgstr "选择"
+
+msgid "Close"
+msgstr "关闭"
+
+msgid "Indexing…"
+msgstr "正在建立索引…"
+
+msgid "Partial index"
+msgstr "索引不完整"
+
+msgid "“{name}”: {error}"
+msgstr "“{name}”：{error}"
+
+msgid "No preview"
+msgstr "无预览"
+
+msgid "Loading preview…"
+msgstr "正在载入预览…"
+
+msgid "Showing the first 1 MB"
+msgstr "仅显示前 1 MB"
+
+msgid "Showing the first rows"
+msgstr "仅显示前几行"
+
+msgid "Archive · {items}"
+msgstr "归档 · {items}"
+
+msgid "Empty folder"
+msgstr "空文件夹"
+
+msgid "This format can’t play here — open it in its app"
+msgstr "此格式无法在此处播放，请在对应的应用中打开"
+
+msgid "Fit"
+msgstr "适合"
+
+msgid "Loading…"
+msgstr "正在载入…"
+
+msgid "Signature"
+msgstr "签名"
+
+msgid "Information"
+msgstr "信息"
+
+msgid "cd: no such directory: {arg}"
+msgstr "cd: 没有此目录：{arg}"
+
+msgid "This bar runs commands on the Mac, so it's off in phone tabs."
+msgstr "此命令栏在 Mac 上运行命令，因此在手机标签页中不可用。"
+
+msgid "This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there."
+msgstr "此命令栏在 Mac 上运行命令，而不是在服务器上。若要在服务器上运行，请右键点按文件夹，然后选取“在终端中打开”。"
+
+msgid "Search results aren't a folder — open one to run commands in it."
+msgstr "搜索结果不是文件夹：请打开一个文件夹，再运行命令。"
+
+msgid "Type a command… (cd to navigate, Tab to autocomplete)"
+msgstr "键入命令…（cd 切换目录，Tab 自动补全）"
+
+msgid "filter…  kind: ext: size: date: content:"
+msgstr "过滤…  kind: ext: size: date: content:"
+
+msgid "Filter"
+msgstr "过滤"
+
+msgid "searching…"
+msgstr "正在搜索…"
+
+msgid "Ejecting “{name}”…"
+msgstr "正在推出“{name}”…"
+
+msgid "Ejected “{name}”"
+msgstr "已推出“{name}”"
+
+msgid "Couldn’t eject “{name}”: {error}"
+msgstr "无法推出“{name}”：{error}"
+
+msgid "WATERFALL"
+msgstr "瀑布树"
+
+msgid "No subfolders"
+msgstr "没有子文件夹"
+
+msgid "Expand sidebar"
+msgstr "展开边栏"
+
+msgid "Collapse sidebar"
+msgstr "收起边栏"
+
+msgid "FAVORITES"
+msgstr "个人收藏"
+
+msgid "DEVICES"
+msgstr "设备"
+
+msgid "Pin current folder"
+msgstr "将当前文件夹添加到书签"
+
+msgid "BOOKMARKS"
+msgstr "书签"
+
+msgid "Click + to pin a folder"
+msgstr "点按 + 将文件夹添加到书签"
+
+msgid "Right-click a file to add it"
+msgstr "右键点按文件即可添加"
+
+msgid "RECENTS"
+msgstr "最近使用"
+
+msgid "No recent folders"
+msgstr "没有最近使用的文件夹"
+
+msgid "SAVED SEARCHES"
+msgstr "存储的搜索"
+
+msgid "CLOUD"
+msgstr "云端"
+
+msgid "SERVERS"
+msgstr "服务器"
+
+msgid "{alias}\nFrom ~/.ssh/config — click to connect"
+msgstr "{alias}\n来自 ~/.ssh/config，点按即可连接"
+
+msgid "Connect to Server…"
+msgstr "连接服务器…"
+
+msgid "Search results for “{query}”"
+msgstr "“{query}”的搜索结果"
+
+msgid "Search (⌘P)"
+msgstr "搜索（⌘P）"
+
+msgid "New Folder (⇧⌘N)"
+msgstr "新建文件夹（⇧⌘N）"
+
+msgid "Move to Trash (⌫)"
+msgstr "移到废纸篓（⌫）"
+
+msgid "Move to Trash (select an item first)"
+msgstr "移到废纸篓（请先选择项目）"
+
+msgid "Sort By"
+msgstr "排序方式"
+
+msgid "Sort By (not available in Column view)"
+msgstr "排序方式（在分栏视图中不可用）"
+
+msgid "Share… (⇧⌘S)"
+msgstr "共享…（⇧⌘S）"
+
+msgid "Share (select an item first)"
+msgstr "共享（请先选择项目）"
+
+msgid "List"
+msgstr "列表"
+
+msgid "Icons"
+msgstr "图标"
+
+msgid "Columns"
+msgstr "分栏"
+
+msgid "Gallery"
+msgstr "画廊"
+
+msgid "View: {view}"
+msgstr "显示方式：{view}"
+
+msgid "List view"
+msgstr "列表视图"
+
+msgid "Icon view"
+msgstr "图标视图"
+
+msgid "Column view"
+msgstr "分栏视图"
+
+msgid "Gallery view"
+msgstr "画廊视图"
+
+msgid "as List"
+msgstr "为列表"
+
+msgid "as Icons"
+msgstr "为图标"
+
+msgid "as Columns"
+msgstr "为分栏"
+
+msgid "as Gallery"
+msgstr "为画廊"
+
+msgid "⚙ Settings"
+msgstr "⚙ 设置"
+
+msgid "Search: {query}"
+msgstr "搜索：{query}"
+
+msgid "Select an item"
+msgstr "选择一个项目"
+
+msgid "Found in"
+msgstr "所在位置"
+
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "“{display}”提供了 Shuffle 从未见过的服务器密钥。请从边栏连接该服务器以进行核对。"
+
+msgid "{label}\nAndroid phone (MTP) on USB"
+msgstr "{label}\n通过 USB 连接的 Android 手机（MTP）"
+
+msgid "Eject “{label}”"
+msgstr "推出“{label}”"
+
+msgid "unknown error"
+msgstr "未知错误"
+
+msgid "Click to copy path"
+msgstr "点按以拷贝路径"
+
+msgid "Copied"
+msgstr "已拷贝"
+
+msgid "Actions for this folder…"
+msgstr "此文件夹的操作…"
+
+msgid "Still running: {one}. Quitting stops it part-way."
+msgstr "仍在进行：{one}。退出会使其中途停止。"
+
+msgid "Still running: {first} and {count} more. Quitting stops them part-way."
+msgstr "仍在进行：{first}，以及另外 {count} 项。退出会使它们中途停止。"
+
+msgid "Your changes to “{one}” haven’t been sent to the server yet."
+msgstr "你对“{one}”的更改尚未发送到服务器。"
+
+msgid "Your changes to {count} server files haven’t been sent yet."
+msgstr "你对 {count} 个服务器文件的更改尚未发送。"
+
+msgid "the disk “{disk}” isn’t connected."
+msgstr "磁盘“{disk}”未连接。"
+
+msgid "this folder can’t be found. It may have been moved or deleted."
+msgstr "找不到此文件夹。它可能已被移动或删除。"
+
+msgid "macOS isn’t letting Shuffle open this folder. Allow it in System Settings › Privacy & Security › Files & Folders, then reopen Shuffle."
+msgstr "macOS 不允许 Shuffle 打开此文件夹。请在“系统设置”›“隐私与安全性”›“文件与文件夹”中允许，然后重新打开 Shuffle。"
+
+msgid "you don’t have permission to see what’s in this folder."
+msgstr "你没有权限查看此文件夹中的内容。"
+
+msgid "this folder can’t be read: {err}"
+msgstr "无法读取此文件夹：{err}"
+
+msgid "Name can't be empty"
+msgstr "名称不能为空"
+
+msgid "Names can’t contain “/” or “:”"
+msgstr "名称不能包含“/”或“:”"
+
+msgid "Name already taken"
+msgstr "名称已被使用"
+
+msgid "a folder cannot be copied into itself or its own descendant"
+msgstr "文件夹不能拷贝到其自身或其子文件夹中"
+
+msgid "Directory"
+msgstr "文件夹"
+
+msgid "Microsoft Excel"
+msgstr "Microsoft Excel"
+
+msgid "Microsoft Word"
+msgstr "Microsoft Word"
+
+msgid "Microsoft PowerPoint"
+msgstr "Microsoft PowerPoint"
+
+msgid "PDF Document"
+msgstr "PDF 文稿"
+
+msgid "Text Document"
+msgstr "文本文稿"
+
+msgid "CSV File"
+msgstr "CSV 文件"
+
+msgid "DWG File"
+msgstr "DWG 文件"
+
+msgid "DXF File"
+msgstr "DXF 文件"
+
+msgid "JPEG Image"
+msgstr "JPEG 图像"
+
+msgid "{format} Image"
+msgstr "{format} 图像"
+
+msgid "{format} Video"
+msgstr "{format} 视频"
+
+msgid "{format} Audio"
+msgstr "{format} 音频"
+
+msgid "{format} Archive"
+msgstr "{format} 归档"
+
+msgid "Source Code"
+msgstr "源代码"
+
+msgid "Application"
+msgstr "应用程序"
+
+msgid "{format} File"
+msgstr "{format} 文件"
+
+msgid "Document"
+msgstr "文稿"
+
+msgid "THIS MAC"
+msgstr "这台 Mac"
+
+msgid "{errors} (stopped there, {items} not tried)"
+msgstr "{errors}（在此停止，{items}未处理）"
+
+msgid "; and {count} more"
+msgstr "；以及另外 {count} 项"
+
+msgid "{n} of {count} items failed: {errors}{more}"
+msgstr "{count} 个项目中有 {n} 个失败：{errors}{more}"
+
+msgid "Grayscale"
+msgstr "灰度"
+
+msgid "Grayscale + Alpha"
+msgstr "灰度 + Alpha"
+
+msgid "RGB + Alpha"
+msgstr "RGB + Alpha"
+
+msgid "Not signed"
+msgstr "未签名"
+
+msgid "%b %e, %Y %l:%M %p"
+msgstr "%Y/%-m/%-d %H:%M"
+
+msgid "macOS keeps the top level of the system disk read-only."
+msgstr "macOS 将系统磁盘的顶层保持为只读。"
+
+msgid "the disk is read-only."
+msgstr "磁盘为只读。"
+
+msgid "you don’t have permission to write there."
+msgstr "你没有权限写入该位置。"
+
+msgid "Couldn’t create a folder in “{name}”: {reason}"
+msgstr "无法在“{name}”中创建文件夹：{reason}"
+
+msgid "Couldn’t create a file in “{name}”: {reason}"
+msgstr "无法在“{name}”中创建文件：{reason}"
+
+msgid "“{name}” already exists there."
+msgstr "该位置已存在“{name}”。"
+
+msgid "you don’t have permission to change its folder."
+msgstr "你没有权限更改其所在的文件夹。"
+
+msgid "Couldn’t rename “{name}”: {reason}"
+msgstr "无法重新命名“{name}”：{reason}"
+
+msgid "About Shuffle"
+msgstr "关于 Shuffle"
+
+msgid "Settings…"
+msgstr "设置…"
+
+msgid "Quit Shuffle"
+msgstr "退出 Shuffle"
+
+msgid "File"
+msgstr "文件"
+
+msgid "View"
+msgstr "显示"
+
+msgid "Hide/Show Sidebar"
+msgstr "隐藏/显示边栏"
+
+msgid "Search…"
+msgstr "搜索…"
+
+msgid "Go"
+msgstr "前往"
+
+msgid "Back"
+msgstr "返回"
+
+msgid "Forward"
+msgstr "前进"
+
+msgid "Home"
+msgstr "个人"
+
+msgid "Applications"
+msgstr "应用程序"
+
+msgid "Computer"
+msgstr "电脑"
+
+msgid "Quit Shuffle?"
+msgstr "要退出 Shuffle 吗？"
+
+msgid "Keep Working"
+msgstr "暂不退出"
+
+msgid "Quit Anyway"
+msgstr "仍要退出"
+
+msgid "this version of macOS doesn’t let apps replace Finder for folders. Open With and dropping folders on Shuffle’s Dock icon still work."
+msgstr "此版本的 macOS 不允许应用替代访达来打开文件夹。“打开方式”以及将文件夹拖到程序坞中的 Shuffle 图标上仍可使用。"
+
+msgid "macOS refused the change (error {status})"
+msgstr "macOS 拒绝了此更改（错误 {status}）"
+
+msgid "timed out talking to the cloud provider"
+msgstr "与云服务提供商通信超时"
+
+msgid "Also ⌦ (forward delete, fn⌫)"
+msgstr "也可使用 ⌦（向前删除，fn⌫）"
+
+msgid "Also ⌫"
+msgstr "也可使用 ⌫"
+
+msgid "Command palette"
+msgstr "命令面板"
+
+msgid "Search (opens / closes the palette)"
+msgstr "搜索（打开/关闭面板）"
+
+msgid "New tab"
+msgstr "新建标签页"
+
+msgid "Close tab"
+msgstr "关闭标签页"
+
+msgid "Filter current folder"
+msgstr "过滤当前文件夹"
+
+msgid "Select all"
+msgstr "全选"
+
+msgid "New file"
+msgstr "新建文件"
+
+msgid "New folder"
+msgstr "新建文件夹"
+
+msgid "Make alias"
+msgstr "制作替身"
+
+msgid "Make symlink (in the other pane when split)"
+msgstr "创建符号链接（分屏时在另一窗格中创建）"
+
+msgid "Refresh (syncs cloud folders)"
+msgstr "刷新（同时同步云端文件夹）"
+
+msgid "Switch split pane"
+msgstr "切换分屏窗格"
+
+msgid "Flat view: files in all subfolders on / off"
+msgstr "扁平视图：显示/隐藏所有子文件夹中的文件"
+
+msgid "Rename selected items…"
+msgstr "重新命名所选项目…"
+
+msgid "Undo last file operation"
+msgstr "撤销上次文件操作"
+
+msgid "Redo"
+msgstr "重做"
+
+msgid "Show / hide hidden files"
+msgstr "显示/隐藏隐藏文件"
+
+msgid "Copy files"
+msgstr "拷贝文件"
+
+msgid "Cut files (paste moves them)"
+msgstr "剪切文件（粘贴时移动）"
+
+msgid "Paste files"
+msgstr "粘贴文件"
+
+msgid "Move pasted files here"
+msgstr "将已拷贝的文件移到这里"
+
+msgid "Delete immediately…"
+msgstr "立即删除…"
+
+msgid "View as List"
+msgstr "显示为列表"
+
+msgid "View as Icons"
+msgstr "显示为图标"
+
+msgid "View as Columns"
+msgstr "显示为分栏"
+
+msgid "View as Gallery"
+msgstr "显示为画廊"
+
+msgid "Go to folder…"
+msgstr "前往文件夹…"
+
+msgid "Go to Home"
+msgstr "前往个人文件夹"
+
+msgid "Go to Desktop"
+msgstr "前往“桌面”"
+
+msgid "Go to Downloads"
+msgstr "前往“下载”"
+
+msgid "Go to Documents"
+msgstr "前往“文稿”"
+
+msgid "Go to Applications"
+msgstr "前往“应用程序”"
+
+msgid "Next tab"
+msgstr "下一个标签页"
+
+msgid "Previous tab"
+msgstr "上一个标签页"
+
+msgid "Keyboard shortcuts"
+msgstr "键盘快捷键"
+
+msgid "Scroll preview up"
+msgstr "向上滚动预览"
+
+msgid "Scroll preview down"
+msgstr "向下滚动预览"
+
+msgid "Zoom preview in"
+msgstr "放大预览"
+
+msgid "Zoom preview out"
+msgstr "缩小预览"
+
+msgid "Zoom preview to fit"
+msgstr "缩放预览以适合窗口"
+
+msgid "Larger interface"
+msgstr "放大界面"
+
+msgid "Smaller interface"
+msgstr "缩小界面"
+
+msgid "Interface to 100%"
+msgstr "将界面恢复为 100%"
+
+msgid "Palette: cursor to start"
+msgstr "面板：光标移到开头"
+
+msgid "Palette: cursor to end"
+msgstr "面板：光标移到末尾"
+
+msgid "Palette: select all"
+msgstr "面板：全选"
+
+msgid "Palette: delete to start"
+msgstr "面板：删除到开头"
+
+msgid "Palette: previous history"
+msgstr "面板：上一条历史记录"
+
+msgid "Palette: next history"
+msgstr "面板：下一条历史记录"
+
+msgid "Space (Quick Look)"
+msgstr "空格键（快速查看）"
+
+msgid "⇧Space (preview pane)"
+msgstr "⇧空格键（预览面板）"
+
+msgid "↩ (rename / open)"
+msgstr "↩（重新命名/打开）"
+
+msgid "⌫ (enclosing folder)"
+msgstr "⌫（上层文件夹）"
+
+msgid "fn⌫ (Move to Trash)"
+msgstr "fn⌫（移到废纸篓）"
+
+msgid "Esc (clear selection)"
+msgstr "Esc（取消选择）"
+
+msgid "Title"
+msgstr "标题"
+
+msgid "Artist"
+msgstr "艺人"
+
+msgid "Album"
+msgstr "专辑"
+
+msgid "Duration"
+msgstr "时长"
+
+msgid "Codecs"
+msgstr "编解码器"
+
+msgid "Bit rate"
+msgstr "比特率"
+
+msgid "Sample rate"
+msgstr "采样率"
+
+msgid "Channels"
+msgstr "声道"
+
+msgid "Mono"
+msgstr "单声道"
+
+msgid "Stereo"
+msgstr "立体声"
+
+msgid "{count} channels"
+msgstr "{count} 个声道"
+
+msgid "Phone"
+msgstr "手机"
+
+msgid "Couldn’t open {name}: {error}. Unlock the phone and choose “File transfer” for USB."
+msgstr "无法打开 {name}：{error}。请解锁手机，并在 USB 选项中选取“文件传输”。"
+
+msgid "Nothing to rename"
+msgstr "没有可重新命名的项目"
+
+msgid "A phone item can only be renamed within its folder"
+msgstr "手机上的项目只能在其所在的文件夹内重新命名"
+
+msgid "Open one of the phone’s storages first"
+msgstr "请先打开手机的某个存储空间"
+
+msgid "“{name}” is already on the phone as a file"
+msgstr "手机上已有名为“{name}”的文件"
+
+msgid "“{name}” is already on the phone"
+msgstr "手机上已有“{name}”"
+
+msgid "Open Shuffle settings"
+msgstr "打开 Shuffle 设置"
+
+msgid "Search results aren't a folder: paste or create files in a real folder"
+msgstr "搜索结果不是文件夹：请在实际的文件夹中粘贴或创建文件"
+
+msgid "Language"
+msgstr "语言"
+
+msgid "Explorer"
+msgstr "文件浏览器"
+
+msgid "Window"
+msgstr "窗口"
+
+msgid "Inspector"
+msgstr "检查器"
+
+msgid "Command Palette"
+msgstr "命令面板"
+
+msgid "Sidebar"
+msgstr "边栏"
+
+msgid "Connections"
+msgstr "连接"
+
+msgid "Script Actions"
+msgstr "脚本操作"
+
+msgid "Software Update"
+msgstr "软件更新"
+
+msgid "Developer"
+msgstr "开发者"
+
+msgid "Theme"
+msgstr "主题"
+
+msgid "Interface Size"
+msgstr "界面大小"
+
+msgid "Colors"
+msgstr "颜色"
+
+msgid "Menu"
+msgstr "菜单"
+
+msgid "App Icon"
+msgstr "应用图标"
+
+msgid "Icon Pack"
+msgstr "图标包"
+
+msgid "Remember window size"
+msgstr "记住窗口大小"
+
+msgid "Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below."
+msgstr "以上次退出 Shuffle 时的窗口大小打开。关闭后，将始终以下方设定的大小打开。"
+
+msgid "Width"
+msgstr "宽度"
+
+msgid "Window width when Shuffle opens, in points."
+msgstr "Shuffle 打开时的窗口宽度，以点为单位。"
+
+msgid "Height"
+msgstr "高度"
+
+msgid "Window height when Shuffle opens, in points."
+msgstr "Shuffle 打开时的窗口高度，以点为单位。"
+
+msgid "Use current size"
+msgstr "使用当前大小"
+
+msgid "Resize the window the way you like it, then click to open at that size ({width} × {height} now)."
+msgstr "将窗口调整到你喜欢的大小，然后点按，以后便以该大小打开（当前为 {width} × {height}）。"
+
+msgid "Search settings"
+msgstr "搜索设置"
+
+msgid "Search settings…"
+msgstr "搜索设置…"
+
+msgid "No matching settings"
+msgstr "没有匹配的设置"
+
+msgid "General"
+msgstr "通用"
+
+msgid "Keybinds"
+msgstr "快捷键"
+
+msgid "Customization"
+msgstr "自定义"
+
+msgid "Beta"
+msgstr "测试版"
+
+msgid "Same as macOS"
+msgstr "与 macOS 相同"
+
+msgid "Suggest a Correction"
+msgstr "建议更正"
+
+msgid "Show {label} in Favorites"
+msgstr "在个人收藏中显示“{label}”"
+
+msgid "Search window opacity"
+msgstr "搜索窗口不透明度"
+
+msgid "How opaque the Cmd+P search window is. Click the number to type a value (20–100). Lower lets the explorer show through."
+msgstr "Cmd+P 搜索窗口的不透明程度。点按数字可键入数值（20–100）。数值越低，越能透出后面的文件浏览器。"
+
+msgid "Interface size"
+msgstr "界面大小"
+
+msgid "{min}–{max}%. Also ⌃⌘= / ⌃⌘− / ⌃⌘0 (rebindable under Shortcuts)."
+msgstr "{min}–{max}%。也可使用 ⌃⌘= / ⌃⌘− / ⌃⌘0（可在“快捷键”中更改）。"
+
+msgid "Reset"
+msgstr "还原"
+
+msgid "Scripts folder"
+msgstr "脚本文件夹"
+
+msgid "Scripts loaded: {count}. The README there explains the format."
+msgstr "已载入脚本：{count} 个。文件夹中的 README 说明了脚本格式。"
+
+msgid "Open Scripts Folder"
+msgstr "打开脚本文件夹"
+
+msgid "On: connect using your existing SSH keys, ~/.ssh/config aliases, and known_hosts — nothing is stored in the app. Off: use the private-key path you set per server."
+msgstr "打开：使用现有的 SSH 密钥、~/.ssh/config 别名和 known_hosts 连接，应用中不会存储任何信息。关闭：使用你为每台服务器设定的私钥路径。"
+
+msgid "Show ~/.ssh/config hosts in the sidebar"
+msgstr "在边栏中显示 ~/.ssh/config 中的主机"
+
+msgid "Every Host alias in your SSH config (and the files it includes) appears under Servers, ready to click. Wildcard patterns are left out."
+msgstr "SSH 配置（及其引用的文件）中的每个 Host 别名都会显示在“服务器”下方，点按即可连接。通配符模式不会显示。"
+
+msgid "Built-in SSH engine"
+msgstr "内建 SSH 引擎"
+
+msgid "One fast connection per server with transfer progress, pause and resume, automatic reconnect, and a prompt before trusting a new server. It still follows your ~/.ssh/config. Off: use the ssh and sftp commands instead."
+msgstr "每台服务器使用一个快速连接，支持传输进度、暂停和继续、自动重新连接，并在信任新服务器前询问。仍会遵循你的 ~/.ssh/config。关闭：改用 ssh 和 sftp 命令。"
+
+msgid "No saved servers yet. Add one from the sidebar: Connect to Server… then enter sftp://user@host (or an ~/.ssh alias)."
+msgstr "尚无已存储的服务器。若要添加，请在边栏中点按“连接服务器…”，然后输入 sftp://user@host（或 ~/.ssh 别名）。"
+
+msgid "How the explorer behaves and what the side panels show."
+msgstr "文件浏览器的行为以及侧边面板显示的内容。"
+
+msgid "Shuffle follows your Mac unless you pick one here."
+msgstr "Shuffle 会跟随 Mac 的语言，除非你在此处另选一种。"
+
+msgid "Navigation and the file list."
+msgstr "导航和文件列表。"
+
+msgid "Open Settings in a tab"
+msgstr "在标签页中打开设置"
+
+msgid "Show Settings as a tab in the main window (⌘, switches to it if it's already open) instead of a separate window."
+msgstr "在主窗口的标签页中显示设置（如果已打开，按 ⌘, 会切换到该标签页），而不是使用单独的窗口。"
+
+msgid "Show “..” (up one level)"
+msgstr "显示“..”（上一级文件夹）"
+
+msgid "Show the leading “..” entry in list view that navigates to the parent folder."
+msgstr "在列表视图顶部显示用于前往上层文件夹的“..”条目。"
+
+msgid "Double-click to open folders"
+msgstr "连按以打开文件夹"
+
+msgid "A single click only selects a folder; double-click opens it, like Finder. Off by default (a single click opens)."
+msgstr "点按仅选择文件夹，连按才会打开，与访达相同。默认关闭（点按即可打开）。"
+
+msgid "Return opens items"
+msgstr "按 Return 键打开项目"
+
+msgid "Return enters the selected folder or opens the selected file. Off by default: Return renames, like Finder (F2 always renames)."
+msgstr "按 Return 键进入所选文件夹或打开所选文件。默认关闭：Return 键用于重新命名，与访达相同（F2 始终用于重新命名）。"
+
+msgid "Open folders in Shuffle"
+msgstr "在 Shuffle 中打开文件夹"
+
+msgid "Make Shuffle the default app for folders, so “open .” in Terminal and folders opened from other apps show up here instead of Finder. Finder itself keeps working. Turn off to hand folders back to Finder."
+msgstr "将 Shuffle 设为文件夹的默认应用，这样终端中的“open .”以及从其他应用打开的文件夹会显示在这里，而不是访达中。访达本身仍可正常使用。关闭后，文件夹将重新由访达打开。"
+
+msgid "⚠ Couldn’t change the default folder app: {error}"
+msgstr "⚠ 无法更改文件夹的默认应用：{error}"
+
+msgid "Filter button"
+msgstr "过滤按钮"
+
+msgid "Show the always-on “Filter” button in the bottom-right corner. Pressing / still opens the filter either way."
+msgstr "在右下角始终显示“过滤”按钮。无论是否显示，按 / 键都可打开过滤栏。"
+
+msgid "Terminal mode"
+msgstr "终端模式"
+
+msgid "Show a command input at the bottom to move through the explorer like a terminal (with path/command autocomplete)."
+msgstr "在底部显示命令输入栏，像使用终端一样浏览文件（支持自动补全路径和命令）。"
+
+msgid "Terminal history"
+msgstr "终端历史记录"
+
+msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
+msgstr "在输入栏上方显示键入过的命令及其输出，可向上滚动查看（关闭时仅显示输入栏）。"
+
+msgid "The size Shuffle opens at."
+msgstr "Shuffle 打开时的窗口大小。"
+
+msgid "The side panel shown when you click a file."
+msgstr "点按文件时显示的侧边面板。"
+
+msgid "Preview"
+msgstr "预览"
+
+msgid "Click a file once to preview it (images, PDFs, documents, …) in the inspector panel."
+msgstr "点按一次文件，即可在检查器面板中预览（图像、PDF、文稿等）。"
+
+msgid "Preview page controls"
+msgstr "预览翻页控制"
+
+msgid "Show ‹ › arrows under multi-page PDF previews to flip through the pages without opening the file."
+msgstr "在多页 PDF 预览下方显示 ‹ › 箭头，无需打开文件即可翻页。"
+
+msgid "Click a file once to see its details (kind, size, dates, dimensions, color space, and more) in the inspector panel."
+msgstr "点按一次文件，即可在检查器面板中查看其详细信息（种类、大小、日期、尺寸、颜色空间等）。"
+
+msgid "The Cmd+P search and actions."
+msgstr "Cmd+P 搜索与操作。"
+
+msgid "Command palette history"
+msgstr "命令面板历史记录"
+
+msgid "Give Cmd+P its own query history: press Up/Down in the palette to cycle through your previous searches."
+msgstr "为 Cmd+P 单独保留搜索历史记录：在面板中按上/下箭头键可浏览之前的搜索。"
+
+msgid "Sidebar groups"
+msgstr "边栏分组"
+
+msgid "Create custom groups of files/folders in the sidebar. Right-click the sidebar to make a group, then right-click any item to add it."
+msgstr "在边栏中创建自定义的文件/文件夹分组。右键点按边栏可新建分组，然后右键点按任意项目即可添加。"
+
+msgid "Explorer folder tree"
+msgstr "文件夹导航树"
+
+msgid "Turn the sidebar into a navigation tree like Windows Explorer: every folder gets a ▸ to expand its subfolders in place, and a This Mac section adds your home folder and disk, with the open folder revealed automatically."
+msgstr "将边栏变为类似 Windows 资源管理器的导航树：每个文件夹都带有 ▸，可就地展开子文件夹；另有“这台 Mac”部分，包含个人文件夹和磁盘，并自动定位到当前打开的文件夹。"
+
+msgid "Waterfall folder tree"
+msgstr "瀑布树"
+
+msgid "Show an expandable tree of the current folder's subfolders at the bottom of the sidebar. Click a triangle to drill in, click a name to open it in the pane."
+msgstr "在边栏底部以可展开的树状结构显示当前文件夹的子文件夹。点按三角形可逐级展开，点按名称可在窗格中打开。"
+
+msgid "Recent folders"
+msgstr "最近使用的文件夹"
+
+msgid "How many recently-visited folders to show in the sidebar (0 hides the Recents section)."
+msgstr "边栏中显示的最近使用的文件夹数量（设为 0 将隐藏“最近使用”部分）。"
+
+msgid "Off"
+msgstr "关闭"
+
+msgid "SFTP servers — browse remote hosts over SSH from the sidebar."
+msgstr "SFTP 服务器：从边栏通过 SSH 浏览远程主机。"
+
+msgid "Run your own shell scripts from the right-click menu."
+msgstr "从右键菜单运行你自己的 shell 脚本。"
+
+msgid "Run script actions"
+msgstr "运行脚本操作"
+
+msgid "Show your own shell scripts (from the Scripts folder) in the right-click menu for matching files, and run them with the selected paths. Only scripts you put there run — treat it like your ~/bin."
+msgstr "在匹配文件的右键菜单中显示你自己的 shell 脚本（来自脚本文件夹），并将所选路径传给脚本运行。只有你放入该文件夹的脚本才会运行，请像对待 ~/bin 一样管理它。"
+
+msgid "Diagnostics for checking performance."
+msgstr "用于检查性能的诊断工具。"
+
+msgid "Frame rate meter"
+msgstr "帧率显示"
+
+msgid "Show a live FPS readout in the top-right of the explorer window. Forces continuous redraws to measure them, so it uses some CPU while on — meant for checking smoothness, not everyday use."
+msgstr "在文件浏览器窗口右上角实时显示 FPS。为了测量帧率，界面会持续重绘，因此打开时会占用一些 CPU。适合检查流畅度，不建议日常使用。"
+
+msgid "Reset General to Default"
+msgstr "将“通用”还原为默认设置"
+
+msgid "Checking…"
+msgstr "正在检查…"
+
+msgid "You’re up to date."
+msgstr "已是最新版本。"
+
+msgid "{v} is available."
+msgstr "{v} 现已可用。"
+
+msgid "Couldn’t reach GitHub — try again."
+msgstr "无法连接 GitHub，请重试。"
+
+msgid "Installing {v}… the app will relaunch."
+msgstr "正在安装 {v}… 应用将重新启动。"
+
+msgid "Check for Updates"
+msgstr "检查更新"
+
+msgid "Check Again"
+msgstr "再次检查"
+
+msgid "Try Again"
+msgstr "重试"
+
+msgid "Install & Relaunch"
+msgstr "安装并重新启动"
+
+msgid "Version {version} ({build})"
+msgstr "版本 {version} ({build})"
+
+msgid "Check GitHub for a newer release and install it in place — the app swaps itself and relaunches."
+msgstr "在 GitHub 上检查新版本并直接安装：应用会自行替换并重新启动。"
+
+msgid "built-in {key}"
+msgstr "内建快捷键 {key}"
+
+msgid "Also used by {actions} — only one will run"
+msgstr "也用于：{actions}。只有一个会生效"
+
+msgid "Press keys… (⌫ clear, esc cancel)"
+msgstr "请按下按键…（⌫ 清除，Esc 取消）"
+
+msgid "Unbound"
+msgstr "未设定"
+
+msgid "Click a shortcut, then press the keys. ⌫ clears it; Esc cancels."
+msgstr "点按快捷键，然后按下按键。⌫ 可清除，Esc 可取消。"
+
+msgid "⚠ {clashing} shortcuts conflict — marked in red below. Rebind or clear one of each pair."
+msgstr "⚠ {clashing} 个快捷键有冲突，已在下方标为红色。请更改或清除每组冲突中的一个。"
+
+msgid "Shortcuts"
+msgstr "快捷键"
+
+msgid "Reset Shortcuts to Default"
+msgstr "将快捷键还原为默认设置"
+
+msgid "Match macOS appearance"
+msgstr "匹配 macOS 外观"
+
+msgid "Switch between a light and a dark preset when macOS does. Click a preset to use it for its mode. Light: {light}, Dark: {dark}."
+msgstr "随 macOS 在浅色和深色预置之间切换。点按预置，即可将其用于对应的模式。浅色：{light}，深色：{dark}。"
+
+msgid "Light mode"
+msgstr "浅色模式"
+
+msgid "Dark mode"
+msgstr "深色模式"
+
+msgid "Live preview of the right-click menu."
+msgstr "右键菜单的实时预览。"
+
+msgid "Pick a color below or upload an image (PNG or JPG; square looks best)."
+msgstr "在下方选择颜色，或上传图像（PNG 或 JPG，正方形效果最佳）。"
+
+msgid "Upload Background…"
+msgstr "上传背景…"
+
+msgid "Choose Background Image"
+msgstr "选取背景图像"
+
+msgid "Current pack: {name}"
+msgstr "当前图标包：{name}"
+
+msgid "Using macOS icons"
+msgstr "正在使用 macOS 图标"
+
+msgid "Choose Folder…"
+msgstr "选取文件夹…"
+
+msgid "Choose Icon Pack"
+msgstr "选取图标包"
+
+msgid "Use macOS icons"
+msgstr "使用 macOS 图标"
+
+msgid "A folder of images named folder.png, file.png, and per-extension (e.g. pdf.png, png.png). PNG with transparency works best."
+msgstr "一个包含图像的文件夹，图像命名为 folder.png、file.png，或以扩展名命名（例如 pdf.png、png.png）。带透明背景的 PNG 效果最佳。"
+
+msgid "Make Shuffle yours — palette, menus, and app icon."
+msgstr "打造你自己的 Shuffle：配色、菜单和应用图标。"
+
+msgid "Pick a starting palette, then fine-tune the colors below."
+msgstr "先选择一套配色，再在下方微调颜色。"
+
+msgid "Make everything smaller or larger: text, rows, icons, and spacing."
+msgstr "将文本、行、图标和间距整体放大或缩小。"
+
+msgid "Core interface colors. Type a hex value or pick from the swatches."
+msgstr "界面的核心颜色。键入十六进制值，或从色板中选择。"
+
+msgid "Background"
+msgstr "背景"
+
+msgid "The main window and file list."
+msgstr "主窗口和文件列表。"
+
+msgid "Primary text throughout the app."
+msgstr "整个应用的主要文本颜色。"
+
+msgid "Mouseover"
+msgstr "指针悬停"
+
+msgid "The highlight behind hovered rows and buttons."
+msgstr "指针悬停在行和按钮上时的高亮颜色。"
+
+msgid "The right-click / dropdown menu appearance."
+msgstr "右键菜单和下拉菜单的外观。"
+
+msgid "Menu color"
+msgstr "菜单颜色"
+
+msgid "The menu background."
+msgstr "菜单的背景。"
+
+msgid "Letter color"
+msgstr "文字颜色"
+
+msgid "The menu text."
+msgstr "菜单中的文字。"
+
+msgid "Opacity"
+msgstr "不透明度"
+
+msgid "Menu background opacity (lower is more see-through)."
+msgstr "菜单背景的不透明度（数值越低越透明）。"
+
+msgid "Text size"
+msgstr "文字大小"
+
+msgid "Menu font size in pixels."
+msgstr "菜单的字体大小，以像素为单位。"
+
+msgid "The Dock and Finder icon."
+msgstr "程序坞和访达中的图标。"
+
+msgid "Replace macOS file icons with your own image set."
+msgstr "用你自己的一套图像替换 macOS 文件图标。"
+
+msgid "Reset Customization to Default"
+msgstr "将“自定义”还原为默认设置"
+
+msgid "This translation was made with AI and hasn't been checked by a native speaker yet."
+msgstr "此翻译由 AI 完成，尚未经母语者检查。"
+
+msgid "The developer is still learning Chinese."
+msgstr "开发者还在学习中文。"
+
+msgid "Corrections are welcome and encouraged!"
+msgstr "欢迎并鼓励大家提出更正！"
+
+msgid "Saved servers"
+msgstr "已存储的服务器"
+
+msgid "Check for updates"
+msgstr "检查更新"
+
+msgid "Theme presets"
+msgstr "主题预置"
+
+msgid "App icon"
+msgstr "应用图标"
+
+msgid "Icon pack"
+msgstr "图标包"
+
+msgid "Documents"
+msgstr "文稿"
+
+msgid "Downloads"
+msgstr "下载"
+
+msgid "An item with that name already exists."
+msgstr "已存在同名项目。"
+
+msgid "The downloaded file is gone."
+msgstr "下载的文件已不存在。"
+
+msgid "No saved password — edit the server to set it."
+msgstr "没有已存储的密码，请编辑服务器进行设定。"
+
+msgid "helper unavailable"
+msgstr "辅助程序不可用"
+
+msgid "couldn't launch expect: {error}"
+msgstr "无法启动 expect：{error}"
+
+msgid "Authentication failed — check the username and password."
+msgstr "认证失败，请检查用户名和密码。"
+
+msgid "Host not found."
+msgstr "找不到主机。"
+
+msgid "Connection timed out."
+msgstr "连接超时。"
+
+msgid "Couldn't connect to the server."
+msgstr "无法连接到服务器。"
+
+msgid "“{name}” has a line break in its name, which SFTP can't handle. Rename it first."
+msgstr "“{name}”的名称中含有换行符，SFTP 无法处理。请先将其重新命名。"
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {host}"
+msgstr "服务器的身份与存储的身份不一致，因此已拒绝连接（这可能意味着有人正在拦截连接）。如果 {host} 重新安装过系统或更换过密钥，请使用以下命令移除旧密钥：ssh-keygen -R {host}"
+
+msgid "Authentication failed — check the username and your SSH key or password."
+msgstr "认证失败，请检查用户名以及 SSH 密钥或密码。"
+
+msgid "Host “{host}” not found."
+msgstr "找不到主机“{host}”。"
+
+msgid "Connection refused — is SSH running on that port?"
+msgstr "连接被拒绝。SSH 是否在该端口上运行？"
+
+msgid "The connection was lost. Try again."
+msgstr "连接已断开。请重试。"
+
+msgid "couldn't launch ssh: {error}"
+msgstr "无法启动 ssh：{error}"
+
+msgid "command failed"
+msgstr "命令失败"
+
+msgid "couldn't launch sftp: {error}"
+msgstr "无法启动 sftp：{error}"
+
+msgid "connection failed"
+msgstr "连接失败"
+
+msgid "“{name}” ({reason})"
+msgstr "“{name}”（{reason}）"
+
+msgid "a broken link"
+msgstr "失效的链接"
+
+msgid "a link to a folder"
+msgstr "指向文件夹的链接"
+
+msgid "not a file"
+msgstr "不是文件"
+
+msgid "Couldn't read “{name}”: {error}"
+msgstr "无法读取“{name}”：{error}"
+
+msgid " and {count} more"
+msgstr " 以及另外 {count} 项"
+
+msgid "{items} not uploaded: {names}{more}"
+msgstr "{items}未上传：{names}{more}"
+
+msgid "There's a folder with that name."
+msgstr "已存在同名文件夹。"
+
+msgid "The uploaded file is gone."
+msgstr "上传的文件已不存在。"
+
+msgid "Refusing to delete that path."
+msgstr "已拒绝删除该路径。"
+
+msgid "Folder is nested too deeply to delete over SFTP."
+msgstr "文件夹嵌套过深，无法通过 SFTP 删除。"
+
+msgid "No such file or folder."
+msgstr "没有此文件或文件夹。"
+
+msgid "Permission denied."
+msgstr "没有权限。"
+
+msgid "The server refused the operation."
+msgstr "服务器拒绝了此操作。"
+
+msgid "The server doesn't support that operation."
+msgstr "服务器不支持此操作。"
+
+msgid "The connection was lost ({other})."
+msgstr "连接已断开（{other}）。"
+
+msgid "couldn't run ssh: {error}"
+msgstr "无法运行 ssh：{error}"
+
+msgid "Invalid SSH configuration."
+msgstr "SSH 配置无效。"
+
+msgid "couldn't start the proxy for this host: {error}"
+msgstr "无法启动此主机的代理：{error}"
+
+msgid "The network or host is unreachable."
+msgstr "无法访问网络或主机。"
+
+msgid "Couldn't connect: {error}"
+msgstr "无法连接：{error}"
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {known_name}"
+msgstr "服务器的身份与存储的身份不一致，因此已拒绝连接（这可能意味着有人正在拦截连接）。如果 {host} 重新安装过系统或更换过密钥，请使用以下命令移除旧密钥：ssh-keygen -R {known_name}"
+
+msgid "{host} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes)."
+msgstr "{host} 不在你的 known_hosts 中，而你的 SSH 配置要求必须存在（StrictHostKeyChecking yes）。"
+
+msgid "Couldn't connect through the proxy/jump host: {error}"
+msgstr "无法通过代理/跳板主机连接：{error}"
+
+msgid "Couldn't open a session: {error}"
+msgstr "无法打开会话：{error}"
+
+msgid "The server has no SFTP service: {error}"
+msgstr "服务器没有 SFTP 服务：{error}"
+
+msgid "Couldn't start SFTP: {error}"
+msgstr "无法启动 SFTP：{error}"
+
+msgid "The connection closed during sign-in."
+msgstr "连接在登录过程中关闭。"
+
+msgid "internal error"
+msgstr "内部错误"
+
+msgid "The connection was lost."
+msgstr "连接已断开。"
+
+msgid "The server couldn't transfer the file (is its disk full?)."
+msgstr "服务器无法传输文件（磁盘是否已满？）。"
+
+msgid "Too many levels of symbolic links."
+msgstr "符号链接层级过多。"
+
+msgid " The previous version is on the server as “{aside}”."
+msgstr " 先前的版本以“{aside}”为名保留在服务器上。"
+
+msgid "“{query}” in {folder}"
+msgstr "“{query}”（{folder}）"
+
+msgid "Rename of “{name}”"
+msgstr "重新命名“{name}”"
+
+msgid "Rename of {items}"
+msgstr "重新命名 {items}"
+
+msgid "Move to Trash of {items}"
+msgstr "将 {items}移到废纸篓"
+
+msgid "New “{name}”"
+msgstr "新建“{name}”"
+
+msgid "New {items}"
+msgstr "新建 {items}"
+
+msgid "Partial move"
+msgstr "部分移动"
+
+msgid "1 item"
+msgstr "1 个项目"
+
+msgid "{count} items"
+msgstr "{count} 个项目"
+
+msgid "{name} copy"
+msgstr "{name}_副本"
+
+msgid "Moved {items}"
+msgstr "已移动 {items}"
+
+msgid "{items}, {free} available of {size}"
+msgstr "{items}，{free} 可用，共 {size}"
+
+msgid "the item already there couldn't be moved to the Trash, so it was left in place"
+msgstr "已有的项目无法移到废纸篓，因此保留在原处"
+
+msgid "{error}; the item it was to replace is in the Trash"
+msgstr "{error}；原本要被替换的项目在废纸篓中"
+
+msgid "Couldn't inspect “{name}”: {error}"
+msgstr "无法检查“{name}”：{error}"
+
+msgid "Couldn't remove “{name}”: {error}"
+msgstr "无法移除“{name}”：{error}"
+
+msgid "“{name}” already exists there"
+msgstr "该位置已存在“{name}”"
+
+msgid "Couldn't move “{name}”: {error}"
+msgstr "无法移动“{name}”：{error}"
+
+msgid "Couldn't copy “{name}”: {error}"
+msgstr "无法拷贝“{name}”：{error}"
+
+msgid "Couldn't copy “{name}”"
+msgstr "无法拷贝“{name}”"
+
+msgid "“{name}” is locked, so it wasn't moved"
+msgstr "“{name}”已锁定，因此未移动"
+
+msgid "Couldn't flush “{name}” to disk ({error}); kept the original"
+msgstr "无法将“{name}”写入磁盘（{error}）；已保留原件"
+
+msgid "Move copied “{name}”, but source cleanup was incomplete: {error} ({count} errors)"
+msgstr "移动时已拷贝“{name}”，但未能完全移除原件：{error}（{count} 个错误）"
+
+msgid "; sources changed during the move and were kept"
+msgstr "；原件在移动过程中有更改，因此已保留"
+
+msgid "“{name}” changed during the move; kept the original"
+msgstr "“{name}”在移动过程中有更改；已保留原件"
+
+msgid "{error} (and {count} more)"
+msgstr "{error}（以及另外 {count} 个问题）"
+
+msgid "Undo/redo cancelled; completed steps remain reversible"
+msgstr "撤销/重做已取消；已完成的步骤仍可还原"
+
+msgid "“{name}” changed or couldn't be read; left in place"
+msgstr "“{name}”有更改或无法读取；已保留在原处"
+
+msgid "Couldn't restore item; kept the complete copy"
+msgstr "无法恢复项目；已保留完整副本"
+
+msgid "Couldn't undo “{label}”: changed, missing, or couldn't move to Trash"
+msgstr "无法撤销“{label}”：项目有更改、缺失，或无法移到废纸篓"
+
+msgid "couldn't download the update"
+msgstr "无法下载更新"
+
+msgid "couldn't mount the update"
+msgstr "无法装载更新"
+
+msgid "couldn't find the mounted volume"
+msgstr "找不到已装载的宗卷"
+
+msgid "the update didn't contain Shuffle.app"
+msgstr "更新中不包含 Shuffle.app"
+
+msgid "the update's signature was invalid"
+msgstr "更新的签名无效"
+
+msgid "the update wasn't notarized by Apple"
+msgstr "更新未经 Apple 公证"
+
+msgid "the update was signed by an unexpected developer"
+msgstr "更新由非预期的开发者签名"

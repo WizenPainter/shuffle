@@ -106,6 +106,12 @@ to propose something.
 
 Early but usable, under active development. Contributions and ideas welcome.
 
+## Languages
+
+English, 简体中文, Español, Français, Deutsch, 日本語 and Português (Brasil).
+Everything but English is a **beta made with AI**: if something reads wrong,
+[corrections are welcome and encouraged](lang/README.md).
+
 ## License
 
 [MIT](LICENSE) © Jaime Guzman

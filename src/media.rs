@@ -91,31 +91,31 @@ fn media_details(path: &Path) -> Vec<(String, String)> {
             out.push((label.to_string(), v));
         }
     };
-    push("Title", vals.get("kMDItemTitle").cloned());
-    push("Artist", vals.get("kMDItemAuthors").cloned());
-    push("Album", vals.get("kMDItemAlbum").cloned());
+    push(tr("Title"), vals.get("kMDItemTitle").cloned());
+    push(tr("Artist"), vals.get("kMDItemAuthors").cloned());
+    push(tr("Album"), vals.get("kMDItemAlbum").cloned());
     push(
-        "Duration",
+        tr("Duration"),
         vals.get("kMDItemDurationSeconds").and_then(|s| s.parse::<f64>().ok()).map(format_duration),
     );
     if let (Some(w), Some(h)) = (vals.get("kMDItemPixelWidth"), vals.get("kMDItemPixelHeight")) {
-        push("Dimensions", Some(format!("{w} × {h}")));
+        push(tr("Dimensions"), Some(format!("{w} × {h}")));
     }
-    push("Codecs", vals.get("kMDItemCodecs").cloned());
+    push(tr("Codecs"), vals.get("kMDItemCodecs").cloned());
     push(
-        "Bit rate",
+        tr("Bit rate"),
         vals.get("kMDItemTotalBitRate").and_then(|s| s.parse::<f64>().ok()).map(|b| format!("{:.0} kbps", b / 1000.0)),
     );
     push(
-        "Sample rate",
+        tr("Sample rate"),
         vals.get("kMDItemAudioSampleRate").and_then(|s| s.parse::<f64>().ok()).map(|r| format!("{:.1} kHz", r / 1000.0)),
     );
     push(
-        "Channels",
+        tr("Channels"),
         vals.get("kMDItemAudioChannelCount").map(|c| match c.as_str() {
-            "1" => "Mono".to_string(),
-            "2" => "Stereo".to_string(),
-            n => format!("{n} channels"),
+            "1" => tr("Mono").to_string(),
+            "2" => tr("Stereo").to_string(),
+            n => trf!("{count} channels", count = n),
         }),
     );
     out

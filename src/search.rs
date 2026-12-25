@@ -425,8 +425,8 @@ pub(crate) fn command_matches(q: &str) -> Vec<PaletteItem> {
         .any(|a| a.starts_with(&ql) || dice(&ql, a) >= 0.6);
     if hit {
         out.push(PaletteItem {
-            title: "Settings".to_string(),
-            subtitle: "Open Shuffle settings".to_string(),
+            title: tr("Settings").to_string(),
+            subtitle: tr("Open Shuffle settings").to_string(),
             action: Action::OpenSettings,
             is_dir: false,
             title_hl: Vec::new(),
@@ -1430,7 +1430,7 @@ const RESULTS_CAP: usize = 2000;
 
 /// The notice when something would be pasted, dropped or created in a
 /// search-results tab, which has no folder of its own.
-pub(crate) const SEARCH_NOT_A_FOLDER: &str = "Search results aren't a folder: paste or create files in a real folder";
+pub(crate) const SEARCH_NOT_A_FOLDER: &str = tn!("Search results aren't a folder: paste or create files in a real folder");
 
 /// All hits for palette query `q`, for a search-results tab: the operator
 /// search for content:/kind:/ext:/size:/date: queries, else the index's fuzzy

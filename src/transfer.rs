@@ -277,14 +277,14 @@ pub(crate) enum UndoStep {
 impl UndoOp {
     pub(crate) fn label(&self) -> String {
         match self {
-            UndoOp::Moved(p) => format!("Move of {}", items_label(p.len())),
-            UndoOp::Renamed(p) if p.len() == 1 => format!("Rename of “{}”", path_label(&p[0].1)),
-            UndoOp::Renamed(p) => format!("Rename of {}", items_label(p.len())),
-            UndoOp::Trashed(p) => format!("Move to Trash of {}", items_label(p.len())),
-            UndoOp::Created(p) if p.len() == 1 => format!("New “{}”", path_label(&p[0])),
-            UndoOp::Created(p) => format!("New {}", items_label(p.len())),
-            UndoOp::Placed(p) => format!("Copy of {}", items_label(p.len())),
-            UndoOp::Steps(_) => "Partial move".into(),
+            UndoOp::Moved(p) => trf!("Move of {items}", items = items_label(p.len())),
+            UndoOp::Renamed(p) if p.len() == 1 => trf!("Rename of “{name}”", name = path_label(&p[0].1)),
+            UndoOp::Renamed(p) => trf!("Rename of {items}", items = items_label(p.len())),
+            UndoOp::Trashed(p) => trf!("Move to Trash of {items}", items = items_label(p.len())),
+            UndoOp::Created(p) if p.len() == 1 => trf!("New “{name}”", name = path_label(&p[0])),
+            UndoOp::Created(p) => trf!("New {items}", items = items_label(p.len())),
+            UndoOp::Placed(p) => trf!("Copy of {items}", items = items_label(p.len())),
+            UndoOp::Steps(_) => tr("Partial move").into(),
         }
     }
 }
@@ -417,15 +417,15 @@ impl PendingPaste {
 
 /// "1 item" / "3 items".
 pub(crate) fn items_label(n: usize) -> String {
-    if n == 1 { "1 item".to_string() } else { format!("{n} items") }
+    if n == 1 { tr("1 item").to_string() } else { trf!("{count} items", count = n) }
 }
 
 /// Finder's name for a copy beside the original: "name copy.ext".
 pub(crate) fn copy_base_name(path: &Path) -> String {
     let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
     match path.extension() {
-        Some(ext) => format!("{stem} copy.{}", ext.to_string_lossy()),
-        None => format!("{stem} copy"),
+        Some(ext) => format!("{}.{}", trf!("{name} copy", name = stem), ext.to_string_lossy()),
+        None => trf!("{name} copy", name = stem),
     }
 }
 
@@ -473,20 +473,19 @@ pub(crate) fn plan_paste(
 
 /// The status-bar badge after a copy/move finished, e.g. "Copied 3 items".
 pub(crate) fn transfer_done_label(kind: TransferKind, count: usize) -> String {
-    let verb = match kind {
-        TransferKind::Copy => "Copied",
-        TransferKind::Move => "Moved",
-    };
-    format!("{verb} {}", items_label(count))
+    match kind {
+        TransferKind::Copy => trf!("Copied {items}", items = items_label(count)),
+        TransferKind::Move => trf!("Moved {items}", items = items_label(count)),
+    }
 }
 
 /// The status-bar text at a drive's root with nothing selected.
 pub(crate) fn volume_status(items: usize, space: VolumeSpace) -> String {
-    format!(
-        "{}, {} available of {}",
-        items_label(items),
-        format_size(false, space.available),
-        format_size(false, space.total)
+    trf!(
+        "{items}, {free} available of {size}",
+        items = items_label(items),
+        free = format_size(false, space.available),
+        size = format_size(false, space.total)
     )
 }
 
@@ -695,7 +694,7 @@ pub(crate) fn publish(
         r => return r,
     }
     let Some(at) = trash_for_undo(dest) else {
-        return Err(std::io::Error::other("the item already there couldn't be moved to the Trash, so it was left in place"));
+        return Err(std::io::Error::other(tr("the item already there couldn't be moved to the Trash, so it was left in place")));
     };
     let known = !at.as_os_str().is_empty();
     let Err(e) = put(dest) else {
@@ -712,7 +711,7 @@ pub(crate) fn publish(
         // Undo can still bring it back.
         replaced.push((dest.to_path_buf(), at));
     }
-    Err(std::io::Error::other(format!("{e}; the item it was to replace is in the Trash")))
+    Err(std::io::Error::other(trf!("{error}; the item it was to replace is in the Trash", error = e)))
 }
 
 /// The `k`-th Finder-style alternative to `name`: "a.txt" → "a 2.txt",
@@ -1285,7 +1284,7 @@ fn delete_moved_sources(manifest: Vec<SrcStamp>) -> SourceCleanup {
             Ok(m) if SrcStamp::of(&s.path, &m) == s => doomed.push(s),
             Ok(_) => result.changed += 1,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => result.removed.push(s.path),
-            Err(e) => result.errors.push(format!("Couldn't inspect “{}”: {e}", path_label(&s.path))),
+            Err(e) => result.errors.push(trf!("Couldn't inspect “{name}”: {error}", name = path_label(&s.path), error = e)),
         }
     }
     doomed.sort_by_key(|s| std::cmp::Reverse(s.path.components().count()));
@@ -1294,17 +1293,22 @@ fn delete_moved_sources(manifest: Vec<SrcStamp>) -> SourceCleanup {
         match if s.is_dir { fs::remove_dir(&s.path) } else { fs::remove_file(&s.path) } {
             Ok(()) => result.removed.push(s.path),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => result.removed.push(s.path),
-            Err(e) => result.errors.push(format!("Couldn't remove “{}”: {e}", path_label(&s.path))),
+            Err(e) => result.errors.push(trf!("Couldn't remove “{name}”: {error}", name = path_label(&s.path), error = e)),
         }
     }
     result
 }
 
-fn place_error(verb: &str, src: &Path, dest: &Path, e: &std::io::Error) -> String {
+fn place_error(moving: bool, src: &Path, dest: &Path, e: &std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::AlreadyExists {
-        format!("“{}” already exists there", path_label(dest))
+        trf!("“{name}” already exists there", name = path_label(dest))
     } else {
-        format!("Couldn't {verb} “{}”: {e}", path_label(src))
+        let name = path_label(src);
+        if moving {
+            trf!("Couldn't move “{name}”: {error}", name = name, error = e)
+        } else {
+            trf!("Couldn't copy “{name}”: {error}", name = name, error = e)
+        }
     }
 }
 
@@ -1321,18 +1325,18 @@ fn transfer_by_copy(
     replaced: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(Placed, Option<String>), Option<String>> {
     let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
-        return Err(Some(format!("Couldn't copy “{}”", path_label(src))));
+        return Err(Some(trf!("Couldn't copy “{name}”", name = path_label(src))));
     };
     if swept.insert(dir.to_path_buf()) {
         sweep_stale_partials(dir);
     }
     // Fast path only — the publish below is what actually guarantees it.
     if policy == ConflictPolicy::Skip && fs::symlink_metadata(dest).is_ok() {
-        return Err(Some(format!("“{}” already exists there", path_label(dest))));
+        return Err(Some(trf!("“{name}” already exists there", name = path_label(dest))));
     }
     // Its original could never be deleted: refuse, as within one volume.
     if kind == TransferKind::Move && is_locked(src) {
-        return Err(Some(format!("“{}” is locked, so it wasn't moved", path_label(src))));
+        return Err(Some(trf!("“{name}” is locked, so it wasn't moved", name = path_label(src))));
     }
     let staged = staged_path(dir, name);
     let manifest = (kind == TransferKind::Move).then(|| Mutex::new(Vec::new()));
@@ -1343,7 +1347,7 @@ fn transfer_by_copy(
             if cx.prog.cancel.load(Ordering::Relaxed) || e.kind() == std::io::ErrorKind::Interrupted {
                 return Err(None);
             }
-            return Err(Some(format!("Couldn't copy “{}”: {e}", path_label(src))));
+            return Err(Some(trf!("Couldn't copy “{name}”: {error}", name = path_label(src), error = e)));
         }
     };
     // macOS won't rename a locked or delete-protected item: lock it after.
@@ -1355,7 +1359,7 @@ fn transfer_by_copy(
         }
         Err(e) => {
             remove_staged(&staged);
-            return Err(Some(place_error("copy", src, dest, &e)));
+            return Err(Some(place_error(false, src, dest, &e)));
         }
     };
     let mut note = None;
@@ -1365,19 +1369,18 @@ fn transfer_by_copy(
         let mut removed = Vec::new();
         // The copy must be on disk before any original goes.
         if let Err(e) = full_barrier(dir) {
-            note = Some(format!("Couldn't flush “{}” to disk ({e}); kept the original", path_label(src)));
+            note = Some(trf!("Couldn't flush “{name}” to disk ({error}); kept the original", name = path_label(src), error = e));
         } else {
             hook_before_delete();
             let cleanup = delete_moved_sources(manifest);
             removed = cleanup.removed;
             if !cleanup.errors.is_empty() {
-                note = Some(format!("Move copied “{}”, but source cleanup was incomplete: {} ({} errors)",
-                    path_label(src), cleanup.errors[0], cleanup.errors.len()));
+                note = Some(trf!("Move copied “{name}”, but source cleanup was incomplete: {error} ({count} errors)", name = path_label(src), error = cleanup.errors[0], count = cleanup.errors.len()));
                 if cleanup.changed > 0 {
-                    note.as_mut().unwrap().push_str("; sources changed during the move and were kept");
+                    note.as_mut().unwrap().push_str(tr("; sources changed during the move and were kept"));
                 }
             } else if cleanup.changed > 0 {
-                note = Some(format!("“{}” changed during the move; kept the original", path_label(src)));
+                note = Some(trf!("“{name}” changed during the move; kept the original", name = path_label(src)));
             }
         }
         if !removed.iter().any(|path| path == src) {
@@ -1431,7 +1434,7 @@ pub(crate) fn run_transfer(
         if let Err(e) = dest.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
             .and_then(|dir| validate_copy_destination(src, dir))
         {
-            notes.push(place_error("transfer", src, dest, &e));
+            notes.push(place_error(kind == TransferKind::Move, src, dest, &e));
             continue;
         }
         // Across volumes nothing may be replaced before the copy is there.
@@ -1446,7 +1449,7 @@ pub(crate) fn run_transfer(
                 }
                 Err(e) if e.raw_os_error() == Some(libc::EXDEV) => {}
                 Err(e) => {
-                    notes.push(place_error("move", src, dest, &e));
+                    notes.push(place_error(true, src, dest, &e));
                     continue;
                 }
             }
@@ -1482,7 +1485,7 @@ pub(crate) fn run_transfer(
     let err = match notes.len() {
         0 => None,
         1 => notes.pop(),
-        n => Some(format!("{} (+{} more)", notes[0], n - 1)),
+        n => Some(trf!("{error} (and {count} more)", error = notes[0], count = n - 1)),
     };
     TransferOutcome { placed, replaced, err }
 }
@@ -1496,12 +1499,12 @@ pub(crate) fn reverse_steps(steps: Vec<UndoStep>, prog: &JobProgress) -> (Vec<Un
     let mut inverse = Vec::new();
     for step in steps {
         if prog.cancel.load(Ordering::Relaxed) {
-            return (inverse, Some("Undo/redo cancelled; completed steps remain reversible".into()));
+            return (inverse, Some(tr("Undo/redo cancelled; completed steps remain reversible").into()));
         }
         let (mut back, err) = match step {
             UndoStep::Check { path, stamp } => {
                 if !stamp.complete || tree_stamp(&path) != stamp {
-                    return (inverse, Some(format!("“{}” changed or couldn't be read; left in place", path_label(&path))));
+                    return (inverse, Some(trf!("“{name}” changed or couldn't be read; left in place", name = path_label(&path))));
                 }
                 (Vec::new(), None)
             }
@@ -1510,13 +1513,13 @@ pub(crate) fn reverse_steps(steps: Vec<UndoStep>, prog: &JobProgress) -> (Vec<Un
                 if as_placed {
                     for p in &mut out.placed { p.stamp = Some(tree_stamp(&p.dest)); }
                 }
-                let err = out.err.or_else(|| out.placed.is_empty().then(|| "Couldn't restore item; kept the complete copy".into()));
+                let err = out.err.or_else(|| out.placed.is_empty().then(|| tr("Couldn't restore item; kept the complete copy").into()));
                 (transfer_undo_steps(kind, out.placed, as_placed), err)
             }
             UndoStep::Trash { path, stamp } => {
                 let label = path_label(&path);
                 let (trashed, _) = trash_unchanged(vec![(path, stamp)]);
-                let err = trashed.is_empty().then(|| format!("Couldn't undo “{label}”: changed, missing, or couldn't move to Trash"));
+                let err = trashed.is_empty().then(|| trf!("Couldn't undo “{label}”: changed, missing, or couldn't move to Trash", label = label));
                 let back = trashed.into_iter().map(|(dest, src)| UndoStep::Transfer {
                     src, dest, kind: TransferKind::Move, as_placed: true,
                 }).collect();

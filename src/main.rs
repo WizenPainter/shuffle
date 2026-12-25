@@ -8,7 +8,11 @@
 //! Clicking any item navigates the main listing. The active location is
 //! highlighted. State lives in ~/Library/Application Support/Shuffle/.
 
+#[macro_use]
+mod lang;
 mod ssh;
+
+use lang::tr;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -527,8 +531,8 @@ fn mi_check(
     }
 }
 
-const CLOUD_DOWNLOAD_FOLDER: &str = "Download Contents";
-const CLOUD_EVICT_FOLDER: &str = "Free Up Space in Folder";
+const CLOUD_DOWNLOAD_FOLDER: &str = tn!("Download Contents");
+const CLOUD_EVICT_FOLDER: &str = tn!("Free Up Space in Folder");
 
 struct ContextMenu {
     x: f32,
@@ -649,13 +653,13 @@ enum SortKey {
 impl SortKey {
     fn label(self) -> &'static str {
         match self {
-            SortKey::None => "None",
-            SortKey::Name => "Name",
-            SortKey::Kind => "Kind",
-            SortKey::Modified => "Date Modified",
-            SortKey::Created => "Date Created",
-            SortKey::Size => "Size",
-            SortKey::Folder => "Folder",
+            SortKey::None => tr("None"),
+            SortKey::Name => tr("Name"),
+            SortKey::Kind => tr("Kind"),
+            SortKey::Modified => tr("Date Modified"),
+            SortKey::Created => tr("Date Created"),
+            SortKey::Size => tr("Size"),
+            SortKey::Folder => tr("Folder"),
         }
     }
 }
@@ -754,7 +758,7 @@ impl Tab {
 /// share a section (all images, the Office suite…); PDF stays its own.
 fn kind_category(name: &str, is_dir: bool) -> (u8, &'static str) {
     if is_dir {
-        return (0, "Folders");
+        return (0, tr("Folders"));
     }
     let ext = Path::new(name)
         .extension()
@@ -762,23 +766,23 @@ fn kind_category(name: &str, is_dir: bool) -> (u8, &'static str) {
         .map(|e| e.to_lowercase());
     match ext.as_deref() {
         Some("jpg" | "jpeg" | "png" | "gif" | "bmp" | "tiff" | "tif" | "heic" | "heif" | "webp" | "svg" | "ico") => {
-            (1, "Images")
+            (1, tr("Images"))
         }
-        Some("mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" | "wmv" | "flv") => (2, "Videos"),
-        Some("mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "aiff" | "wma" | "opus") => (3, "Audio"),
+        Some("mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v" | "wmv" | "flv") => (2, tr("Videos")),
+        Some("mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" | "aiff" | "wma" | "opus") => (3, tr("Audio")),
         Some(
             "doc" | "docx" | "xls" | "xlsx" | "xlsm" | "xlsb" | "ppt" | "pptx" | "odt" | "ods" | "odp"
             | "pages" | "numbers" | "key",
-        ) => (4, "Office"),
+        ) => (4, tr("Office")),
         Some("pdf") => (5, "PDF"),
         Some(
             "txt" | "md" | "rtf" | "log" | "csv" | "tsv" | "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c"
             | "cpp" | "h" | "hpp" | "go" | "java" | "rb" | "swift" | "zig" | "sh" | "json" | "toml" | "yaml"
             | "yml" | "html" | "css",
-        ) => (6, "Text & Code"),
-        Some("zip" | "tar" | "gz" | "7z" | "rar" | "bz2" | "xz") => (7, "Archives"),
-        Some("app" | "dmg" | "pkg") => (8, "Apps & Installers"),
-        _ => (9, "Other"),
+        ) => (6, tr("Text & Code")),
+        Some("zip" | "tar" | "gz" | "7z" | "rar" | "bz2" | "xz") => (7, tr("Archives")),
+        Some("app" | "dmg" | "pkg") => (8, tr("Apps & Installers")),
+        _ => (9, tr("Other")),
     }
 }
 
@@ -1984,7 +1988,7 @@ impl Shuffle {
         } else {
             self.menu_nodes_root(pane, target.clone())
         };
-        let cloud_folder = nodes.iter().any(|n| matches!(n, MenuNode::Disabled(l) if l == CLOUD_DOWNLOAD_FOLDER));
+        let cloud_folder = nodes.iter().any(|n| matches!(n, MenuNode::Disabled(l) if l == tr(CLOUD_DOWNLOAD_FOLDER)));
         if let (true, Some((folder, _))) = (cloud_folder, &target) {
             self.check_cloud_folder(pane, folder.clone(), cx);
         }
@@ -2021,10 +2025,10 @@ impl Shuffle {
                 for node in &mut menu.nodes {
                     let MenuNode::Disabled(label) = &*node else { continue };
                     let p = folder.clone();
-                    if online && label == CLOUD_DOWNLOAD_FOLDER {
-                        *node = mi(CLOUD_DOWNLOAD_FOLDER, move |this, _, cx| this.cloud_download(pane, p.clone(), cx));
-                    } else if local && label == CLOUD_EVICT_FOLDER {
-                        *node = mi(CLOUD_EVICT_FOLDER, move |this, _, cx| this.cloud_evict(pane, p.clone(), cx));
+                    if online && label == tr(CLOUD_DOWNLOAD_FOLDER) {
+                        *node = mi(tr(CLOUD_DOWNLOAD_FOLDER), move |this, _, cx| this.cloud_download(pane, p.clone(), cx));
+                    } else if local && label == tr(CLOUD_EVICT_FOLDER) {
+                        *node = mi(tr(CLOUD_EVICT_FOLDER), move |this, _, cx| this.cloud_evict(pane, p.clone(), cx));
                     }
                 }
                 cx.notify();
@@ -2325,7 +2329,7 @@ impl Shuffle {
         tab.selection.clear();
         tab.anchor = None;
         if tab.flat {
-            self.set_notice(format!("Flat view: files in all subfolders (up to {FLAT_CAP})"), cx);
+            self.set_notice(trf!("Flat view: files in all subfolders (up to {count})", count = FLAT_CAP), cx);
         }
         self.reload_pane(pane, cx);
     }
@@ -2593,7 +2597,7 @@ impl Shuffle {
         let Some(remote) = self.tab(pane).remote.clone() else {
             return;
         };
-        let base = if is_dir { "untitled folder" } else { "untitled file" };
+        let base = if is_dir { tr("untitled folder") } else { tr("untitled file") };
         let name = self.unique_remote_name(pane, base);
         let path = self.tab(pane).current_dir.join(&name);
         let remote_path = path.to_string_lossy().into_owned();
@@ -2640,7 +2644,7 @@ impl Shuffle {
         };
         let dir = remote_dir.to_string_lossy().into_owned();
         if let Remote::Sftp(server) = remote.clone() {
-            let label = format!("Uploading {} to {}", items_label(locals.len()), server.name);
+            let label = trf!("Uploading {items} to {server}", items = items_label(locals.len()), server = server.name);
             let job = RemoteJob::Upload { server, dir, locals, plan: Arc::new(Mutex::new(None)) };
             self.start_remote_job(job, label, None, cx);
             return;
@@ -2718,7 +2722,7 @@ impl Shuffle {
 
     fn new_folder(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab(pane).search.is_some() {
-            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            self.set_notice(tr(SEARCH_NOT_A_FOLDER).into(), cx);
             return;
         }
         if self.tab(pane).remote.is_some() {
@@ -2726,20 +2730,20 @@ impl Shuffle {
             return;
         }
         let dir = self.tab(pane).current_dir.clone();
-        let path = unique_child(&dir, "untitled folder");
+        let path = unique_child(&dir, tr("untitled folder"));
         match fs::create_dir(&path) {
             Ok(()) => {
                 self.push_undo(UndoOp::Created(vec![path.clone()]));
                 self.refresh_pane(pane, cx);
                 self.reveal_and_rename(pane, path, window, cx);
             }
-            Err(e) => self.set_notice(create_failed_notice("folder", &dir, &e), cx),
+            Err(e) => self.set_notice(create_failed_notice(true, &dir, &e), cx),
         }
     }
 
     fn new_file(&mut self, pane: usize, window: &mut Window, cx: &mut Context<Self>) {
         if self.tab(pane).search.is_some() {
-            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            self.set_notice(tr(SEARCH_NOT_A_FOLDER).into(), cx);
             return;
         }
         if self.tab(pane).remote.is_some() {
@@ -2747,14 +2751,14 @@ impl Shuffle {
             return;
         }
         let dir = self.tab(pane).current_dir.clone();
-        let path = unique_child(&dir, "untitled file");
+        let path = unique_child(&dir, tr("untitled file"));
         match fs::File::create(&path) {
             Ok(_) => {
                 self.push_undo(UndoOp::Created(vec![path.clone()]));
                 self.refresh_pane(pane, cx);
                 self.reveal_and_rename(pane, path, window, cx);
             }
-            Err(e) => self.set_notice(create_failed_notice("file", &dir, &e), cx),
+            Err(e) => self.set_notice(create_failed_notice(false, &dir, &e), cx),
         }
     }
 
@@ -2885,7 +2889,7 @@ impl Shuffle {
         let local = dest_dir.join(unique_name_among(&name, false, &taken));
         if let Remote::Sftp(server) = remote.clone() {
             let remote = remote_path.to_string_lossy().into_owned();
-            let label = format!("Downloading “{name}”");
+            let label = trf!("Downloading “{name}”", name = name);
             self.start_remote_job(RemoteJob::Download { server, remote, local, open_after }, label, None, cx);
             return;
         }
@@ -2907,7 +2911,7 @@ impl Shuffle {
                             let _ = Command::new("open").arg(&local).spawn();
                         }
                     }
-                    Err(e) => this.remote_error = Some(format!("Download failed: {e}")),
+                    Err(e) => this.remote_error = Some(trf!("Download failed: {error}", error = e)),
                 }
                 cx.notify();
             });
@@ -2948,7 +2952,7 @@ impl Shuffle {
                     local: dest.join(unique),
                     open_after: false,
                 };
-                self.start_remote_job(job, format!("Downloading “{name}”"), None, cx);
+                self.start_remote_job(job, trf!("Downloading “{name}”", name = name), None, cx);
             }
             return;
         }
@@ -2965,7 +2969,7 @@ impl Shuffle {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                this.remote_error = result.err().map(|e| format!("Download failed: {e}"));
+                this.remote_error = result.err().map(|e| trf!("Download failed: {error}", error = e));
                 cx.notify();
             });
         })
@@ -3010,17 +3014,17 @@ impl Shuffle {
                 );
             } else if std::mem::take(&mut self.delete_permanent) {
                 // ⌥⌘⌫: gone for good (the dialog said so) — no Trash, no undo.
-                let (id, prog) = self.begin_file_job(format!("Deleting {}", items_label(paths.len())), cx);
+                let (id, prog) = self.begin_file_job(trf!("Deleting {items}", items = items_label(paths.len())), cx);
                 cx.spawn(async move |this, cx| {
                     let p = prog.clone();
                     let failed = cx.background_spawn(async move { delete_all(&paths, &p) }).await;
                     let _ = this.update(cx, |this, cx| {
                         this.jobs.retain(|j| j.id != id);
                         if !failed.is_empty() {
-                            this.remote_error = Some(format!("Couldn't delete {}", items_label(failed.len())));
+                            this.remote_error = Some(trf!("Couldn't delete {items}", items = items_label(failed.len())));
                         }
                         if prog.cancel.load(Ordering::Relaxed) {
-                            this.set_notice("Stopped deleting; what was already deleted is gone".into(), cx);
+                            this.set_notice(tr("Stopped deleting; what was already deleted is gone").into(), cx);
                         }
                         if pane < this.panes.len() {
                             this.refresh_pane(pane, cx);
@@ -3040,13 +3044,13 @@ impl Shuffle {
     /// each went so ⌘Z can put them back.
     fn trash_items(&mut self, pane: usize, paths: &[PathBuf], cx: &mut Context<Self>) {
         let paths = paths.to_vec();
-        let (id, prog) = self.begin_file_job(format!("Moving {} to the Trash", items_label(paths.len())), cx);
+        let (id, prog) = self.begin_file_job(trf!("Moving {items} to the Trash", items = items_label(paths.len())), cx);
         cx.spawn(async move |this, cx| {
             let (moved, failed) = cx.background_spawn(async move { trash_all(&paths, &prog) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.jobs.retain(|j| j.id != id);
                 if !failed.is_empty() {
-                    this.remote_error = Some(failed_notice("move", &failed, " to the Trash"));
+                    this.remote_error = Some(trf!("Couldn’t move {items} to the Trash", items = quoted_items(&failed)));
                 }
                 if !moved.is_empty() && moved.iter().all(|(_, t)| !t.as_os_str().is_empty()) {
                     this.push_undo(UndoOp::Trashed(moved));
@@ -3119,11 +3123,11 @@ impl Shuffle {
         if count == 0 {
             return;
         }
-        let verb = match pending.kind {
-            TransferKind::Copy => "Copying",
-            TransferKind::Move => "Moving",
+        let (items, folder) = (items_label(count), path_label(&pending.dest_dir));
+        let label = match pending.kind {
+            TransferKind::Copy => trf!("Copying {items} to {folder}", items = items, folder = folder),
+            TransferKind::Move => trf!("Moving {items} to {folder}", items = items, folder = folder),
         };
-        let label = format!("{verb} {} to {}", items_label(count), path_label(&pending.dest_dir));
         self.start_transfer(pending.job, pending.kind, label, Record::Fresh, cx);
     }
 
@@ -3214,8 +3218,8 @@ impl Shuffle {
                             RemoteJob::Upload { server, dir, locals, .. } => {
                                 match skipped_notice(&prog) {
                                     // Stays up until dismissed.
-                                    Some(skipped) => this.remote_error = Some(format!("Upload to {} done, but {skipped}", server.name)),
-                                    None => this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx),
+                                    Some(skipped) => this.remote_error = Some(trf!("Upload to {server} done, but {skipped}", server = server.name, skipped = skipped)),
+                                    None => this.set_notice(trf!("Uploaded {items} to {server}", items = items_label(locals.len()), server = server.name), cx),
                                 }
                                 this.reload_remote_dir(server, dir, cx);
                             }
@@ -3223,7 +3227,7 @@ impl Shuffle {
                                 if *open_after {
                                     let _ = Command::new("open").arg(local).spawn();
                                 } else {
-                                    this.set_notice(format!("Downloaded “{}”", path_label(local)), cx);
+                                    this.set_notice(trf!("Downloaded “{name}”", name = path_label(local)), cx);
                                 }
                             }
                         }
@@ -3259,7 +3263,7 @@ impl Shuffle {
                             }
                             RemoteJob::Download { local, .. } => discard_download(&prog, local),
                         }
-                        this.set_notice("Transfer cancelled".into(), cx);
+                        this.set_notice(tr("Transfer cancelled").into(), cx);
                     }
                     Err(e) => {
                         if let Some(j) = this.jobs.iter_mut().find(|j| j.id == id) {
@@ -3307,7 +3311,7 @@ impl Shuffle {
                     }
                 }
                 if skipped > 0 {
-                    self.set_notice("Folders can't be downloaded by dragging yet: drag the files inside them".into(), cx);
+                    self.set_notice(tr("Folders can't be downloaded by dragging yet: drag the files inside them").into(), cx);
                 }
             }
             Some(r) if r.display() == d.remote.display() => {
@@ -3336,7 +3340,7 @@ impl Shuffle {
                     self.reload_pane(src_pane, cx);
                 }
             }
-            Some(_) => self.set_notice("Drag between two servers or phones isn't supported: download, then upload".into(), cx),
+            Some(_) => self.set_notice(tr("Drag between two servers or phones isn't supported: download, then upload").into(), cx),
         }
     }
 
@@ -3411,8 +3415,8 @@ impl Shuffle {
                     match record {
                         Record::Fresh => {
                             let label = match kind {
-                                TransferKind::Copy => format!("Copy of {}", items_label(n)),
-                                TransferKind::Move => format!("Move of {}", items_label(n)),
+                                TransferKind::Copy => trf!("Copy of {items}", items = items_label(n)),
+                                TransferKind::Move => trf!("Move of {items}", items = items_label(n)),
                             };
                             this.push_entry(UndoEntry { label, op }, true);
                         }
@@ -3631,9 +3635,9 @@ impl Shuffle {
         let ip = self.info_panel.as_ref().expect("only when open");
         let name = path_label(&ip.path);
         let size = match ip.total {
-            Some((bytes, _)) if !ip.is_dir => format!("{} ({} bytes)", format_size(false, bytes), group_digits(bytes)),
-            Some((bytes, items)) => format!("{} on disk · {}", format_size(false, bytes), items_label(items as usize)),
-            None => "Calculating…".to_string(),
+            Some((bytes, _)) if !ip.is_dir => trf!("{size} ({count} bytes)", size = format_size(false, bytes), count = group_digits(bytes)),
+            Some((bytes, items)) => trf!("{size} on disk · {items}", size = format_size(false, bytes), items = items_label(items as usize)),
+            None => tr("Calculating…").to_string(),
         };
         let row = |label: &str, value: String| {
             div()
@@ -3647,24 +3651,24 @@ impl Shuffle {
             .flex_col()
             .gap_1p5()
             .text_xs()
-            .child(row("Kind", ip.info.kind.clone()))
-            .child(row("Size", size))
-            .child(row("Where", ip.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()))
-            .child(row("Created", ip.info.created.clone()))
-            .child(row("Modified", ip.info.modified.clone()))
-            .child(row("Last opened", ip.info.accessed.clone()));
+            .child(row(tr("Kind"), ip.info.kind.clone()))
+            .child(row(tr("Size"), size))
+            .child(row(tr("Where"), ip.path.parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()))
+            .child(row(tr("Created"), ip.info.created.clone()))
+            .child(row(tr("Modified"), ip.info.modified.clone()))
+            .child(row(tr("Last opened"), ip.info.accessed.clone()));
         if let Some(d) = &ip.info.dimensions {
-            rows = rows.child(row("Dimensions", d.clone()));
+            rows = rows.child(row(tr("Dimensions"), d.clone()));
         }
         if let Some(c) = &ip.info.color {
-            rows = rows.child(row("Color", c.clone()));
+            rows = rows.child(row(tr("Color"), c.clone()));
         }
         if let Some(sig) = &ip.info.signed {
-            rows = rows.child(row("Signed", sig.clone()));
+            rows = rows.child(row(tr("Signed"), sig.clone()));
         }
         rows = rows
-            .child(row("Owner", if ip.owner.is_empty() { "…".into() } else { ip.owner.clone() }))
-            .child(row("Permissions", ip.perms.clone()));
+            .child(row(tr("Owner"), if ip.owner.is_empty() { "…".into() } else { ip.owner.clone() }))
+            .child(row(tr("Permissions"), ip.perms.clone()));
 
         let button = |id: &'static str, label: &'static str| {
             div()
@@ -3712,14 +3716,14 @@ impl Shuffle {
                         .flex()
                         .justify_end()
                         .gap_2()
-                        .child(button("info-copy", "Copy Path").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        .child(button("info-copy", tr("Copy Path")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             cx.write_to_clipboard(ClipboardItem::new_string(copy_path.to_string_lossy().into_owned()));
-                            this.set_notice("Path copied".into(), cx);
+                            this.set_notice(tr("Path copied").into(), cx);
                         })))
-                        .child(button("info-reveal", "Reveal in Finder").on_click(move |_, _, _| {
+                        .child(button("info-reveal", tr("Reveal in Finder")).on_click(move |_, _, _| {
                             let _ = Command::new("open").arg("-R").arg(&reveal).spawn();
                         }))
-                        .child(button("info-close", "Done").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        .child(button("info-close", tr("Done")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.info_panel = None;
                             cx.notify();
                         }))),
@@ -3742,18 +3746,18 @@ impl Shuffle {
             .collect();
         rows.extend(
             [
-                ("Move the selection", "↑ ↓ ← →"),
-                ("Extend the selection", "⇧ + arrows"),
-                ("First / last item", "Home / End"),
-                ("Page up / down", "PgUp / PgDn"),
-                ("Quick Look", "Space"),
-                ("Show / hide the preview pane", "⇧Space"),
-                if prefs().enter_opens { ("Open the selection", "↩") } else { ("Rename", "↩") },
-                ("Enclosing folder", "⌫"),
-                ("Move to Trash", "fn ⌫"),
-                ("Clear the selection", "Esc"),
-                ("Filter this folder", "type any letter"),
-                ("Palette actions for a result", "⌘K (in the palette)"),
+                (tr("Move the selection"), "↑ ↓ ← →"),
+                (tr("Extend the selection"), tr("⇧ + arrows")),
+                (tr("First / last item"), tr("Home / End")),
+                (tr("Page up / down"), tr("PgUp / PgDn")),
+                (tr("Quick Look"), tr("Space")),
+                (tr("Show / hide the preview pane"), tr("⇧Space")),
+                if prefs().enter_opens { (tr("Open the selection"), "↩") } else { (tr("Rename"), "↩") },
+                (tr("Enclosing folder"), "⌫"),
+                (tr("Move to Trash"), "fn ⌫"),
+                (tr("Clear the selection"), tr("Esc")),
+                (tr("Filter this folder"), tr("type any letter")),
+                (tr("Palette actions for a result"), tr("⌘K (in the palette)")),
             ]
             .iter()
             .map(|(a, k)| (a.to_string(), k.to_string())),
@@ -3810,8 +3814,8 @@ impl Shuffle {
                     div()
                         .flex()
                         .items_center()
-                        .child(div().flex_1().text_color(rgb(t.text)).font_weight(FontWeight::SEMIBOLD).child("Keyboard Shortcuts"))
-                        .child(div().text_xs().text_color(rgb(t.text_dim)).child("Rebind in Settings · F1 / Esc to close")),
+                        .child(div().flex_1().text_color(rgb(t.text)).font_weight(FontWeight::SEMIBOLD).child(tr("Keyboard Shortcuts")))
+                        .child(div().text_xs().text_color(rgb(t.text_dim)).child(tr("Rebind in Settings · F1 / Esc to close"))),
                 )
                 .child(
                     div()
@@ -3824,7 +3828,7 @@ impl Shuffle {
                         .border_1()
                         .border_color(rgb(t.border_strong))
                         .text_color(rgb(if q.is_empty() { t.text_dim } else { t.text }))
-                        .child(if q.is_empty() { "Type to filter…".to_string() } else { q.clone() }),
+                        .child(if q.is_empty() { tr("Type to filter…").to_string() } else { q.clone() }),
                 )
                 .child(list),
         )
@@ -3857,9 +3861,9 @@ impl Shuffle {
         let total = tab.entries.len();
         let sel = tab.selection.len();
         let summary = if tab.settings {
-            "Settings".to_string()
+            tr("Settings").to_string()
         } else if tab.search.is_some() && sel == 0 {
-            if tab.loading { "Searching…".to_string() } else { format!("{} found", items_label(total)) }
+            if tab.loading { tr("Searching…").to_string() } else { trf!("{items} found", items = items_label(total)) }
         } else if sel == 0 && tab.remote.is_none() {
             self.idle_folder_status(tab.current_dir.clone(), total, cx)
         } else if sel == 0 {
@@ -3881,19 +3885,19 @@ impl Shuffle {
             }
             let mut parts = Vec::new();
             if folders > 0 {
-                parts.push(if folders == 1 { "1 folder".to_string() } else { format!("{folders} folders") });
+                parts.push(if folders == 1 { tr("1 folder").to_string() } else { trf!("{count} folders", count = folders) });
             }
             if files > 0 {
-                parts.push(if files == 1 { "1 file".to_string() } else { format!("{files} files") });
+                parts.push(if files == 1 { tr("1 file").to_string() } else { trf!("{count} files", count = files) });
             }
-            let what = if parts.is_empty() { items_label(sel) } else { parts.join(", ") };
+            let what = if parts.is_empty() { items_label(sel) } else { parts.join(tr(", ")) };
             if bytes > 0 {
-                format!("{what} selected ({}) of {total}", format_size(false, bytes))
+                trf!("{items} selected ({size}) of {total}", items = what, size = format_size(false, bytes), total = total)
             } else {
-                format!("{what} selected of {total}")
+                trf!("{items} selected of {total}", items = what, total = total)
             }
         };
-        let clip = self.clipboard_cut.as_ref().map(|c| format!("✂ {} to move", items_label(c.len())));
+        let clip = self.clipboard_cut.as_ref().map(|c| trf!("✂ {items} to move", items = items_label(c.len())));
         div()
             .flex_none()
             .h(px(24.0))
@@ -3911,7 +3915,7 @@ impl Shuffle {
                     .id("footer-help")
                     .cursor_pointer()
                     .hover(|s| s.text_color(rgb(t.text)))
-                    .child("F1 · Shortcuts")
+                    .child(tr("F1 · Shortcuts"))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.shortcut_help = Some(String::new());
                         cx.notify();
@@ -4001,7 +4005,7 @@ impl Shuffle {
         let (done, failed) = rename_batch(&moves);
         if let Some((_, e)) = failed.first() {
             let paths: Vec<PathBuf> = failed.iter().map(|(p, _)| p.clone()).collect();
-            self.remote_error = Some(failed_notice("rename", &paths, &format!(": {e}")));
+            self.remote_error = Some(trf!("Couldn’t rename {items}: {error}", items = quoted_items(&paths), error = e));
         }
         if !done.is_empty() {
             let tab = self.tab_mut(pane);
@@ -4012,7 +4016,7 @@ impl Shuffle {
             }
             let n = done.len();
             self.push_undo(UndoOp::Renamed(done));
-            self.set_notice(format!("Renamed {}", items_label(n)), cx);
+            self.set_notice(trf!("Renamed {items}", items = items_label(n)), cx);
         }
         self.refresh_pane(pane, cx);
     }
@@ -4081,27 +4085,27 @@ impl Shuffle {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(field(0, "Find", &br.a))
-                .child(field(1, "Replace with", &br.b)),
+                .child(field(0, tr("Find"), &br.a))
+                .child(field(1, tr("Replace with"), &br.b)),
             BatchMode::Add => {
                 let after = br.after;
                 div()
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(field(0, "Text", &br.a))
+                    .child(field(0, tr("Text"), &br.a))
                     .child(
                         div()
                             .id("batch-where")
                             .flex()
                             .gap_3()
                             .text_xs()
-                            .child(div().flex_none().w(px(80.0)).text_color(rgb(t.text_dim)).child("Where"))
+                            .child(div().flex_none().w(px(80.0)).text_color(rgb(t.text_dim)).child(tr("Where")))
                             .child(
                                 div()
                                     .cursor_pointer()
                                     .text_color(rgb(t.accent))
-                                    .child(if after { "after name ▾" } else { "before name ▾" }),
+                                    .child(if after { tr("after name ▾") } else { tr("before name ▾") }),
                             )
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if let Some(br) = this.batch_rename.as_mut() {
@@ -4115,8 +4119,8 @@ impl Shuffle {
                 .flex()
                 .flex_col()
                 .gap_2()
-                .child(field(0, "Name", &br.a))
-                .child(field(1, "Start at", &br.b)),
+                .child(field(0, tr("Name"), &br.a))
+                .child(field(1, tr("Start at"), &br.b)),
         };
 
         let mut preview = div().flex().flex_col().gap_0p5().text_xs();
@@ -4139,7 +4143,7 @@ impl Shuffle {
             );
         }
         if plan.len() > 8 {
-            preview = preview.child(div().text_color(rgb(t.text_dim)).child(format!("…and {} more", plan.len() - 8)));
+            preview = preview.child(div().text_color(rgb(t.text_dim)).child(trf!("…and {count} more", count = plan.len() - 8)));
         }
 
         let n = br.targets.len();
@@ -4160,14 +4164,14 @@ impl Shuffle {
                 .border_color(rgb(t.border_strong))
                 .shadow_lg()
                 .on_mouse_down(MouseButton::Left, |_, _, cx: &mut App| cx.stop_propagation())
-                .child(div().text_color(rgb(t.text)).child(format!("Rename {n} Items")))
+                .child(div().text_color(rgb(t.text)).child(trf!("Rename {n} Items", n = n)))
                 .child(
                     div()
                         .flex()
                         .gap_1()
-                        .child(mode_tab(BatchMode::Replace, "Replace Text"))
-                        .child(mode_tab(BatchMode::Add, "Add Text"))
-                        .child(mode_tab(BatchMode::Number, "Number")),
+                        .child(mode_tab(BatchMode::Replace, tr("Replace Text")))
+                        .child(mode_tab(BatchMode::Add, tr("Add Text")))
+                        .child(mode_tab(BatchMode::Number, tr("Number"))),
                 )
                 .child(fields)
                 .child(preview)
@@ -4186,7 +4190,7 @@ impl Shuffle {
                                 .text_color(rgb(t.text))
                                 .bg(rgb(t.hover))
                                 .hover(|s| s.bg(rgb(t.selected)))
-                                .child("Cancel")
+                                .child(tr("Cancel"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.batch_rename = None;
                                     cx.notify();
@@ -4202,7 +4206,7 @@ impl Shuffle {
                                 .text_color(rgb(0xffffff))
                                 .bg(rgb(t.accent))
                                 .when(blocked, |s| s.opacity(0.5))
-                                .child("Rename")
+                                .child(tr("Rename"))
                                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.apply_batch_rename(cx);
                                 })),
@@ -4247,7 +4251,7 @@ impl Shuffle {
     /// is still where it left it (otherwise say why and leave it alone).
     fn undo_last(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.undo_stack.pop() else {
-            self.set_notice("Nothing to undo".into(), cx);
+            self.set_notice(tr("Nothing to undo").into(), cx);
             return;
         };
         self.revert(entry, true, cx);
@@ -4256,7 +4260,7 @@ impl Shuffle {
     /// ⇧⌘Z: redo the most recently undone file operation.
     fn redo_last(&mut self, cx: &mut Context<Self>) {
         let Some(entry) = self.redo_stack.pop() else {
-            self.set_notice("Nothing to redo".into(), cx);
+            self.set_notice(tr("Nothing to redo").into(), cx);
             return;
         };
         self.revert(entry, false, cx);
@@ -4265,13 +4269,26 @@ impl Shuffle {
     /// Carry out `entry`'s reversal; its own inverse goes on the redo stack
     /// (`to_redo`: this is an undo) or back on the undo stack (a redo).
     fn revert(&mut self, entry: UndoEntry, to_redo: bool, cx: &mut Context<Self>) {
-        let (did, doing, verb) = if to_redo { ("Undid", "Undoing", "undo") } else { ("Redid", "Redoing", "redo") };
+        let doing = |action: &str| {
+            if to_redo { trf!("Undoing: {action}", action = action) } else { trf!("Redoing: {action}", action = action) }
+        };
+        let did = |action: &str| {
+            if to_redo { trf!("Undone: {action}", action = action) } else { trf!("Redone: {action}", action = action) }
+        };
+        let couldnt = |action: &str| {
+            if to_redo {
+                trf!("Couldn't undo: {action}", action = action)
+            } else {
+                trf!("Couldn't redo: {action}", action = action)
+            }
+        };
         let UndoEntry { label, op } = entry;
         let gone = |p: &Path| fs::symlink_metadata(p).is_err();
         let from_trash = matches!(op, UndoOp::Trashed(_));
         match op {
             UndoOp::Steps(steps) => {
-                let (id, prog) = self.begin_file_job(format!("{doing} {label}"), cx);
+                let (id, prog) = self.begin_file_job(doing(&label), cx);
+                let did = did(&label);
                 cx.spawn(async move |this, cx| {
                     let (inverse, err) = cx.background_spawn(async move { reverse_steps(steps, &prog) }).await;
                     let _ = this.update(cx, |this, cx| {
@@ -4279,7 +4296,7 @@ impl Shuffle {
                         if !inverse.is_empty() {
                             this.record_inverse(UndoEntry { label: label.clone(), op: UndoOp::Steps(inverse) }, to_redo);
                         }
-                        this.set_notice(err.unwrap_or_else(|| format!("{did} {label}")), cx);
+                        this.set_notice(err.unwrap_or(did), cx);
                         this.refresh_all_panes(cx);
                     });
                 }).detach();
@@ -4296,9 +4313,9 @@ impl Shuffle {
                     self.record_inverse(UndoEntry { label: label.clone(), op: UndoOp::Trashed(trashed) }, to_redo);
                 }
                 let note = match (any, changed.len()) {
-                    (_, 0) => format!("{did} {label}"),
-                    (false, _) => format!("Couldn't {verb} {label} — changed since, so left in place"),
-                    (true, n) => format!("{did} {label}; left {} changed since in place", items_label(n)),
+                    (_, 0) => did(&label),
+                    (false, _) => format!("{} {}", couldnt(&label), tr("(changed since, so left in place)")),
+                    (true, n) => format!("{} {}", did(&label), trf!("({items} changed since and left in place)", items = items_label(n))),
                 };
                 self.set_notice(note, cx);
                 self.refresh_all_panes(cx);
@@ -4313,24 +4330,24 @@ impl Shuffle {
                     .map(|(orig, now)| (now, orig))
                     .collect();
                 if back.is_empty() {
-                    self.set_notice(format!("Couldn't {verb} {label} — the items have moved since"), cx);
+                    self.set_notice(format!("{} {}", couldnt(&label), tr("(the items have moved since)")), cx);
                     return;
                 }
                 let record = Record::Revert { label: label.clone(), to_redo, as_placed: from_trash };
                 let job = TransferJob::uniform(back, ConflictPolicy::Skip);
-                self.start_transfer(job, TransferKind::Move, format!("{doing} {label}"), record, cx);
+                self.start_transfer(job, TransferKind::Move, doing(&label), record, cx);
             }
             UndoOp::Renamed(pairs) => {
                 let done = revert_renames(&pairs);
                 if done.is_empty() {
-                    self.set_notice(format!("Couldn't {verb} {label}"), cx);
+                    self.set_notice(couldnt(&label), cx);
                     return;
                 }
                 let inverse = UndoOp::Renamed(done.into_iter().map(|(from, to)| (to, from)).collect());
                 self.record_inverse(UndoEntry { label: label.clone(), op: inverse }, to_redo);
             }
         }
-        self.set_notice(format!("{did} {label}"), cx);
+        self.set_notice(did(&label), cx);
         self.refresh_all_panes(cx);
     }
 
@@ -4387,10 +4404,10 @@ impl Shuffle {
                 .child(div().flex_1().min_w_0().truncate().child(j.label.clone()));
             if j.error.is_some() {
                 head = head
-                    .child(icon_button(("job-retry", id as usize), "↻", "Retry (continues where it stopped)").on_click(
+                    .child(icon_button(("job-retry", id as usize), "↻", tr("Retry (continues where it stopped)")).on_click(
                         cx.listener(move |this, _: &ClickEvent, _, cx| this.retry_remote_job(id, cx)),
                     ))
-                    .child(icon_button(("job-dismiss", id as usize), "✕", "Dismiss").on_click(cx.listener(
+                    .child(icon_button(("job-dismiss", id as usize), "✕", tr("Dismiss")).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.dismiss_remote_job(id, cx);
                             cx.notify();
@@ -4399,7 +4416,7 @@ impl Shuffle {
             } else {
                 if j.remote.is_some() {
                     let prog = j.prog.clone();
-                    let (glyph, tip_text) = if paused { ("▶", "Resume") } else { ("⏸", "Pause") };
+                    let (glyph, tip_text) = if paused { ("▶", tr("Resume")) } else { ("⏸", tr("Pause")) };
                     head = head.child(icon_button(("job-pause", id as usize), glyph, tip_text).on_click(cx.listener(
                         move |_, _: &ClickEvent, _, cx| {
                             prog.paused.fetch_xor(true, Ordering::Relaxed);
@@ -4408,7 +4425,7 @@ impl Shuffle {
                     )));
                 }
                 let prog = j.prog.clone();
-                head = head.child(icon_button(("job-cancel", id as usize), "✕", "Cancel").on_click(
+                head = head.child(icon_button(("job-cancel", id as usize), "✕", tr("Cancel")).on_click(
                     move |_, _, _| {
                         prog.paused.store(false, Ordering::Relaxed);
                         prog.cancel.store(true, Ordering::Relaxed);
@@ -4419,14 +4436,14 @@ impl Shuffle {
                 div().text_color(rgb(0xef4444)).child(err.clone())
             } else {
                 let mut text = if total > 0 && j.prog.items.load(Ordering::Relaxed) {
-                    format!("{done} of {}", items_label(total as usize))
+                    trf!("{done} of {total}", done = done, total = items_label(total as usize))
                 } else if total > 0 {
-                    format!("{} of {}", format_size(false, done), format_size(false, total))
+                    trf!("{done} of {total}", done = format_size(false, done), total = format_size(false, total))
                 } else {
-                    "Preparing…".to_string()
+                    tr("Preparing…").to_string()
                 };
                 if paused {
-                    text.push_str(" — Paused");
+                    text.push_str(tr(" — Paused"));
                 } else if total > 0 && done > 0 && j.remote.is_some() {
                     let secs = j.started.elapsed().as_secs_f64().max(0.5);
                     text.push_str(&format!(" — {}/s", format_size(false, (done as f64 / secs) as u64)));
@@ -4488,7 +4505,7 @@ impl Shuffle {
         // A drop on a results tab's background has no folder to land in (a
         // drop on a folder row in the results still moves into that folder).
         if self.tab(pane).search.is_some() && dest_dir == self.tab(pane).current_dir {
-            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            self.set_notice(tr(SEARCH_NOT_A_FOLDER).into(), cx);
             return;
         }
         if self.tab(pane).remote.is_some() {
@@ -4544,16 +4561,16 @@ impl Shuffle {
             return None; // Enter on an empty name just cancels, like Finder
         }
         if name.contains('/') {
-            return Some("Names can’t contain “/”");
+            return Some(tr("Names can’t contain “/”"));
         }
         if name.contains(':') {
-            return Some("Names can’t contain “:”");
+            return Some(tr("Names can’t contain “:”"));
         }
         if name == "." || name == ".." {
-            return Some("That name is reserved");
+            return Some(tr("That name is reserved"));
         }
         if name.len() > 255 {
-            return Some("That name is too long");
+            return Some(tr("That name is too long"));
         }
         let current = r.path.file_name().map(|n| n.to_string_lossy().into_owned());
         // Renaming to itself (or a case-only variant on this case-insensitive
@@ -4562,7 +4579,7 @@ impl Shuffle {
             .as_deref()
             .is_some_and(|c| c.eq_ignore_ascii_case(name));
         if !same && r.path.parent().is_some_and(|p| p.join(name).exists()) {
-            return Some("Another item here already has this name");
+            return Some(tr("Another item here already has this name"));
         }
         None
     }
@@ -4813,7 +4830,7 @@ impl Shuffle {
         let name = copy_base_name(&path);
         let dest = if path.is_dir() { unique_child(parent, &name) } else { unique_file(parent, &name) };
         let _ = pane;
-        let label = format!("Duplicating {}", path_label(&path));
+        let label = trf!("Duplicating {name}", name = path_label(&path));
         let job = TransferJob::uniform(vec![(path, dest)], ConflictPolicy::KeepBoth);
         self.start_transfer(job, TransferKind::Copy, label, Record::Fresh, cx);
     }
@@ -4862,11 +4879,11 @@ impl Shuffle {
                 Some(d) if d.as_path() != parent => {
                     if t.is_dir() { unique_child(d, &name) } else { unique_file(d, &name) }
                 }
-                _ => unique_child(parent, &format!("{name} symlink")),
+                _ => unique_child(parent, &trf!("{name} symlink", name = name)),
             };
             match std::os::unix::fs::symlink(t, &link) {
                 Ok(()) => made.push(link),
-                Err(e) => failed = Some(format!("Couldn't create a symlink to “{name}”: {e}")),
+                Err(e) => failed = Some(trf!("Couldn't create a symlink to “{name}”: {error}", name = name, error = e)),
             }
         }
         if !made.is_empty() {
@@ -4901,7 +4918,7 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if !ok {
-                    this.remote_error = Some(failed_notice("compress", &[src], ""));
+                    this.remote_error = Some(trf!("Couldn’t compress {items}", items = quoted_items(&[src])));
                 }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
@@ -4937,7 +4954,7 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if !ok {
-                    this.remote_error = Some(failed_notice("extract", &[src], ""));
+                    this.remote_error = Some(trf!("Couldn’t extract {items}", items = quoted_items(&[src])));
                 }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
@@ -5180,9 +5197,9 @@ impl Shuffle {
                 if let Some((f, e)) = failed.first() {
                     let name = path_label(f);
                     this.remote_error = Some(if failed.len() == 1 {
-                        format!("Couldn\u{2019}t download \u{201c}{name}\u{201d}: {e}")
+                        trf!("Couldn\u{2019}t download \u{201c}{name}\u{201d}: {error}", name = name, error = e)
                     } else {
-                        format!("Couldn\u{2019}t download {} files (e.g. \u{201c}{name}\u{201d}: {e})", failed.len())
+                        trf!("Couldn\u{2019}t download {count} files (e.g. \u{201c}{name}\u{201d}: {error})", count = failed.len(), name = name, error = e)
                     });
                 }
                 // Re-read the folder so freshly-materialized files lose the badge.
@@ -5209,7 +5226,7 @@ impl Shuffle {
         // A newer Sync Now (or leaving the folder) retires this session's watch.
         self.cloud_sync_gen += 1;
         let sync_gen = self.cloud_sync_gen;
-        self.set_notice_sticky(format!("Syncing changes with {name}…"), cx);
+        self.set_notice_sticky(trf!("Syncing changes with {name}…", name = name), cx);
         cx.spawn(async move |this, cx| {
             let d = dir.clone();
             let t = tool.clone();
@@ -5225,7 +5242,7 @@ impl Shuffle {
                 other => {
                     let err = match other {
                         Ok(o) => String::from_utf8_lossy(&o.stderr).trim().to_string(),
-                        Err(e) => format!("Sync failed: {e}"),
+                        Err(e) => trf!("Sync failed: {error}", error = e),
                     };
                     let _ = this.update(cx, |this, cx| {
                         if this.cloud_sync_gen == sync_gen {
@@ -5240,7 +5257,7 @@ impl Shuffle {
             if launched {
                 let _ = this.update(cx, |this, cx| {
                     if this.cloud_sync_gen == sync_gen {
-                        this.set_notice_sticky(format!("Started {name} — syncing changes…"), cx);
+                        this.set_notice_sticky(trf!("Started {name} — syncing changes…", name = name), cx);
                     }
                 });
             }
@@ -5291,20 +5308,19 @@ impl Shuffle {
                             this.refresh_pane(pane, cx);
                         }
                         let msg = if timed_out && (busy > 0 || !settled) {
-                            format!("{name} is still syncing in the background — folder reloaded with what's arrived so far.")
+                            trf!("{name} is still syncing in the background — folder reloaded with what's arrived so far.", name = name)
                         } else if changes == 0 {
-                            format!("Up to date with {name}.")
+                            trf!("Up to date with {name}.", name = name)
                         } else {
-                            let s = if changes == 1 { "" } else { "s" };
-                            format!("Synced {changes} change{s} from {name} — folder updated.")
+                            trf!("Synced changes from {name}: {count}. Folder updated.", name = name, count = changes)
                         };
                         this.set_notice(msg, cx);
                     } else {
-                        let mut msg = format!("Syncing changes with {name}…");
+                        let mut msg = trf!("Syncing changes with {name}…", name = name);
                         if busy > 0 {
-                            msg.push_str(&format!(" {busy} item{} transferring", if busy == 1 { "" } else { "s" }));
+                            msg = trf!("Syncing changes with {name}… {items} transferring", name = name, items = items_label(busy));
                         } else if changes > 0 {
-                            msg.push_str(&format!(" {changes} so far"));
+                            msg = trf!("Syncing changes with {name}… {count} so far", name = name, count = changes);
                         }
                         this.set_notice_sticky(msg, cx);
                     }
@@ -5456,7 +5472,7 @@ impl Shuffle {
             // --- open / preview ---
             {
                 let ts = targets.clone();
-                let label = if many { format!("Open {n} Items") } else { "Open".to_string() };
+                let label = if many { trf!("Open {n} Items", n = n) } else { tr("Open").to_string() };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     if ts.len() == 1 {
@@ -5471,13 +5487,13 @@ impl Shuffle {
             }
             if !many {
                 nodes.push(MenuNode::Sub {
-                    label: "Open With".into(),
+                    label: tr("Open With").into(),
                     items: self.open_with_nodes(&path),
                 });
             }
             {
                 let ts = targets.clone();
-                let label = if many { format!("Quick Look {n} Items") } else { "Quick Look".to_string() };
+                let label = if many { trf!("Quick Look {n} Items", n = n) } else { tr("Quick Look").to_string() };
                 nodes.push(mi_hint(label, "␣", move |this, _, cx| {
                     this.close_context_menu(cx);
                     quick_look_paths(&ts);
@@ -5492,7 +5508,7 @@ impl Shuffle {
                 if let (Some(kind), true) = (cloud_kind(&path), cloudctl_path().is_some()) {
                     if is_dir {
                         let p = path.clone();
-                        nodes.push(mi("Sync Now", move |this, _, cx| {
+                        nodes.push(mi(tr("Sync Now"), move |this, _, cx| {
                             this.cloud_sync(pane, p.clone(), cx);
                         }));
                     }
@@ -5500,18 +5516,18 @@ impl Shuffle {
                     let can_evict = kind == CloudKind::ICloud;
                     if is_dir {
                         // Dim until `check_cloud_folder` has looked inside.
-                        nodes.push(MenuNode::Disabled(CLOUD_DOWNLOAD_FOLDER.into()));
+                        nodes.push(MenuNode::Disabled(tr(CLOUD_DOWNLOAD_FOLDER).into()));
                         if can_evict {
-                            nodes.push(MenuNode::Disabled(CLOUD_EVICT_FOLDER.into()));
+                            nodes.push(MenuNode::Disabled(tr(CLOUD_EVICT_FOLDER).into()));
                         }
                     } else if is_dataless(&path) {
                         let p = path.clone();
-                        nodes.push(mi("Download Now", move |this, _, cx| {
+                        nodes.push(mi(tr("Download Now"), move |this, _, cx| {
                             this.cloud_download(pane, p.clone(), cx);
                         }));
                     } else if can_evict {
                         let p = path.clone();
-                        nodes.push(mi("Free Up Space", move |this, _, cx| {
+                        nodes.push(mi(tr("Free Up Space"), move |this, _, cx| {
                             this.cloud_evict(pane, p.clone(), cx);
                         }));
                     }
@@ -5520,14 +5536,14 @@ impl Shuffle {
                 // place, app bundles reveal their contents.
                 if archive_suffix(&path).is_some() {
                     let p = path.clone();
-                    nodes.push(mi("Extract Here", move |this, _, cx| {
+                    nodes.push(mi(tr("Extract Here"), move |this, _, cx| {
                         this.close_context_menu(cx);
                         this.extract_archive(pane, p.clone(), cx);
                     }));
                 }
                 if self.tab(pane).remote.is_none() && is_package(&path) {
                     let p = path.clone();
-                    nodes.push(mi("Show Package Contents", move |this, _, cx| {
+                    nodes.push(mi(tr("Show Package Contents"), move |this, _, cx| {
                         this.close_context_menu(cx);
                         this.navigate_in(pane, p.clone(), cx);
                     }));
@@ -5559,7 +5575,7 @@ impl Shuffle {
             // --- clipboard ---
             {
                 let ts = targets.clone();
-                let label = if many { format!("Copy {n} Items") } else { "Copy".to_string() };
+                let label = if many { trf!("Copy {n} Items", n = n) } else { tr("Copy").to_string() };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     copy_files_to_pasteboard(&ts);
@@ -5567,7 +5583,7 @@ impl Shuffle {
             }
             {
                 let ts = targets.clone();
-                let label = if many { "Copy Paths" } else { "Copy Path" };
+                let label = if many { tr("Copy Paths") } else { tr("Copy Path") };
                 nodes.push(mi(label, move |this, _, cx| {
                     let text = ts
                         .iter()
@@ -5581,9 +5597,9 @@ impl Shuffle {
             if !many && is_dir && paste_n > 0 {
                 let d = path.clone();
                 let label = if paste_n == 1 {
-                    "Paste 1 Item Into Folder".to_string()
+                    tr("Paste 1 Item Into Folder").to_string()
                 } else {
-                    format!("Paste {paste_n} Items Into Folder")
+                    trf!("Paste {n} Items Into Folder", n = paste_n)
                 };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
@@ -5595,14 +5611,14 @@ impl Shuffle {
             // --- file ops ---
             if !many {
                 let p = path.clone();
-                nodes.push(mi_hint("Rename", rename_hint(), move |this, window, cx| {
+                nodes.push(mi_hint(tr("Rename"), rename_hint(), move |this, window, cx| {
                     this.close_context_menu(cx);
                     this.begin_rename(pane, p.clone(), window, cx);
                 }));
             }
             {
                 let ts = targets.clone();
-                let label = if many { format!("Duplicate {n} Items") } else { "Duplicate".to_string() };
+                let label = if many { trf!("Duplicate {n} Items", n = n) } else { tr("Duplicate").to_string() };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     for p in &ts {
@@ -5612,7 +5628,7 @@ impl Shuffle {
             }
             if !many {
                 let p = path.clone();
-                nodes.push(mi("Make Alias", move |this, _, cx| {
+                nodes.push(mi(tr("Make Alias"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.make_alias(pane, p.clone(), cx);
                 }));
@@ -5620,10 +5636,10 @@ impl Shuffle {
             if self.tab(pane).remote.is_none() {
                 let ts = targets.clone();
                 let label = match (self.symlink_dest(pane).is_some(), many) {
-                    (true, false) => "Make Symlink in Other Pane".to_string(),
-                    (true, true) => format!("Make {n} Symlinks in Other Pane"),
-                    (false, false) => "Make Symlink".to_string(),
-                    (false, true) => format!("Make {n} Symlinks"),
+                    (true, false) => tr("Make Symlink in Other Pane").to_string(),
+                    (true, true) => trf!("Make {n} Symlinks in Other Pane", n = n),
+                    (false, false) => tr("Make Symlink").to_string(),
+                    (false, true) => trf!("Make {n} Symlinks", n = n),
                 };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
@@ -5632,7 +5648,7 @@ impl Shuffle {
             }
             {
                 let ts = targets.clone();
-                let label = if many { format!("Compress {n} Items") } else { "Compress".to_string() };
+                let label = if many { trf!("Compress {n} Items", n = n) } else { tr("Compress").to_string() };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.compress_targets(pane, ts.clone(), cx);
@@ -5642,7 +5658,7 @@ impl Shuffle {
                 // The native share popover (AirDrop, Messages, Mail, Notes, …),
                 // anchored where the menu was opened — same as Finder's Share….
                 let ts = targets.clone();
-                nodes.push(mi("Share…", move |this, window, cx| {
+                nodes.push(mi(tr("Share…"), move |this, window, cx| {
                     let at = this.context_menu.as_ref().map(|m| (m.x, m.y)).unwrap_or_default();
                     this.close_context_menu(cx);
                     if let Some(view) = ns_view_ptr(window) {
@@ -5652,12 +5668,12 @@ impl Shuffle {
             }
             if !many {
                 let p = path.clone();
-                nodes.push(mi("Get Info", move |this, _, cx| {
+                nodes.push(mi(tr("Get Info"), move |this, _, cx| {
                     this.open_get_info(p.clone(), cx);
                 }));
             } else {
                 let ts = targets.clone();
-                nodes.push(mi(format!("Rename {n} Items…"), move |this, window, cx| {
+                nodes.push(mi(trf!("Rename {n} Items…", n = n), move |this, window, cx| {
                     this.open_batch_rename(pane, ts.clone(), window, cx);
                 }));
             }
@@ -5669,12 +5685,12 @@ impl Shuffle {
                     let dest = other_tab.current_dir.clone();
                     let where_ = path_label(&dest);
                     let (ts, d) = (targets.clone(), dest.clone());
-                    nodes.push(mi(format!("Copy to “{where_}”"), move |this, _, cx| {
+                    nodes.push(mi(trf!("Copy to “{folder}”", folder = where_), move |this, _, cx| {
                         this.close_context_menu(cx);
                         this.copy_items(d.clone(), ts.clone(), cx);
                     }));
                     let (ts, d) = (targets.clone(), dest);
-                    nodes.push(mi(format!("Move to “{where_}”"), move |this, _, cx| {
+                    nodes.push(mi(trf!("Move to “{folder}”", folder = where_), move |this, _, cx| {
                         this.close_context_menu(cx);
                         this.move_items(d.clone(), ts.clone(), cx);
                     }));
@@ -5682,13 +5698,13 @@ impl Shuffle {
             }
             if !many {
                 let p = path.clone();
-                nodes.push(mi("Reveal in Finder", move |this, _, cx| {
+                nodes.push(mi(tr("Reveal in Finder"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     let _ = Command::new("open").arg("-R").arg(&p).spawn();
                 }));
                 let p = path.clone();
                 let already = self.bookmarks.iter().any(|b| b == &p);
-                let label = if already { "Remove Bookmark" } else { "Add to Bookmarks" };
+                let label = if already { tr("Remove Bookmark") } else { tr("Add to Bookmarks") };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     if already {
@@ -5700,7 +5716,7 @@ impl Shuffle {
                 // "Add to Group ▸" (only when groups are enabled and exist).
                 if prefs().groups_enabled && !self.groups.is_empty() {
                     nodes.push(MenuNode::Sub {
-                        label: "Add to Group".into(),
+                        label: tr("Add to Group").into(),
                         items: self.add_to_group_nodes(&path),
                     });
                 }
@@ -5709,16 +5725,16 @@ impl Shuffle {
 
             // --- tags / actions ---
             nodes.push(MenuNode::Sub {
-                label: "Tags".into(),
+                label: tr("Tags").into(),
                 items: self.tags_nodes(pane, &targets),
             });
             if !many {
                 nodes.push(MenuNode::Sub {
-                    label: "Quick Actions".into(),
+                    label: tr("Quick Actions").into(),
                     items: self.quick_actions_nodes(pane, &path),
                 });
                 nodes.push(MenuNode::Sub {
-                    label: "Services".into(),
+                    label: tr("Services").into(),
                     items: self.services_nodes(&path, is_dir),
                 });
             }
@@ -5727,7 +5743,7 @@ impl Shuffle {
             // --- destructive, at the bottom like Finder ---
             {
                 let ts = targets.clone();
-                let label = if many { format!("Move {n} Items to Trash") } else { "Move to Trash".to_string() };
+                let label = if many { trf!("Move {n} Items to Trash", n = n) } else { tr("Move to Trash").to_string() };
                 nodes.push(mi_danger(label, Some("⌫"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.trash_items(pane, &ts, cx);
@@ -5735,7 +5751,7 @@ impl Shuffle {
             }
             push_menu_sep(&mut nodes);
         } else if paste_n > 0 {
-            let label = if paste_n == 1 { "Paste 1 Item".to_string() } else { format!("Paste {paste_n} Items") };
+            let label = if paste_n == 1 { tr("Paste 1 Item").to_string() } else { trf!("Paste {n} Items", n = paste_n) };
             nodes.push(mi(label, move |this, _, cx| {
                 this.close_context_menu(cx);
                 let dir = this.tab(pane).current_dir.clone();
@@ -5747,7 +5763,7 @@ impl Shuffle {
         if on_background {
             let dir = self.tab(pane).current_dir.clone();
             if cloud_kind(&dir).is_some() && cloudctl_path().is_some() {
-                let label = format!("Sync Now with {}", cloud_provider_name(&dir));
+                let label = trf!("Sync Now with {provider}", provider = cloud_provider_name(&dir));
                 nodes.push(mi(label, move |this, _, cx| {
                     this.cloud_sync(pane, dir.clone(), cx);
                 }));
@@ -5755,9 +5771,9 @@ impl Shuffle {
             }
             if let Some(search) = self.current_search(pane) {
                 let label = if self.saved_searches.contains(&search) {
-                    "Forget This Saved Search".to_string()
+                    tr("Forget This Saved Search").to_string()
                 } else {
-                    format!("Save Search {}", search.label())
+                    trf!("Save Search {search}", search = search.label())
                 };
                 nodes.push(mi(label, move |this, _, cx| {
                     this.close_context_menu(cx);
@@ -5766,7 +5782,7 @@ impl Shuffle {
                 push_menu_sep(&mut nodes);
             }
             if self.tab(pane).remote.is_none() && self.current_search(pane).is_none() {
-                let flat_label = if self.tab(pane).flat { "Hide Files in Subfolders" } else { "Show Files in Subfolders" };
+                let flat_label = if self.tab(pane).flat { tr("Hide Files in Subfolders") } else { tr("Show Files in Subfolders") };
                 nodes.push(mi(flat_label, move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.toggle_flat_view(pane, cx);
@@ -5774,11 +5790,11 @@ impl Shuffle {
                 push_menu_sep(&mut nodes);
             }
         }
-        nodes.push(mi("New Folder", move |this, window, cx| {
+        nodes.push(mi(tr("New Folder"), move |this, window, cx| {
             this.close_context_menu(cx);
             this.new_folder(pane, window, cx);
         }));
-        nodes.push(mi("New File", move |this, window, cx| {
+        nodes.push(mi(tr("New File"), move |this, window, cx| {
             this.close_context_menu(cx);
             this.new_file(pane, window, cx);
         }));
@@ -5793,45 +5809,45 @@ impl Shuffle {
         let on_phone = matches!(self.tab(pane).remote, Some(Remote::Mtp(_)));
         if let Some((path, is_dir)) = target {
             let p = path.clone();
-            let label = if is_dir { "Open" } else { "Open (Download)" };
+            let label = if is_dir { tr("Open") } else { tr("Open (Download)") };
             nodes.push(mi(label, move |this, _, cx| {
                 this.close_context_menu(cx);
                 this.open_path(pane, p.clone(), is_dir, cx);
             }));
             if !is_dir && !on_phone {
                 let p = path.clone();
-                nodes.push(mi("Edit (Saves Back to Server)", move |this, _, cx| {
+                nodes.push(mi(tr("Edit (Saves Back to Server)"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.edit_remote(pane, p.clone(), cx);
                 }));
             }
             if !is_dir || on_phone {
                 let p = path.clone();
-                nodes.push(mi("Download to Downloads", move |this, _, cx| {
+                nodes.push(mi(tr("Download to Downloads"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.download_remote(pane, p.clone(), None, false, cx);
                 }));
             } else {
                 let p = path.clone();
-                nodes.push(mi("Open in Terminal", move |this, _, cx| {
+                nodes.push(mi(tr("Open in Terminal"), move |this, _, cx| {
                     this.close_context_menu(cx);
                     this.remote_terminal(pane, p.clone(), cx);
                 }));
             }
             nodes.push(MenuNode::Sep);
             let p = path.clone();
-            nodes.push(mi_hint("Rename", rename_hint(), move |this, window, cx| {
+            nodes.push(mi_hint(tr("Rename"), rename_hint(), move |this, window, cx| {
                 this.close_context_menu(cx);
                 this.begin_rename(pane, p.clone(), window, cx);
             }));
             let p = path.clone();
-            nodes.push(mi("Copy Path", move |this, _, cx| {
+            nodes.push(mi(tr("Copy Path"), move |this, _, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(p.to_string_lossy().into_owned()));
                 this.close_context_menu(cx);
             }));
             nodes.push(MenuNode::Sep);
             let p = path.clone();
-            let delete_label = if on_phone { "Delete from Phone" } else { "Delete from Server" };
+            let delete_label = if on_phone { tr("Delete from Phone") } else { tr("Delete from Server") };
             nodes.push(mi_danger(delete_label, Some("⌫"), move |this, _, cx| {
                 this.close_context_menu(cx);
                 this.confirm_delete = Some((pane, vec![p.clone()]));
@@ -5840,18 +5856,18 @@ impl Shuffle {
             }));
             nodes.push(MenuNode::Sep);
         }
-        nodes.push(mi("New Folder", move |this, window, cx| {
+        nodes.push(mi(tr("New Folder"), move |this, window, cx| {
             this.close_context_menu(cx);
             this.new_folder(pane, window, cx);
         }));
-        nodes.push(mi("New File", move |this, window, cx| {
+        nodes.push(mi(tr("New File"), move |this, window, cx| {
             this.close_context_menu(cx);
             this.new_file(pane, window, cx);
         }));
         if !on_phone {
             nodes.push(MenuNode::Sep);
             let here = self.tab(pane).current_dir.clone();
-            nodes.push(mi("Open in Terminal", move |this, _, cx| {
+            nodes.push(mi(tr("Open in Terminal"), move |this, _, cx| {
                 this.close_context_menu(cx);
                 this.remote_terminal(pane, here.clone(), cx);
             }));
@@ -5867,7 +5883,7 @@ impl Shuffle {
         let opened = remote_terminal_script(&server, &dir.to_string_lossy(), prefs().ssh_use_system)
             .and_then(|script| Command::new("open").arg(&script).spawn().map(|_| ()).map_err(|e| e.to_string()));
         if let Err(e) = opened {
-            self.remote_error = Some(format!("Couldn't open a terminal: {e}"));
+            self.remote_error = Some(trf!("Couldn't open a terminal: {error}", error = e));
             cx.notify();
         }
     }
@@ -5904,12 +5920,12 @@ impl Shuffle {
         if known.is_none() && has_unsent_edits(&local) {
             self.start_remote_edit(&local, file_mtime(&local), cx);
             // (The error bar: it stays up until dismissed.)
-            self.remote_error = Some(format!("“{name}” has changes that never reached the server: save it to upload them"));
+            self.remote_error = Some(trf!("“{name}” has changes that never reached the server: save it to upload them", name = name));
             cx.notify();
             return;
         }
         let use_system = prefs().ssh_use_system;
-        self.set_notice_sticky(format!("Downloading “{name}” for editing…"), cx);
+        self.set_notice_sticky(trf!("Downloading “{name}” for editing…", name = name), cx);
         cx.spawn(async move |this, cx| {
             let (s, r, l) = (server, remote, local.clone());
             let got = cx
@@ -5925,7 +5941,7 @@ impl Shuffle {
             let _ = this.update(cx, |this, cx| match got {
                 Ok(mtime) => {
                     this.start_remote_edit(&local, mtime, cx);
-                    this.set_notice(format!("Editing “{name}”: each save uploads it to the server"), cx);
+                    this.set_notice(trf!("Editing “{name}”: each save uploads it to the server", name = name), cx);
                 }
                 Err(e) => {
                     this.notice = None;
@@ -5940,7 +5956,7 @@ impl Shuffle {
                     } else if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
                         e.opening = false;
                     }
-                    this.remote_error = Some(format!("Couldn't open “{name}” for editing: {e}"));
+                    this.remote_error = Some(trf!("Couldn't open “{name}” for editing: {error}", name = name, error = e));
                     cx.notify();
                 }
             });
@@ -6024,7 +6040,7 @@ impl Shuffle {
                 }
                 match res {
                     Ok(()) => {
-                        this.set_notice(format!("Saved “{name}” to {}", server.name), cx);
+                        this.set_notice(trf!("Saved “{name}” to {server}", name = name, server = server.name), cx);
                         // Refresh any pane showing that folder (size/date).
                         let folder = Path::new(&remote).parent().map(Path::to_path_buf);
                         for p in 0..this.panes.len() {
@@ -6038,7 +6054,7 @@ impl Shuffle {
                     }
                     // Left unsynced: tried again in 15 s, or on the next save.
                     Err(err) => {
-                        this.remote_error = Some(format!("Couldn't save “{name}” to the server: {err}"));
+                        this.remote_error = Some(trf!("Couldn't save “{name}” to the server: {err}", name = name, err = err));
                         cx.notify();
                     }
                 }
@@ -6051,7 +6067,7 @@ impl Shuffle {
     fn open_with_nodes(&self, path: &Path) -> Vec<MenuNode> {
         let apps = apps_for_file(path);
         if apps.is_empty() {
-            return vec![MenuNode::Disabled("No applications".into())];
+            return vec![MenuNode::Disabled(tr("No applications").into())];
         }
         apps.into_iter()
             .map(|(name, app)| {
@@ -6066,7 +6082,7 @@ impl Shuffle {
     /// "Add to Group" flyout — one row per group, ✓ when already a member.
     fn add_to_group_nodes(&self, path: &Path) -> Vec<MenuNode> {
         if self.groups.is_empty() {
-            return vec![MenuNode::Disabled("No groups".into())];
+            return vec![MenuNode::Disabled(tr("No groups").into())];
         }
         self.groups
             .iter()
@@ -6086,19 +6102,19 @@ impl Shuffle {
     fn tags_nodes(&self, pane: usize, targets: &[PathBuf]) -> Vec<MenuNode> {
         // (name, color dot, Finder label index)
         const TAGS: &[(&str, u32, u8)] = &[
-            ("None", 0x6b6b73, 0),
-            ("Red", 0xff5f57, 6),
-            ("Orange", 0xff9f0a, 7),
-            ("Yellow", 0xffd60a, 5),
-            ("Green", 0x34c759, 2),
-            ("Blue", 0x0a84ff, 4),
-            ("Purple", 0xbf5af0, 3),
-            ("Gray", 0x8e8e93, 1),
+            (tn!("None"), 0x6b6b73, 0),
+            (tn!("Red"), 0xff5f57, 6),
+            (tn!("Orange"), 0xff9f0a, 7),
+            (tn!("Yellow"), 0xffd60a, 5),
+            (tn!("Green"), 0x34c759, 2),
+            (tn!("Blue"), 0x0a84ff, 4),
+            (tn!("Purple"), 0xbf5af0, 3),
+            (tn!("Gray"), 0x8e8e93, 1),
         ];
         TAGS.iter()
             .map(|&(name, color, label)| {
                 let ts = targets.to_vec();
-                mi_dot(name, color, move |this, _, cx| {
+                mi_dot(tr(name), color, move |this, _, cx| {
                     for p in &ts {
                         this.set_tag(pane, p.clone(), label, cx);
                     }
@@ -6115,31 +6131,31 @@ impl Shuffle {
 
         if img {
             let p = path.to_path_buf();
-            items.push(mi("Rotate Left", move |this, _, cx| {
+            items.push(mi(tr("Rotate Left"), move |this, _, cx| {
                 this.rotate_image(pane, p.clone(), -90, cx);
             }));
             let p = path.to_path_buf();
-            items.push(mi("Rotate Right", move |this, _, cx| {
+            items.push(mi(tr("Rotate Right"), move |this, _, cx| {
                 this.rotate_image(pane, p.clone(), 90, cx);
             }));
         }
         if img || pdf {
             let p = path.to_path_buf();
-            items.push(mi("Markup", move |this, _, cx| {
+            items.push(mi(tr("Markup"), move |this, _, cx| {
                 this.close_context_menu(cx);
                 let _ = Command::new("open").arg("-a").arg("Preview").arg(&p).spawn();
             }));
         }
         if img {
             let p = path.to_path_buf();
-            items.push(mi("Create PDF", move |this, _, cx| {
+            items.push(mi(tr("Create PDF"), move |this, _, cx| {
                 this.convert_image(pane, p.clone(), "pdf", "pdf", cx);
             }));
             // Convert Image to … (sips formats).
             for (label, fmt, ext) in [
-                ("Convert to JPEG", "jpeg", "jpg"),
-                ("Convert to PNG", "png", "png"),
-                ("Convert to HEIC", "heic", "heic"),
+                (tr("Convert to JPEG"), "jpeg", "jpg"),
+                (tr("Convert to PNG"), "png", "png"),
+                (tr("Convert to HEIC"), "heic", "heic"),
             ] {
                 let (fmt, ext) = (fmt.to_string(), ext.to_string());
                 let p = path.to_path_buf();
@@ -6150,13 +6166,13 @@ impl Shuffle {
             // Remove Background (native Vision helper, if compiled in).
             if removebg_path().is_some() {
                 let p = path.to_path_buf();
-                items.push(mi("Remove Background", move |this, _, cx| {
+                items.push(mi(tr("Remove Background"), move |this, _, cx| {
                     this.remove_background(pane, p.clone(), cx);
                 }));
             }
         }
         if items.is_empty() {
-            items.push(MenuNode::Disabled("No quick actions".into()));
+            items.push(MenuNode::Disabled(tr("No quick actions").into()));
         }
         items
     }
@@ -6166,7 +6182,7 @@ impl Shuffle {
         let mut items: Vec<MenuNode> = Vec::new();
         if is_image(path) {
             let p = path.to_path_buf();
-            items.push(mi("Set Desktop Picture", move |this, _, cx| {
+            items.push(mi(tr("Set Desktop Picture"), move |this, _, cx| {
                 this.set_desktop_picture(p.clone(), cx);
             }));
         }
@@ -6178,13 +6194,13 @@ impl Shuffle {
         };
         for (name, app) in installed_terminals() {
             let d = dir.clone();
-            items.push(mi(format!("Open in {name}"), move |this, _, cx| {
+            items.push(mi(trf!("Open in {name}", name = name), move |this, _, cx| {
                 this.close_context_menu(cx);
                 let _ = Command::new("open").arg("-a").arg(&app).arg(&d).spawn();
             }));
         }
         if items.is_empty() {
-            items.push(MenuNode::Disabled("No services".into()));
+            items.push(MenuNode::Disabled(tr("No services").into()));
         }
         items
     }
@@ -6192,7 +6208,7 @@ impl Shuffle {
     /// Paste the pasteboard's files into `dir` (background copy, then refresh).
     fn paste_into(&mut self, pane: usize, dir: PathBuf, cx: &mut Context<Self>) {
         if self.tab(pane).search.is_some() && dir == self.tab(pane).current_dir {
-            self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+            self.set_notice(tr(SEARCH_NOT_A_FOLDER).into(), cx);
             return;
         }
         let srcs = pasteboard_file_paths();
@@ -6232,14 +6248,14 @@ impl Shuffle {
                 match made {
                     // Items of several folders: say where the archive went.
                     Ok((at, true)) if scattered => {
-                        this.set_notice(format!("Compressed to “{}” in “{}”", path_label(&at), path_label(&parent)), cx)
+                        this.set_notice(trf!("Compressed to “{name}” in “{folder}”", name = path_label(&at), folder = path_label(&parent)), cx)
                     }
                     Ok((_, true)) => {}
                     Ok((at, false)) => {
                         this.remote_error =
-                            Some(format!("“{}” is missing files that couldn\u{2019}t be read", path_label(&at)))
+                            Some(trf!("“{name}” is missing files that couldn\u{2019}t be read", name = path_label(&at)))
                     }
-                    Err(_) => this.remote_error = Some(failed_notice("compress", &srcs, "")),
+                    Err(_) => this.remote_error = Some(trf!("Couldn’t compress {items}", items = quoted_items(&srcs))),
                 }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
@@ -6497,7 +6513,7 @@ impl Shuffle {
                         .text_color(rgb(t.accent))
                         .child(if grouped { "✓" } else { " " }),
                 )
-                .child("Group by Kind")
+                .child(tr("Group by Kind"))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.sort_menu = None;
                     this.toggle_group_by_kind(cx);
@@ -6540,16 +6556,17 @@ impl Shuffle {
         let t = theme();
         let (pane, paths) = self.confirm_delete.as_ref().expect("only when open");
         // Servers and phones have no Trash.
-        let place = self.panes.get(*pane).and_then(|p| p.tabs[p.active].remote.as_ref()).map(|r| match r {
-            Remote::Sftp(_) => "server",
-            Remote::Mtp(_) => "phone",
+        let from_server = self.panes.get(*pane).and_then(|p| p.tabs[p.active].remote.as_ref()).map(|r| match r {
+            Remote::Sftp(_) => true,
+            Remote::Mtp(_) => false,
         });
-        let permanent = self.delete_permanent || place.is_some();
-        let what = if paths.len() == 1 { format!("“{}”", path_label(&paths[0])) } else { format!("{} items", paths.len()) };
-        let msg = match place {
-            Some(place) => format!("Delete {what} from the {place}?"),
-            None if permanent => format!("Delete {what} immediately?"),
-            None => format!("Move {what} to the Trash?"),
+        let permanent = self.delete_permanent || from_server.is_some();
+        let what = if paths.len() == 1 { trf!("“{name}”", name = path_label(&paths[0])) } else { items_label(paths.len()) };
+        let msg = match from_server {
+            Some(true) => trf!("Delete {items} from the server?", items = what),
+            Some(false) => trf!("Delete {items} from the phone?", items = what),
+            None if permanent => trf!("Delete {items} immediately?", items = what),
+            None => trf!("Move {items} to the Trash?", items = what),
         };
 
         div()
@@ -6586,9 +6603,9 @@ impl Shuffle {
                             .text_xs()
                             .text_color(rgb(t.text_muted))
                             .child(if permanent {
-                                "This can’t be undone — nothing goes to the Trash."
+                                tr("This can’t be undone — nothing goes to the Trash.")
                             } else {
-                                "They can be recovered from the Trash."
+                                tr("They can be recovered from the Trash.")
                             }),
                     )
                     .child(
@@ -6606,7 +6623,7 @@ impl Shuffle {
                                     .text_color(rgb(t.text))
                                     .bg(rgb(t.hover))
                                     .hover(|s| s.bg(rgb(t.selected)))
-                                    .child("Cancel")
+                                    .child(tr("Cancel"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.confirm_delete = None;
                                         cx.notify();
@@ -6622,7 +6639,7 @@ impl Shuffle {
                                     .text_color(rgb(0xffffff))
                                     .bg(rgb(0xd9544f))
                                     .hover(|s| s.bg(rgb(0xc6433e)))
-                                    .child(if permanent { "Delete" } else { "Move to Trash" })
+                                    .child(if permanent { tr("Delete") } else { tr("Move to Trash") })
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.perform_delete(cx);
                                     })),
@@ -6677,12 +6694,12 @@ impl Shuffle {
                     .border_color(rgb(t.border_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx: &mut App| cx.stop_propagation())
-                    .child(div().text_color(rgb(t.text)).child(format!("Trust “{label}”?")))
+                    .child(div().text_color(rgb(t.text)).child(trf!("Trust “{label}”?", label = label)))
                     .child(
                         div().text_xs().text_color(rgb(t.text_muted)).child(
-                            "This is the first connection to this server from this Mac. Check that the \
+                            tr("This is the first connection to this server from this Mac. Check that the \
                              fingerprint below matches the server's (its admin can tell you, or run \
-                             ssh-keygen -lf on its host key) before trusting it.",
+                             ssh-keygen -lf on its host key) before trusting it."),
                         ),
                     )
                     .child(
@@ -6702,13 +6719,13 @@ impl Shuffle {
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(button("trust-cancel", "Cancel", false).on_click(cx.listener(
+                            .child(button("trust-cancel", tr("Cancel"), false).on_click(cx.listener(
                                 |this, _: &ClickEvent, _, cx| {
                                     this.host_trust = None;
                                     cx.notify();
                                 },
                             )))
-                            .child(button("trust-ok", "Trust and Connect", true).on_click(cx.listener(
+                            .child(button("trust-ok", tr("Trust and Connect"), true).on_click(cx.listener(
                                 |this, _: &ClickEvent, _, cx| {
                                     if let Some((server, u)) = this.host_trust.take() {
                                         ssh::approve_host(&u);
@@ -6726,7 +6743,7 @@ impl Shuffle {
         let pending = self.pending_paste.as_ref().expect("only when open");
         let (_, dest) = pending.asking().expect("open only while asking");
         let folder = dest.parent().map(path_label).unwrap_or_default();
-        let msg = format!("An item named “{}” already exists in “{folder}”.", path_label(dest));
+        let msg = trf!("An item named “{name}” already exists in “{folder}”.", name = path_label(dest), folder = folder);
         let left = pending.undecided_count();
         let apply_all = pending.apply_to_all;
 
@@ -6770,7 +6787,7 @@ impl Shuffle {
                         div()
                             .text_xs()
                             .text_color(rgb(t.text_muted))
-                            .child("Replace moves the existing item to the Trash; Undo brings it back."),
+                            .child(tr("Replace moves the existing item to the Trash; Undo brings it back.")),
                     )
                     .children((left > 1).then(|| {
                         div()
@@ -6788,7 +6805,7 @@ impl Shuffle {
                                     .border_color(rgb(t.border_strong))
                                     .when(apply_all, |d| d.bg(rgb(t.accent))),
                             )
-                            .child(format!("Apply to all ({left} items)"))
+                            .child(trf!("Apply to all ({left} items)", left = left))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                 if let Some(p) = this.pending_paste.as_mut() {
                                     p.apply_to_all = !p.apply_to_all;
@@ -6802,12 +6819,12 @@ impl Shuffle {
                             .justify_end()
                             .gap_2()
                             .child(
-                                button("conflict-stop", "Stop", false)
+                                button("conflict-stop", tr("Stop"), false)
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop_paste(cx))),
                             )
-                            .child(button("conflict-skip", "Skip", false).on_click(decide(ConflictChoice::Skip)))
-                            .child(button("conflict-keep", "Keep Both", false).on_click(decide(ConflictChoice::KeepBoth)))
-                            .child(button("conflict-replace", "Replace", true).on_click(decide(ConflictChoice::Replace))),
+                            .child(button("conflict-skip", tr("Skip"), false).on_click(decide(ConflictChoice::Skip)))
+                            .child(button("conflict-keep", tr("Keep Both"), false).on_click(decide(ConflictChoice::KeepBoth)))
+                            .child(button("conflict-replace", tr("Replace"), true).on_click(decide(ConflictChoice::Replace))),
                     ),
             )
     }
@@ -6931,7 +6948,7 @@ impl Shuffle {
             .or_else(|| url.strip_prefix("ssh://"))
         {
             if without_password(&url).is_none() {
-                self.remote_error = Some("The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab.".into());
+                self.remote_error = Some(tr("The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab.").into());
                 cx.notify();
                 return;
             }
@@ -7075,8 +7092,8 @@ impl Shuffle {
             .p_1()
             .rounded_md()
             .bg(rgb(t.bg))
-            .child(mode_tab("Quick Connect", ServerMode::Quick))
-            .child(mode_tab("Credentials", ServerMode::Credentials));
+            .child(mode_tab(tr("Quick Connect"), ServerMode::Quick))
+            .child(mode_tab(tr("Credentials"), ServerMode::Credentials));
 
         // A labeled input row for the Credentials tab.
         let field_row = |label: &'static str, cf: CredField, value: &str, secret: bool| {
@@ -7131,7 +7148,7 @@ impl Shuffle {
                 let mut recent = div().flex().flex_col().gap_1();
                 if !self.server_history.is_empty() {
                     recent = recent
-                        .child(div().text_xs().text_color(rgb(t.text_dim)).child("Recent"));
+                        .child(div().text_xs().text_color(rgb(t.text_dim)).child(tr("Recent")));
                     for u in self.server_history.iter().take(5) {
                         let target = u.clone();
                         recent = recent.child(
@@ -7155,7 +7172,7 @@ impl Shuffle {
                     .flex_col()
                     .gap_3()
                     .child(div().text_xs().text_color(rgb(t.text_muted)).child(
-                        "Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH.",
+                        tr("Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH."),
                     ))
                     .child(
                         div()
@@ -7178,16 +7195,16 @@ impl Shuffle {
                 .flex()
                 .flex_col()
                 .gap_3()
-                .child(field_row("Name (optional)", CredField::Name, &form.name, false))
-                .child(field_row("Host", CredField::Host, &form.host, false))
-                .child(field_row("Username", CredField::User, &form.user, false))
-                .child(field_row("Port (optional)", CredField::Port, &form.port, false))
-                .child(field_row("Password", CredField::Password, &form.password, true))
+                .child(field_row(tr("Name (optional)"), CredField::Name, &form.name, false))
+                .child(field_row(tr("Host"), CredField::Host, &form.host, false))
+                .child(field_row(tr("Username"), CredField::User, &form.user, false))
+                .child(field_row(tr("Port (optional)"), CredField::Port, &form.port, false))
+                .child(field_row(tr("Password"), CredField::Password, &form.password, true))
                 .child(
                     div()
                         .text_xs()
                         .text_color(rgb(t.text_dim))
-                        .child("Password is stored in your macOS Keychain — Tab moves between fields."),
+                        .child(tr("Password is stored in your macOS Keychain — Tab moves between fields.")),
                 )
                 .into_any_element(),
         };
@@ -7227,7 +7244,7 @@ impl Shuffle {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text))
-                            .child("Connect to Server"),
+                            .child(tr("Connect to Server")),
                     )
                     .child(tabs)
                     .child(body)
@@ -7264,7 +7281,7 @@ impl Shuffle {
                                 div()
                                     .text_xs()
                                     .text_color(rgb(t.text_muted))
-                                    .child("Reconnect on launch"),
+                                    .child(tr("Reconnect on launch")),
                             ),
                     )
                     .child(
@@ -7282,7 +7299,7 @@ impl Shuffle {
                                     .text_color(rgb(t.text))
                                     .bg(rgb(t.hover))
                                     .hover(|s| s.bg(rgb(t.selected)))
-                                    .child("Cancel")
+                                    .child(tr("Cancel"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.server_dialog = None;
                                         cx.notify();
@@ -7298,7 +7315,7 @@ impl Shuffle {
                                     .text_color(rgb(0xffffff))
                                     .bg(rgb(t.accent))
                                     .hover(|s| s.bg(Theme::alpha(t.accent, 0xdd)))
-                                    .child("Connect")
+                                    .child(tr("Connect"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.submit_server_dialog(cx);
                                     })),
@@ -7365,25 +7382,25 @@ impl Shuffle {
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(t.text))
-                            .child("Connect over SSH"),
+                            .child(tr("Connect over SSH")),
                     )
                     .child(div().text_xs().text_color(rgb(t.text_muted)).child(
-                        "How should Shuffle authenticate to SFTP servers? You can change this \
-                         anytime in Settings \u{2192} Connections.",
+                        tr("How should Shuffle authenticate to SFTP servers? You can change this \
+                         anytime in Settings \u{2192} Connections."),
                     ))
                     .child(choice(
                         "ssh-use-system",
-                        "Use my ~/.ssh configuration",
-                        "Connect with your existing SSH keys, config aliases, and known_hosts. \
-                         Nothing is stored in the app. Recommended.",
+                        tr("Use my ~/.ssh configuration"),
+                        tr("Connect with your existing SSH keys, config aliases, and known_hosts. \
+                         Nothing is stored in the app. Recommended."),
                         true,
                         true,
                     ))
                     .child(choice(
                         "ssh-credentials",
-                        "Enter credentials per server",
-                        "Type a username and password for each server; passwords are saved in \
-                         your macOS Keychain.",
+                        tr("Enter credentials per server"),
+                        tr("Type a username and password for each server; passwords are saved in \
+                         your macOS Keychain."),
                         false,
                         false,
                     )),
@@ -7395,7 +7412,7 @@ impl Shuffle {
         let t = theme();
         let name = self.group_dialog.clone().unwrap_or_default();
         let placeholder = name.is_empty();
-        let shown = if placeholder { "Group name".to_string() } else { name.clone() };
+        let shown = if placeholder { tr("Group name").to_string() } else { name.clone() };
 
         div()
             .absolute()
@@ -7425,7 +7442,7 @@ impl Shuffle {
                     .border_color(rgb(t.border_strong))
                     .shadow_lg()
                     .on_mouse_down(MouseButton::Left, |_, _, cx: &mut App| cx.stop_propagation())
-                    .child(div().text_color(rgb(t.text)).child("New Group"))
+                    .child(div().text_color(rgb(t.text)).child(tr("New Group")))
                     .child(
                         div()
                             .flex()
@@ -7454,7 +7471,7 @@ impl Shuffle {
                                     .text_color(rgb(t.text))
                                     .bg(rgb(t.hover))
                                     .hover(|s| s.bg(rgb(t.selected)))
-                                    .child("Cancel")
+                                    .child(tr("Cancel"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         this.group_dialog = None;
                                         cx.notify();
@@ -7470,7 +7487,7 @@ impl Shuffle {
                                     .text_color(rgb(0xffffff))
                                     .bg(rgb(t.accent))
                                     .hover(|s| s.bg(Theme::alpha(t.accent, 0xdd)))
-                                    .child("Create")
+                                    .child(tr("Create"))
                                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                         if let Some(name) = this.group_dialog.clone() {
                                             this.create_group(&name, cx);
@@ -7490,7 +7507,7 @@ impl Shuffle {
             SidebarTarget::Empty => {
                 if groups_on {
                     items.push(
-                        ctx_item("New Group", cx.listener(|this, _: &ClickEvent, _, cx| {
+                        ctx_item(tr("New Group"), cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.close_sidebar_menu(cx);
                             this.open_group_dialog(cx);
                         }))
@@ -7502,7 +7519,7 @@ impl Shuffle {
                 if let Some(ix) = self.bookmarks.iter().position(|b| *b == p) {
                     if ix > 0 {
                         items.push(
-                            ctx_item("Move Up", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            ctx_item(tr("Move Up"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.close_sidebar_menu(cx);
                                 this.move_bookmark(ix, ix - 1, cx);
                             }))
@@ -7511,7 +7528,7 @@ impl Shuffle {
                     }
                     if ix + 1 < self.bookmarks.len() {
                         items.push(
-                            ctx_item("Move Down", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            ctx_item(tr("Move Down"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.close_sidebar_menu(cx);
                                 this.move_bookmark(ix, ix + 1, cx);
                             }))
@@ -7523,7 +7540,7 @@ impl Shuffle {
                     }
                 }
                 items.push(
-                    ctx_item("Remove Bookmark", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Remove Bookmark"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.remove_bookmark(&p, cx);
                     }))
@@ -7533,7 +7550,7 @@ impl Shuffle {
             SidebarTarget::GroupHeader(idx) => {
                 if groups_on {
                     items.push(
-                        ctx_item("New Group", cx.listener(|this, _: &ClickEvent, _, cx| {
+                        ctx_item(tr("New Group"), cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.close_sidebar_menu(cx);
                             this.open_group_dialog(cx);
                         }))
@@ -7542,7 +7559,7 @@ impl Shuffle {
                     items.push(ctx_separator().into_any_element());
                 }
                 items.push(
-                    ctx_item("Delete Group", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Delete Group"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.delete_group(idx, cx);
                     }))
@@ -7551,7 +7568,7 @@ impl Shuffle {
             }
             SidebarTarget::GroupMember(idx, p) => {
                 items.push(
-                    ctx_item("Remove from Group", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Remove from Group"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.remove_from_group(idx, &p, cx);
                     }))
@@ -7561,7 +7578,7 @@ impl Shuffle {
             SidebarTarget::Volume(p) => {
                 let open = p.clone();
                 items.push(
-                    ctx_item("Open", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Open"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.navigate_to(open.clone(), cx);
                     }))
@@ -7569,7 +7586,7 @@ impl Shuffle {
                 );
                 items.push(ctx_separator().into_any_element());
                 items.push(
-                    ctx_item("Eject", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Eject"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.eject_volume(p.clone(), cx);
                     }))
@@ -7579,7 +7596,7 @@ impl Shuffle {
             SidebarTarget::Favorite(fav) => {
                 let open = fav.path.clone();
                 items.push(
-                    ctx_item("Open", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Open"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.navigate_to(open.clone(), cx);
                     }))
@@ -7587,7 +7604,7 @@ impl Shuffle {
                 );
                 items.push(ctx_separator().into_any_element());
                 items.push(
-                    ctx_item("Remove from Favorites", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Remove from Favorites"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         set_favorite_hidden(&fav.id, true);
                         cx.notify();
@@ -7598,7 +7615,7 @@ impl Shuffle {
             SidebarTarget::Sftp(server) => {
                 let s = server.clone();
                 items.push(
-                    ctx_item("Connect", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Connect"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.connect_sftp(s.clone(), cx);
                     }))
@@ -7606,14 +7623,14 @@ impl Shuffle {
                 );
                 let s = server.clone();
                 items.push(
-                    ctx_item("Edit\u{2026}", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Edit\u{2026}"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.edit_server(&s, cx);
                     }))
                     .into_any_element(),
                 );
                 let s = server.clone();
                 items.push(
-                    ctx_item("Remove", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Remove"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         if s.use_password {
                             keychain_delete_password(&s);
@@ -7629,14 +7646,14 @@ impl Shuffle {
             }
             SidebarTarget::Tab(pane, tab) => {
                 items.push(
-                    ctx_item("New Tab", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("New Tab"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.new_tab_in(pane, cx);
                     }))
                     .into_any_element(),
                 );
                 items.push(
-                    ctx_item("Duplicate Tab", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Duplicate Tab"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.duplicate_tab(pane, tab, cx);
                     }))
@@ -7644,7 +7661,7 @@ impl Shuffle {
                 );
                 items.push(ctx_separator().into_any_element());
                 items.push(
-                    ctx_item("Close Tab", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Close Tab"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.close_tab(pane, tab, cx);
                     }))
@@ -7653,7 +7670,7 @@ impl Shuffle {
                 // Only offer "Close Other Tabs" when there's more than one.
                 if self.pane(pane).tabs.len() > 1 {
                     items.push(
-                        ctx_item("Close Other Tabs", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        ctx_item(tr("Close Other Tabs"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.close_sidebar_menu(cx);
                             this.close_other_tabs(pane, tab, cx);
                         }))
@@ -7663,7 +7680,7 @@ impl Shuffle {
             }
             SidebarTarget::NavBar(pane) => {
                 items.push(
-                    ctx_item("New Tab", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("New Tab"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         this.new_tab_in(pane, cx);
                     }))
@@ -7673,7 +7690,7 @@ impl Shuffle {
                 let is_remote = self.tab(pane).remote.is_some();
                 let dc = dir.clone();
                 items.push(
-                    ctx_item("Copy Path", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    ctx_item(tr("Copy Path"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.close_sidebar_menu(cx);
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             dc.to_string_lossy().into_owned(),
@@ -7685,7 +7702,7 @@ impl Shuffle {
                 if !is_remote {
                     let dr = dir.clone();
                     items.push(
-                        ctx_item("Reveal in Finder", cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        ctx_item(tr("Reveal in Finder"), cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.close_sidebar_menu(cx);
                             let _ = Command::new("open").arg(&dr).spawn();
                         }))
@@ -7695,7 +7712,7 @@ impl Shuffle {
             }
         }
         if items.is_empty() {
-            items.push(ctx_disabled("No actions").into_any_element());
+            items.push(ctx_disabled(tr("No actions")).into_any_element());
         }
 
         div()
@@ -7841,7 +7858,7 @@ impl Shuffle {
         cx.spawn(async move |this, cx| {
             let prepared = cx
                 .background_spawn(async move {
-                    let bundle = bundle.ok_or_else(|| "couldn't locate the app bundle".to_string())?;
+                    let bundle = bundle.ok_or_else(|| tr("couldn't locate the app bundle").to_string())?;
                     let ready = download_and_verify_update()?;
                     Ok::<_, String>((bundle, ready))
                 })
@@ -7897,10 +7914,7 @@ impl Shuffle {
         let bar = match status {
             UpdateStatus::Available(ver) => bar
                 .child(div().child("↑").text_sm())
-                .child(div().flex_1().child(format!(
-                    "Shuffle {ver} is available (you have v{}).",
-                    env!("CARGO_PKG_VERSION")
-                )))
+                .child(div().flex_1().child(trf!("Shuffle {ver} is available (you have v{current}).", ver = ver, current = env!("CARGO_PKG_VERSION"))))
                 .child(
                     div()
                         .id("update-install")
@@ -7910,7 +7924,7 @@ impl Shuffle {
                         .bg(rgba(0xffffff33))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgba(0xffffff55)))
-                        .child("Update")
+                        .child(tr("Update"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| this.start_self_update(cx)),
@@ -7933,11 +7947,11 @@ impl Shuffle {
             UpdateStatus::Downloading(ver) => bar.child(div().child("↓").text_sm()).child(
                 div()
                     .flex_1()
-                    .child(format!("Downloading Shuffle {ver}… the app will relaunch itself.")),
+                    .child(trf!("Downloading Shuffle {ver}… the app will relaunch itself.", ver = ver)),
             ),
             UpdateStatus::Failed(reason) => bar
                 .child(div().child("⚠").text_sm())
-                .child(div().flex_1().child(format!("Update failed: {reason}.")))
+                .child(div().flex_1().child(trf!("Update failed: {reason}.", reason = reason)))
                 .child(
                     div()
                         .id("update-manual")
@@ -7947,7 +7961,7 @@ impl Shuffle {
                         .bg(rgba(0xffffff33))
                         .cursor_pointer()
                         .hover(|s| s.bg(rgba(0xffffff55)))
-                        .child("Download manually")
+                        .child(tr("Download manually"))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
@@ -8103,7 +8117,7 @@ impl Shuffle {
     /// Default items shown when the query is empty: the available commands.
     fn default_commands(&self) -> Vec<PaletteItem> {
         vec![PaletteItem {
-            title: "Copy current directory".to_string(),
+            title: tr("Copy current directory").to_string(),
             subtitle: self.active_tab().current_dir.to_string_lossy().into_owned(),
             action: Action::CopyDir,
             is_dir: true,
@@ -8138,7 +8152,7 @@ impl Shuffle {
             let (base, partial) = split_path_query(&q);
             if !base.is_dir() {
                 self.palette_items = vec![PaletteItem {
-                    title: "Path not found".to_string(),
+                    title: tr("Path not found").to_string(),
                     subtitle: base.to_string_lossy().into_owned(),
                     action: Action::None,
                     is_dir: false,
@@ -8385,17 +8399,17 @@ impl Shuffle {
     fn palette_action_list(&self) -> Vec<(PaletteAction, &'static str)> {
         match self.palette_items.get(self.selected).map(|i| &i.action) {
             Some(Action::Open(_, true)) => vec![
-                (PaletteAction::Open, "Open folder"),
-                (PaletteAction::OpenNewTab, "Open in new tab"),
-                (PaletteAction::RevealFinder, "Reveal in Finder"),
-                (PaletteAction::CopyPath, "Copy path"),
+                (PaletteAction::Open, tr("Open folder")),
+                (PaletteAction::OpenNewTab, tr("Open in new tab")),
+                (PaletteAction::RevealFinder, tr("Reveal in Finder")),
+                (PaletteAction::CopyPath, tr("Copy path")),
             ],
             Some(Action::Open(_, false)) => vec![
-                (PaletteAction::Open, "Open file"),
-                (PaletteAction::RevealShuffle, "Show in enclosing folder"),
-                (PaletteAction::OpenNewTab, "Open folder in new tab"),
-                (PaletteAction::RevealFinder, "Reveal in Finder"),
-                (PaletteAction::CopyPath, "Copy path"),
+                (PaletteAction::Open, tr("Open file")),
+                (PaletteAction::RevealShuffle, tr("Show in enclosing folder")),
+                (PaletteAction::OpenNewTab, tr("Open folder in new tab")),
+                (PaletteAction::RevealFinder, tr("Reveal in Finder")),
+                (PaletteAction::CopyPath, tr("Copy path")),
             ],
             _ => Vec::new(),
         }
@@ -8741,7 +8755,7 @@ impl Shuffle {
             // These work on files on the Mac: a phone's or server's paths mean
             // nothing here (or, worse, name some other local file).
             KeyAction::Duplicate | KeyAction::MakeAlias | KeyAction::Compress if self.tab(pane).remote.is_some() => {
-                self.set_notice("That works on the Mac only — copy the items to a Mac folder first".into(), cx);
+                self.set_notice(tr("That works on the Mac only — copy the items to a Mac folder first").into(), cx);
             }
             KeyAction::Duplicate => {
                 for p in self.action_targets(pane) {
@@ -8817,13 +8831,13 @@ impl Shuffle {
                 let shown = np.show_hidden;
                 apply_prefs(np, cx);
                 self.refresh_all_panes(cx);
-                self.set_notice(if shown { "Showing hidden files" } else { "Hiding hidden files" }.into(), cx);
+                self.set_notice(if shown { tr("Showing hidden files") } else { tr("Hiding hidden files") }.into(), cx);
             }
             KeyAction::CopyFiles | KeyAction::CutFiles => {
                 let targets = self.action_targets(pane);
                 if let (Some(remote), false) = (self.tab(pane).remote.clone(), targets.is_empty()) {
                     if action == KeyAction::CutFiles {
-                        self.set_notice("Cut works on the Mac only — copy, paste, then delete".into(), cx);
+                        self.set_notice(tr("Cut works on the Mac only — copy, paste, then delete").into(), cx);
                         return;
                     }
                     // Phone paths mean nothing to Finder: Shuffle keeps them, and
@@ -8832,20 +8846,21 @@ impl Shuffle {
                     self.clipboard_cut = None;
                     let n = targets.len();
                     self.remote_copied = Some(RemoteItems { remote, paths: targets });
-                    self.set_notice(format!("Copied {} — paste in a Mac folder", items_label(n)), cx);
+                    self.set_notice(trf!("Copied {items} — paste in a Mac folder", items = items_label(n)), cx);
                 } else if !targets.is_empty() && self.tab(pane).remote.is_none() {
                     self.remote_copied = None;
                     copy_files_to_pasteboard(&targets);
                     let cut = action == KeyAction::CutFiles;
                     let n = targets.len();
                     self.clipboard_cut = cut.then_some(targets);
-                    let verb = if cut { "Cut" } else { "Copied" };
-                    self.set_notice(format!("{verb} {}{}", items_label(n), if cut { " — paste to move" } else { "" }), cx);
+                    let items = items_label(n);
+                    let note = if cut { trf!("Cut {items} — paste to move", items = items) } else { trf!("Copied {items}", items = items) };
+                    self.set_notice(note, cx);
                 }
             }
             KeyAction::PasteFiles | KeyAction::PasteMove => {
                 if self.tab(pane).search.is_some() {
-                    self.set_notice(SEARCH_NOT_A_FOLDER.into(), cx);
+                    self.set_notice(tr(SEARCH_NOT_A_FOLDER).into(), cx);
                     return;
                 }
                 let dest = self.paste_destination(pane);
@@ -8855,9 +8870,9 @@ impl Shuffle {
                     PasteSource::Upload(srcs) => return self.upload_to_remote(pane, dest, srcs, cx),
                     PasteSource::Download(remote, paths) => return self.download_remote_into(remote, paths, dest, cx),
                     PasteSource::RemoteToRemote => {
-                        return self.set_notice("Paste these in a Mac folder — not from one phone or server to another".into(), cx);
+                        return self.set_notice(tr("Paste these in a Mac folder — not from one phone or server to another").into(), cx);
                     }
-                    PasteSource::Nothing => return self.set_notice("Nothing to paste".into(), cx),
+                    PasteSource::Nothing => return self.set_notice(tr("Nothing to paste").into(), cx),
                 };
                 self.paste_mac_items(dest, srcs, action == KeyAction::PasteMove, cx);
             }
@@ -9570,7 +9585,7 @@ impl Shuffle {
         let input = if self.query.is_empty() {
             div()
                 .text_color(rgb(t.text_dim))
-                .child("Type a path, or a file/folder name…")
+                .child(tr("Type a path, or a file/folder name…"))
         } else if let Some((lo, hi)) = self.query_sel() {
             let (bl, bh) = (self.query_byte(lo), self.query_byte(hi));
             div()
@@ -9596,10 +9611,10 @@ impl Shuffle {
 
         // What Enter would do to the current selection (footer hint).
         let enter_label = match self.palette_items.get(self.selected).map(|i| &i.action) {
-            Some(Action::Open(_, true)) => "Open folder",
-            Some(Action::Open(_, false)) => "Open file",
-            Some(_) => "Run",
-            None => "Open",
+            Some(Action::Open(_, true)) => tr("Open folder"),
+            Some(Action::Open(_, false)) => tr("Open file"),
+            Some(_) => tr("Run"),
+            None => tr("Open"),
         };
         let has_actions = !self.palette_action_list().is_empty();
 
@@ -9661,17 +9676,17 @@ impl Shuffle {
                     .text_xs()
                     .text_color(rgb(t.text_dim))
                     .child(palette_hint("↩", enter_label))
-                    .when(self.palette_selection_is_file(), |f| f.child(palette_hint("⌘↩", "Show in folder")))
-                    .when(self.palette_can_list_results(), |f| f.child(palette_hint("⇧↩", "All results")))
-                    .when(has_actions, |f| f.child(palette_hint("⌘K", "Actions")))
-                    .child(palette_hint("↑↓", "Navigate"))
-                    .child(palette_hint("esc", "Close"))
+                    .when(self.palette_selection_is_file(), |f| f.child(palette_hint("⌘↩", tr("Show in folder"))))
+                    .when(self.palette_can_list_results(), |f| f.child(palette_hint("⇧↩", tr("All results"))))
+                    .when(has_actions, |f| f.child(palette_hint("⌘K", tr("Actions"))))
+                    .child(palette_hint("↑↓", tr("Navigate")))
+                    .child(palette_hint("esc", tr("Close")))
                     // Index status, right-aligned: file results may be
                     // Spotlight-backed (still indexing) or incomplete.
                     .children(
                         match self.index.as_deref() {
-                            None => Some("Indexing…"),
-                            Some(idx) if idx.partial => Some("Partial index"),
+                            None => Some(tr("Indexing…")),
+                            Some(idx) if idx.partial => Some(tr("Partial index")),
                             _ => None,
                         }
                         .map(|note| div().ml_auto().child(note)),
@@ -9933,7 +9948,7 @@ impl Shuffle {
         // Local dirs are validated with a stat; remote dirs come from a listing
         // (we can't stat them locally), so trust the caller.
         if self.tab(pane).remote.is_none() && !dir.is_dir() {
-            self.set_notice(format!("\u{201c}{}\u{201d}: {}", path_label(&dir), missing_folder_reason(&dir)), cx);
+            self.set_notice(trf!("“{name}”: {error}", name = path_label(&dir), error = missing_folder_reason(&dir)), cx);
             return;
         }
         self.active_pane = pane;
@@ -12214,7 +12229,7 @@ impl Shuffle {
         let body = match content {
             Some(c) => self.render_preview_content(sel, &c, cx),
             None if loading.is_some() => div().into_any_element(),
-            None => preview_placeholder(sel, "No preview"),
+            None => preview_placeholder(sel, tr("No preview")),
         };
         div()
             .relative()
@@ -12242,7 +12257,7 @@ impl Shuffle {
                                 .bg(Theme::alpha(t.surface, 0xee))
                                 .text_xs()
                                 .text_color(rgb(t.text_muted))
-                                .child("Loading preview…"),
+                                .child(tr("Loading preview…")),
                         ),
                 )
             })
@@ -12308,7 +12323,7 @@ impl Shuffle {
                         .py_1()
                         .track_scroll(self.preview_text_scroll.clone()),
                     )
-                    .when(truncated, |d| d.child(preview_note("Showing the first 1 MB")))
+                    .when(truncated, |d| d.child(preview_note(tr("Showing the first 1 MB"))))
                     .into_any_element()
             }
             PreviewContent::Markdown(blocks) => div()
@@ -12369,13 +12384,13 @@ impl Shuffle {
                             .text_color(rgb(t.text))
                             .child(grid),
                     )
-                    .when(*truncated, |d| d.child(preview_note("Showing the first rows")))
+                    .when(*truncated, |d| d.child(preview_note(tr("Showing the first rows"))))
                     .into_any_element()
             }
             PreviewContent::Listing { total, items, archive } => {
                 let head = match (archive, total) {
-                    (true, n) => format!("Archive · {}", items_label(*n)),
-                    (false, 0) => "Empty folder".to_string(),
+                    (true, n) => trf!("Archive · {items}", items = items_label(*n)),
+                    (false, 0) => tr("Empty folder").to_string(),
                     (false, n) => items_label(*n),
                 };
                 div()
@@ -12405,7 +12420,7 @@ impl Shuffle {
                                     .child(div().flex_1().min_w_0().truncate().text_sm().text_color(rgb(t.text)).child(name.clone()))
                             }))
                             .when(items.len() < *total, |d| {
-                                d.child(div().text_xs().text_color(rgb(t.text_dim)).child(format!("…and {} more", total - items.len())))
+                                d.child(div().text_xs().text_color(rgb(t.text_dim)).child(trf!("…and {count} more", count = total - items.len())))
                             }),
                     )
                     .into_any_element()
@@ -12456,7 +12471,7 @@ impl Shuffle {
                         .child(div().flex_none().w(px(84.0)).text_color(rgb(t.text_dim)).child(k.clone()))
                         .child(div().flex_1().min_w_0().truncate().text_color(rgb(t.text)).child(v.clone()))
                 }));
-                let note = (!*playable).then(|| preview_note("This format can’t play here — open it in its app"));
+                let note = (!*playable).then(|| preview_note(tr("This format can’t play here — open it in its app")));
                 let mut col = div().flex_1().min_h_0().flex().flex_col().gap_3();
                 if !video {
                     // Audio: artwork (or the icon) above the player bar.
@@ -12469,7 +12484,7 @@ impl Shuffle {
                 }
                 col.child(slot).children(note).child(rows).into_any_element()
             }
-            PreviewContent::Nothing => preview_placeholder(sel, "No preview"),
+            PreviewContent::Nothing => preview_placeholder(sel, tr("No preview")),
         }
     }
 
@@ -12629,7 +12644,7 @@ impl Shuffle {
                         .child(btn("pdf-zoom-out", "−".into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_pdf(-1, cx))))
                         .child(div().text_color(rgba(0xffffffdd)).child(format!("{}%", (self.pdf_zoom * 100.0).round())))
                         .child(btn("pdf-zoom-in", "+".into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_pdf(1, cx))))
-                        .child(btn("pdf-zoom-fit", "Fit".into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_pdf(0, cx)))),
+                        .child(btn("pdf-zoom-fit", tr("Fit").into()).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.zoom_pdf(0, cx)))),
                 ),
             )
             .into_any_element()
@@ -12698,22 +12713,22 @@ impl Shuffle {
     fn render_info_rows(&self, sel: &Path) -> AnyElement {
         let t = theme();
         let Some(info) = lookup_info(sel) else {
-            return div().text_xs().text_color(rgb(t.text_dim)).child("Loading…").into_any_element();
+            return div().text_xs().text_color(rgb(t.text_dim)).child(tr("Loading…")).into_any_element();
         };
         let mut rows = div().flex().flex_col().gap_1();
-        rows = rows.child(info_row("Kind", &info.kind));
-        rows = rows.child(info_row("Size", &info.size));
-        rows = rows.child(info_row("Created", &info.created));
-        rows = rows.child(info_row("Modified", &info.modified));
-        rows = rows.child(info_row("Last opened", &info.accessed));
+        rows = rows.child(info_row(tr("Kind"), &info.kind));
+        rows = rows.child(info_row(tr("Size"), &info.size));
+        rows = rows.child(info_row(tr("Created"), &info.created));
+        rows = rows.child(info_row(tr("Modified"), &info.modified));
+        rows = rows.child(info_row(tr("Last opened"), &info.accessed));
         if let Some(d) = &info.dimensions {
-            rows = rows.child(info_row("Dimensions", d));
+            rows = rows.child(info_row(tr("Dimensions"), d));
         }
         if let Some(c) = &info.color {
-            rows = rows.child(info_row("Color", c));
+            rows = rows.child(info_row(tr("Color"), c));
         }
         if let Some(s) = &info.signed {
-            rows = rows.child(info_row("Signature", s));
+            rows = rows.child(info_row(tr("Signature"), s));
         }
         rows.into_any_element()
     }
@@ -12738,7 +12753,7 @@ impl Shuffle {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(settings_title("Information"))
+                    .child(settings_title(tr("Information")))
                     .child(self.render_info_rows(sel)),
             );
         }
@@ -12988,7 +13003,7 @@ impl Shuffle {
             if target.is_dir() {
                 self.navigate_in(pane, target, cx);
             } else {
-                self.term_push(format!("cd: no such directory: {arg}"));
+                self.term_push(trf!("cd: no such directory: {arg}", arg = arg));
                 cx.notify();
             }
             return;
@@ -13021,11 +13036,11 @@ impl Shuffle {
     fn term_unavailable(&self, pane: usize) -> Option<&'static str> {
         let tab = self.tab(pane);
         match &tab.remote {
-            Some(Remote::Mtp(_)) => Some("This bar runs commands on the Mac, so it's off in phone tabs."),
+            Some(Remote::Mtp(_)) => Some(tr("This bar runs commands on the Mac, so it's off in phone tabs.")),
             Some(_) => Some(
-                "This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there.",
+                tr("This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there."),
             ),
-            None if tab.search.is_some() => Some("Search results aren't a folder — open one to run commands in it."),
+            None if tab.search.is_some() => Some(tr("Search results aren't a folder — open one to run commands in it.")),
             None => None,
         }
     }
@@ -13150,7 +13165,7 @@ impl Shuffle {
                         .flex()
                         .items_center()
                         .child(if self.term_input.is_empty() && !focused {
-                            "Type a command… (cd to navigate, Tab to autocomplete)".to_string()
+                            tr("Type a command… (cd to navigate, Tab to autocomplete)").to_string()
                         } else {
                             self.term_input.clone()
                         })
@@ -13185,7 +13200,7 @@ impl Shuffle {
             div()
                 .min_w(px(80.0))
                 .text_color(rgb(t.text_dim))
-                .child("filter…  kind: ext: size: date: content:")
+                .child(tr("filter…  kind: ext: size: date: content:"))
         } else if let Some((lo, hi)) = self.find_sel(pane) {
             let (bl, bh) = (char_byte(query, lo), char_byte(query, hi));
             div()
@@ -13246,7 +13261,7 @@ impl Shuffle {
                 div()
                     .flex_none()
                     .text_color(rgb(if filtered { t.accent } else { t.text_muted }))
-                    .child("Filter"),
+                    .child(tr("Filter")),
             )
             .child(field)
             .child(
@@ -13255,7 +13270,7 @@ impl Shuffle {
                     .text_color(rgb(t.text_muted))
                     .text_xs()
                     .child(if content_pending {
-                        "searching…".to_string()
+                        tr("searching…").to_string()
                     } else {
                         format!("{count}")
                     }),
@@ -13290,7 +13305,7 @@ impl Shuffle {
                 .text_color(rgb(t.text_muted))
                 .hover(|s| s.text_color(rgb(t.text)).border_color(rgb(t.accent)))
                 .child(div().flex_none().text_xs().child("🔍"))
-                .child(div().flex_none().child("Filter"))
+                .child(div().flex_none().child(tr("Filter")))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.active_pane = pane;
                     this.open_find(pane, cx);
@@ -13477,7 +13492,7 @@ impl Shuffle {
         }
         self.active_pane = keep_active;
         clear_column_cache();
-        self.set_notice_sticky(format!("Ejecting \u{201c}{name}\u{201d}\u{2026}"), cx);
+        self.set_notice_sticky(trf!("Ejecting \u{201c}{name}\u{201d}\u{2026}", name = name), cx);
         cx.spawn(async move |this, cx| {
             let target = vol.clone();
             // Rescan the sidebar now rather than on the next 2 s refresh.
@@ -13490,8 +13505,8 @@ impl Shuffle {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 match res {
-                    Ok(()) => this.set_notice(format!("Ejected \u{201c}{name}\u{201d}"), cx),
-                    Err(e) => this.set_notice(format!("Couldn\u{2019}t eject \u{201c}{name}\u{201d}: {e}"), cx),
+                    Ok(()) => this.set_notice(trf!("Ejected \u{201c}{name}\u{201d}", name = name), cx),
+                    Err(e) => this.set_notice(trf!("Couldn\u{2019}t eject \u{201c}{name}\u{201d}: {error}", name = name, error = e), cx),
                 }
                 cx.notify();
             });
@@ -13587,7 +13602,7 @@ impl Shuffle {
                     .text_color(rgb(t.text_dim))
                     .hover(|s| s.text_color(rgb(t.text)))
                     .child(div().w(px(10.0)).child(arrow.to_string()))
-                    .child(title.to_string())
+                    .child(tr(title))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.toggle_section(title_owned.clone(), cx);
                     })),
@@ -13723,14 +13738,14 @@ impl Shuffle {
         cx: &Context<Self>,
     ) {
         let root = self.active_tab().current_dir.clone();
-        items.push(self.section_header_el("WATERFALL", None, cx));
+        items.push(self.section_header_el(tn!("WATERFALL"), None, cx));
         if self.collapsed_sections.contains("WATERFALL") {
             return;
         }
         let mut rows: Vec<AnyElement> = Vec::new();
         self.waterfall_rows(&root, 0, key, current, &mut rows, cx);
         if rows.is_empty() {
-            items.push(empty_hint("No subfolders").into_any_element());
+            items.push(empty_hint(tr("No subfolders")).into_any_element());
         } else {
             items.append(&mut rows);
         }
@@ -14070,7 +14085,7 @@ impl Shuffle {
                 .text_color(rgb(theme().text_dim))
                 .hover(|s| s.text_color(rgb(theme().text)))
                 .child(chevron)
-                .tooltip(tip(if collapsed { "Expand sidebar" } else { "Collapse sidebar" }))
+                .tooltip(tip(if collapsed { tr("Expand sidebar") } else { tr("Collapse sidebar") }))
                 .on_click(cx.listener(|_, _: &ClickEvent, _, cx| {
                     let mut np = prefs();
                     np.sidebar_collapsed = !np.sidebar_collapsed;
@@ -14081,7 +14096,7 @@ impl Shuffle {
         );
 
         // --- Favorites (Finder's own, or Applications, Documents, …) ---
-        if self.begin_section(&mut items, "FAVORITES", collapsed, cx) {
+        if self.begin_section(&mut items, tn!("FAVORITES"), collapsed, cx) {
             for fav in shown_favorites(sidebar_favorites(), &hidden_favorites()) {
                 let path = fav.path.clone();
                 if !cached_is_dir(&path) {
@@ -14106,7 +14121,7 @@ impl Shuffle {
 
         // --- Devices (the boot disk and local drives, like Finder's Locations) ---
         let locations = sidebar_locations();
-        if self.begin_section(&mut items, "DEVICES", collapsed, cx) {
+        if self.begin_section(&mut items, tn!("DEVICES"), collapsed, cx) {
             let (label, icon_key, path) = boot_disk_location();
             let lead = self.tree_slot("DEVICES", &path, cx);
             push_nav(&mut items, cx, &mut key, label, icon_key, path.clone(), current, collapsed, lead, None);
@@ -14137,7 +14152,7 @@ impl Shuffle {
                     .text_color(rgb(theme().text_dim))
                     .hover(|s| s.bg(rgb(theme().hover)).text_color(rgb(theme().text)))
                     .child("+")
-                    .tooltip(tip("Pin current folder"))
+                    .tooltip(tip(tr("Pin current folder")))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.add_bookmark(cx);
                     }))
@@ -14152,18 +14167,18 @@ impl Shuffle {
                 .text_color(rgb(theme().text_dim))
                 .hover(|s| s.text_color(rgb(theme().text)))
                 .child("+")
-                .tooltip(tip("Pin current folder"))
+                .tooltip(tip(tr("Pin current folder")))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.add_bookmark(cx);
                 }))
                 .into_any_element();
-            items.push(self.section_header_el("BOOKMARKS", Some(plus), cx));
+            items.push(self.section_header_el(tn!("BOOKMARKS"), Some(plus), cx));
             !self.collapsed_sections.contains("BOOKMARKS")
         };
         if show_bookmarks {
             if self.bookmarks.is_empty() {
                 if !collapsed {
-                    items.push(empty_hint("Click + to pin a folder").into_any_element());
+                    items.push(empty_hint(tr("Click + to pin a folder")).into_any_element());
                 }
             } else {
                 for (i, p) in self.bookmarks.iter().enumerate() {
@@ -14233,7 +14248,7 @@ impl Shuffle {
                 );
                 if !is_col {
                     if g.paths.is_empty() {
-                        items.push(empty_hint("Right-click a file to add it").into_any_element());
+                        items.push(empty_hint(tr("Right-click a file to add it")).into_any_element());
                     } else {
                         for p in &g.paths {
                             let lead = self.tree_slot(&ckey, p, cx);
@@ -14247,10 +14262,10 @@ impl Shuffle {
 
         // --- Recents (count is user-configurable; 0 hides the section) ---
         let recent_limit = prefs().recent_limit;
-        if recent_limit > 0 && self.begin_section(&mut items, "RECENTS", collapsed, cx) {
+        if recent_limit > 0 && self.begin_section(&mut items, tn!("RECENTS"), collapsed, cx) {
             if self.recents.is_empty() {
                 if !collapsed {
-                    items.push(empty_hint("No recent folders").into_any_element());
+                    items.push(empty_hint(tr("No recent folders")).into_any_element());
                 }
             } else {
                 for p in self.recents.iter().take(recent_limit) {
@@ -14273,7 +14288,7 @@ impl Shuffle {
         }
 
         // --- Saved searches (only once there is one) ---
-        if !self.saved_searches.is_empty() && self.begin_section(&mut items, "SAVED SEARCHES", collapsed, cx) {
+        if !self.saved_searches.is_empty() && self.begin_section(&mut items, tn!("SAVED SEARCHES"), collapsed, cx) {
             for search in &self.saved_searches {
                 key += 1;
                 let s = search.clone();
@@ -14294,7 +14309,7 @@ impl Shuffle {
         }
 
         // --- Cloud (Dropbox, Google Drive, iCloud, …) ---
-        if !locations.cloud.is_empty() && self.begin_section(&mut items, "CLOUD", collapsed, cx) {
+        if !locations.cloud.is_empty() && self.begin_section(&mut items, tn!("CLOUD"), collapsed, cx) {
             for (label, path) in locations.cloud {
                 let icon_key = path.to_string_lossy().into_owned();
                 let lead = self.tree_slot("CLOUD", &path, cx);
@@ -14317,7 +14332,7 @@ impl Shuffle {
         }
 
         // --- Servers (mounted network shares, SFTP, Connect to Server) ---
-        if self.begin_section(&mut items, "SERVERS", collapsed, cx) {
+        if self.begin_section(&mut items, tn!("SERVERS"), collapsed, cx) {
             // Servers holds real servers/shares: mounted network shares, saved
             // SFTP servers, and Connect to Server. Local drives are listed
             // under Devices.
@@ -14400,7 +14415,7 @@ impl Shuffle {
                             .child(div().min_w_0().truncate().child(alias.clone()))
                     };
                     items.push(
-                        row.tooltip(tip(format!("{alias}\nFrom ~/.ssh/config — click to connect")))
+                        row.tooltip(tip(trf!("{alias}\nFrom ~/.ssh/config — click to connect", alias = alias)))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.connect_sftp(server.clone(), cx);
                             }))
@@ -14426,10 +14441,10 @@ impl Shuffle {
                     .gap_2()
                     .when(tree_on, |d| d.child(div().flex_none().w(px(12.0))))
                     .child(div().flex_none().w(px(16.0)).flex().justify_center().child("🌐"))
-                    .child(div().min_w_0().truncate().child("Connect to Server…"))
+                    .child(div().min_w_0().truncate().child(tr("Connect to Server…")))
             };
             items.push(
-                base.tooltip(tip("Connect to Server…"))
+                base.tooltip(tip(tr("Connect to Server…")))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.open_server_dialog(cx);
                     }))
@@ -14495,7 +14510,7 @@ impl Shuffle {
                 .min_w_0()
                 .truncate()
                 .text_color(rgb(theme().text_muted))
-                .child(format!("Search results for “{query}”"))
+                .child(trf!("Search results for “{query}”", query = query))
                 .into_any_element()
         } else {
             self.render_breadcrumb(pane, cx).into_any_element()
@@ -14580,7 +14595,7 @@ impl Shuffle {
             .text_color(rgb(t.text_dim))
             .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
             .child("🔍")
-            .tooltip(tip("Search (⌘P)"))
+            .tooltip(tip(tr("Search (⌘P)")))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.active_pane = pane;
                 if !this.palette_open {
@@ -14603,7 +14618,7 @@ impl Shuffle {
             .text_color(rgb(t.text_dim))
             .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
             .child("🗀")
-            .tooltip(tip("New Folder (⇧⌘N)"))
+            .tooltip(tip(tr("New Folder (⇧⌘N)")))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.active_pane = pane;
                 this.new_folder(pane, window, cx);
@@ -14623,7 +14638,7 @@ impl Shuffle {
             .when(has_sel, |d| d.text_color(rgb(t.text_dim)))
             .when(!has_sel, |d| d.text_color(Theme::alpha(t.text_dim, 0x66)))
             .child("🗑")
-            .tooltip(tip(if has_sel { "Move to Trash (⌫)" } else { "Move to Trash (select an item first)" }))
+            .tooltip(tip(if has_sel { tr("Move to Trash (⌫)") } else { tr("Move to Trash (select an item first)") }))
             .when(has_sel, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
@@ -14646,7 +14661,7 @@ impl Shuffle {
             .when(sort_enabled, |d| d.text_color(rgb(t.text_dim)))
             .when(!sort_enabled, |d| d.text_color(Theme::alpha(t.text_dim, 0x66)))
             .child("⇅")
-            .tooltip(tip(if sort_enabled { "Sort By" } else { "Sort By (not available in Column view)" }))
+            .tooltip(tip(if sort_enabled { tr("Sort By") } else { tr("Sort By (not available in Column view)") }))
             .when(sort_enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
@@ -14676,7 +14691,7 @@ impl Shuffle {
             .when(has_sel, |d| d.text_color(rgb(t.text_dim)))
             .when(!has_sel, |d| d.text_color(Theme::alpha(t.text_dim, 0x66)))
             .child("⇪")
-            .tooltip(tip(if has_sel { "Share… (⇧⌘S)" } else { "Share (select an item first)" }))
+            .tooltip(tip(if has_sel { tr("Share… (⇧⌘S)") } else { tr("Share (select an item first)") }))
             .when(has_sel, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
@@ -14700,10 +14715,10 @@ impl Shuffle {
         let compact = w > 0.0 && w < 640.0;
         let tiny = w > 0.0 && w < 470.0;
         let (cur_glyph, cur_name) = match view {
-            ViewMode::List => ("☰", "List"),
-            ViewMode::Icons => ("▦", "Icons"),
-            ViewMode::Columns => ("▥", "Columns"),
-            ViewMode::Gallery => ("▭", "Gallery"),
+            ViewMode::List => ("☰", tr("List")),
+            ViewMode::Icons => ("▦", tr("Icons")),
+            ViewMode::Columns => ("▥", tr("Columns")),
+            ViewMode::Gallery => ("▭", tr("Gallery")),
         };
         let view_menu_btn = div()
             .id(("view-menu", pane))
@@ -14720,7 +14735,7 @@ impl Shuffle {
             .hover(|s| s.bg(rgb(t.hover)))
             .child(cur_glyph)
             .child(div().text_xs().text_color(rgb(t.text_dim)).child("▾"))
-            .tooltip(tip(format!("View: {cur_name}")))
+            .tooltip(tip(trf!("View: {view}", view = cur_name)))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
@@ -14741,10 +14756,10 @@ impl Shuffle {
             .when(!tiny, |d| d.child(search_btn))
             .when(compact, |d| d.child(view_menu_btn))
             .when(!compact, |d| {
-                d.child(btn("view-list", "☰", "List view", ViewMode::List, cx))
-                    .child(btn("view-icons", "▦", "Icon view", ViewMode::Icons, cx))
-                    .child(btn("view-columns", "▥", "Column view", ViewMode::Columns, cx))
-                    .child(btn("view-gallery", "▭", "Gallery view", ViewMode::Gallery, cx))
+                d.child(btn("view-list", "☰", tr("List view"), ViewMode::List, cx))
+                    .child(btn("view-icons", "▦", tr("Icon view"), ViewMode::Icons, cx))
+                    .child(btn("view-columns", "▥", tr("Column view"), ViewMode::Columns, cx))
+                    .child(btn("view-gallery", "▭", tr("Gallery view"), ViewMode::Gallery, cx))
             })
             .child(sort_btn)
     }
@@ -14754,10 +14769,10 @@ impl Shuffle {
         self.active_pane = pane;
         let cur = self.tab(pane).view;
         let nodes = [
-            (ViewMode::List, "as List"),
-            (ViewMode::Icons, "as Icons"),
-            (ViewMode::Columns, "as Columns"),
-            (ViewMode::Gallery, "as Gallery"),
+            (ViewMode::List, tr("as List")),
+            (ViewMode::Icons, tr("as Icons")),
+            (ViewMode::Columns, tr("as Columns")),
+            (ViewMode::Gallery, tr("as Gallery")),
         ]
         .into_iter()
         .map(|(mode, label)| {
@@ -15094,8 +15109,8 @@ impl Shuffle {
             let active = i == p.active && pane == self.active_pane;
             // A remote tab at its root shows the server name, not "Macintosh HD".
             let label = match &tab.remote {
-                _ if tab.settings => "⚙ Settings".to_string(),
-                _ if tab.search.is_some() => format!("Search: {}", tab.search.as_deref().unwrap_or_default()),
+                _ if tab.settings => tr("⚙ Settings").to_string(),
+                _ if tab.search.is_some() => trf!("Search: {query}", query = tab.search.as_deref().unwrap_or_default()),
                 Some(r) if tab.current_dir == Path::new("/") => r.name(),
                 _ => path_label(&tab.current_dir),
             };
@@ -15927,7 +15942,7 @@ impl Shuffle {
                 // Not ready yet or unavailable → show the file's large icon.
                 _ => card().child(icon_element_sized(p, false, 128.0)).into_any_element(),
             },
-            None => card().text_color(rgb(t.text_dim)).child("Select an item").into_any_element(),
+            None => card().text_color(rgb(t.text_dim)).child(tr("Select an item")).into_any_element(),
         };
 
         // Filmstrip (capped for very large directories).
@@ -16103,7 +16118,7 @@ impl Shuffle {
         let asc = self.tab(pane).sort_asc;
         // Search results show where each hit is instead of its kind.
         let (second, second_sort) =
-            if self.tab(pane).search.is_some() { ("Found in", SortKey::Folder) } else { ("Kind", SortKey::Kind) };
+            if self.tab(pane).search.is_some() { (tr("Found in"), SortKey::Folder) } else { (tr("Kind"), SortKey::Kind) };
         div()
             .flex()
             .items_center()
@@ -16114,10 +16129,10 @@ impl Shuffle {
             .text_color(rgb(theme().text_dim))
             .border_b_1()
             .border_color(rgb(theme().border))
-            .child(header_cell(pane, "Name", w.name, Column::Name, SortKey::Name, ICON_W + 8.0, false, key, asc, cx))
+            .child(header_cell(pane, tr("Name"), w.name, Column::Name, SortKey::Name, ICON_W + 8.0, false, key, asc, cx))
             .child(header_cell(pane, second, w.kind, Column::Kind, second_sort, 0.0, false, key, asc, cx))
-            .child(header_cell(pane, "Date Modified", w.date, Column::Date, SortKey::Modified, 0.0, false, key, asc, cx))
-            .child(header_cell(pane, "Size", w.size, Column::Size, SortKey::Size, 0.0, true, key, asc, cx))
+            .child(header_cell(pane, tr("Date Modified"), w.date, Column::Date, SortKey::Modified, 0.0, false, key, asc, cx))
+            .child(header_cell(pane, tr("Size"), w.size, Column::Size, SortKey::Size, 0.0, true, key, asc, cx))
             // Slack space after the last column.
             .child(div().flex_1())
     }
@@ -16472,7 +16487,7 @@ impl Render for Shuffle {
         // SFTP error bar (connection / transfer failure).
         if let Some(err) = self.remote_error.clone() {
             let err = match ssh::parse_unknown_host(&err) {
-                Some(u) => format!("“{}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it.", u.display),
+                Some(u) => trf!("“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it.", display = u.display),
                 None => err,
             };
             root = root.child(
@@ -16564,7 +16579,7 @@ impl Render for Shuffle {
         if let Some(d) = &self.remote_drag {
             let label = match d.items.as_slice() {
                 [(p, _)] => p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-                items => format!("{} items", items.len()),
+                items => items_label(items.len()),
             };
             let t = theme();
             root = root.child(gpui::deferred(
@@ -16677,7 +16692,7 @@ fn push_phone_nav(items: &mut Vec<AnyElement>, cx: &Context<Shuffle>, key: &mut 
     let icon = div().w(px(16.0)).flex().justify_center().child("📱").into_any_element();
     let item = nav_item(
         label.clone(),
-        format!("{label}\nAndroid phone (MTP) on USB"),
+        trf!("{label}\nAndroid phone (MTP) on USB", label = label),
         icon,
         *key,
         false,
@@ -16720,7 +16735,7 @@ fn push_volume_nav(
         .text_color(rgb(t.text_dim))
         .hover(|s| s.bg(rgb(t.selected)).text_color(rgb(t.text)))
         .child("\u{23cf}")
-        .tooltip(tip(format!("Eject \u{201c}{label}\u{201d}")))
+        .tooltip(tip(trf!("Eject \u{201c}{label}\u{201d}", label = label)))
         // Keep the row's own click (navigate) from firing underneath.
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -16768,7 +16783,7 @@ fn eject_mount(path: &Path) -> Result<(), String> {
                     if msg.is_empty() {
                         msg = String::from_utf8_lossy(&o.stdout).trim().to_string();
                     }
-                    Err(msg.lines().last().unwrap_or("unknown error").to_string())
+                    Err(msg.lines().last().unwrap_or(tr("unknown error")).to_string())
                 }
             })
     };
@@ -16993,7 +17008,7 @@ fn title_strip(title: Option<String>, copied: bool, window: &Window, cx: &Contex
                 .cursor_pointer()
                 .hover(|s| s.text_color(rgb(t.text)))
                 .child(title)
-                .tooltip(tip("Click to copy path"))
+                .tooltip(tip(tr("Click to copy path")))
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     if ev.click_count() == 1 {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
@@ -17011,7 +17026,7 @@ fn title_strip(title: Option<String>, copied: bool, window: &Window, cx: &Contex
                     .bg(rgb(t.surface))
                     .text_xs()
                     .text_color(rgb(t.text_muted))
-                    .child("Copied"),
+                    .child(tr("Copied")),
             )
         })
         .into_any_element()
@@ -17084,7 +17099,7 @@ fn breadcrumb_seg(
         .text_color(if active { rgb(t.text) } else { rgb(t.text_dim) })
         .hover(|s| s.bg(rgb(t.hover)).text_color(rgb(t.text)))
         .child(label)
-        .when(is_current, |d| d.tooltip(tip("Actions for this folder…")))
+        .when(is_current, |d| d.tooltip(tip(tr("Actions for this folder…"))))
         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
             if is_current {
                 this.open_palette_for_path(pane, full.clone(), window, cx);
@@ -17174,7 +17189,7 @@ fn open_settings_window(cx: &mut App) {
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(TitlebarOptions {
-                title: Some("Settings".into()),
+                title: Some(tr("Settings").into()),
                 ..Default::default()
             }),
             ..Default::default()
@@ -17613,15 +17628,15 @@ fn unfinished_work_text(running: &[&str], unsent: &[String]) -> Option<String> {
     let mut lines = Vec::new();
     match running {
         [] => {}
-        [one] => lines.push(format!("Still running: {one}. Quitting stops it part-way.")),
+        [one] => lines.push(trf!("Still running: {one}. Quitting stops it part-way.", one = one)),
         [first, rest @ ..] => {
-            lines.push(format!("Still running: {first} and {} more. Quitting stops them part-way.", rest.len()))
+            lines.push(trf!("Still running: {first} and {count} more. Quitting stops them part-way.", first = first, count = rest.len()))
         }
     }
     match unsent {
         [] => {}
-        [one] => lines.push(format!("Your changes to \u{201c}{one}\u{201d} haven\u{2019}t been sent to the server yet.")),
-        many => lines.push(format!("Your changes to {} server files haven\u{2019}t been sent yet.", many.len())),
+        [one] => lines.push(trf!("Your changes to \u{201c}{one}\u{201d} haven\u{2019}t been sent to the server yet.", one = one)),
+        many => lines.push(trf!("Your changes to {count} server files haven\u{2019}t been sent yet.", count = many.len())),
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
 }
@@ -17635,8 +17650,8 @@ fn disconnected_volume(path: &Path) -> Option<String> {
 /// Why a folder that isn't there isn't there.
 fn missing_folder_reason(dir: &Path) -> String {
     match disconnected_volume(dir) {
-        Some(disk) => format!("the disk \u{201c}{disk}\u{201d} isn\u{2019}t connected."),
-        None => "this folder can\u{2019}t be found. It may have been moved or deleted.".into(),
+        Some(disk) => trf!("the disk \u{201c}{disk}\u{201d} isn\u{2019}t connected.", disk = disk),
+        None => tr("this folder can\u{2019}t be found. It may have been moved or deleted.").into(),
     }
 }
 
@@ -17646,9 +17661,9 @@ fn unreadable_reason(dir: &Path) -> Option<String> {
     let msg = match err.raw_os_error() {
         Some(libc::ENOENT) => missing_folder_reason(dir),
         // macOS privacy protection answers EPERM; plain file permissions EACCES.
-        Some(libc::EPERM) => "macOS isn\u{2019}t letting Shuffle open this folder. Allow it in System Settings \u{203a} Privacy & Security \u{203a} Files & Folders, then reopen Shuffle.".into(),
-        Some(libc::EACCES) => "you don\u{2019}t have permission to see what\u{2019}s in this folder.".into(),
-        _ => format!("this folder can\u{2019}t be read: {err}"),
+        Some(libc::EPERM) => tr("macOS isn\u{2019}t letting Shuffle open this folder. Allow it in System Settings \u{203a} Privacy & Security \u{203a} Files & Folders, then reopen Shuffle.").into(),
+        Some(libc::EACCES) => tr("you don\u{2019}t have permission to see what\u{2019}s in this folder.").into(),
+        _ => trf!("this folder can\u{2019}t be read: {err}", err = err),
     };
     let mut c = msg.chars();
     let first = c.next()?;
@@ -17745,9 +17760,9 @@ impl BatchRename {
                     BatchMode::Number => format!("{} {}{ext}", self.a.trim(), start + i as u64),
                 };
                 let problem = if new.trim().is_empty() {
-                    Some("Name can't be empty")
+                    Some(tr("Name can't be empty"))
                 } else if new.contains('/') || new.contains(':') {
-                    Some("Names can’t contain “/” or “:”")
+                    Some(tr("Names can’t contain “/” or “:”"))
                 } else {
                     None
                 };
@@ -17776,7 +17791,7 @@ impl BatchRename {
             if seen.get(&key).copied().unwrap_or(0) > 1
                 || (!case_only && to.exists() && !renamed_away.contains(&key))
             {
-                *problem = Some("Name already taken");
+                *problem = Some(tr("Name already taken"));
             }
         }
         out
@@ -17914,7 +17929,7 @@ fn zip_items(paths: &[PathBuf], dest: &Path) -> std::io::Result<(PathBuf, bool)>
 fn validate_copy_destination(src: &Path, dir: &Path) -> std::io::Result<()> {
     if fs::symlink_metadata(src)?.is_dir() && fs::canonicalize(dir)?.starts_with(fs::canonicalize(src)?) {
         return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
-            "a folder cannot be copied into itself or its own descendant"));
+            tr("a folder cannot be copied into itself or its own descendant")));
     }
     Ok(())
 }
@@ -18396,7 +18411,7 @@ fn group_header_row(label: &str, count: usize, widths: ColumnWidths) -> impl Int
 /// A human-readable kind label for a file (e.g. "Microsoft Excel", "DWG File").
 fn kind_label(name: &str, is_dir: bool) -> String {
     if is_dir {
-        return "Directory".to_string();
+        return tr("Directory").to_string();
     }
     let ext = Path::new(name)
         .extension()
@@ -18404,35 +18419,35 @@ fn kind_label(name: &str, is_dir: bool) -> String {
         .map(|e| e.to_lowercase());
 
     match ext.as_deref() {
-        Some("xlsx" | "xls" | "xlsm" | "xlsb") => "Microsoft Excel".to_string(),
-        Some("docx" | "doc") => "Microsoft Word".to_string(),
-        Some("pptx" | "ppt") => "Microsoft PowerPoint".to_string(),
-        Some("pdf") => "PDF Document".to_string(),
-        Some("txt" | "md" | "rtf" | "log") => "Text Document".to_string(),
-        Some("csv" | "tsv") => "CSV File".to_string(),
-        Some("dwg") => "DWG File".to_string(),
-        Some("dxf") => "DXF File".to_string(),
+        Some("xlsx" | "xls" | "xlsm" | "xlsb") => tr("Microsoft Excel").to_string(),
+        Some("docx" | "doc") => tr("Microsoft Word").to_string(),
+        Some("pptx" | "ppt") => tr("Microsoft PowerPoint").to_string(),
+        Some("pdf") => tr("PDF Document").to_string(),
+        Some("txt" | "md" | "rtf" | "log") => tr("Text Document").to_string(),
+        Some("csv" | "tsv") => tr("CSV File").to_string(),
+        Some("dwg") => tr("DWG File").to_string(),
+        Some("dxf") => tr("DXF File").to_string(),
         // Images/video/audio/archives show their format, e.g. "PNG Image".
-        Some("jpg" | "jpeg") => "JPEG Image".to_string(),
+        Some("jpg" | "jpeg") => tr("JPEG Image").to_string(),
         Some(e @ ("png" | "gif" | "bmp" | "tiff" | "heic" | "webp" | "svg")) => {
-            format!("{} Image", e.to_uppercase())
+            trf!("{format} Image", format = e.to_uppercase())
         }
         Some(e @ ("mp4" | "mov" | "avi" | "mkv" | "webm" | "m4v")) => {
-            format!("{} Video", e.to_uppercase())
+            trf!("{format} Video", format = e.to_uppercase())
         }
         Some(e @ ("mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg")) => {
-            format!("{} Audio", e.to_uppercase())
+            trf!("{format} Audio", format = e.to_uppercase())
         }
         Some(e @ ("zip" | "tar" | "gz" | "7z" | "rar" | "bz2" | "xz" | "dmg")) => {
-            format!("{} Archive", e.to_uppercase())
+            trf!("{format} Archive", format = e.to_uppercase())
         }
         Some(
             "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp" | "go" | "java"
             | "rb" | "swift" | "zig" | "sh" | "json" | "toml" | "yaml" | "yml" | "html" | "css",
-        ) => "Source Code".to_string(),
-        Some("app") => "Application".to_string(),
-        Some(other) => format!("{} File", other.to_uppercase()),
-        None => "Document".to_string(),
+        ) => tr("Source Code").to_string(),
+        Some("app") => tr("Application").to_string(),
+        Some(other) => trf!("{format} File", format = other.to_uppercase()),
+        None => tr("Document").to_string(),
     }
 }
 
@@ -18562,7 +18577,7 @@ fn fav_key(slug: &str) -> String {
 }
 
 /// Sidebar section holding the Explorer tree's top-level roots.
-const THIS_MAC: &str = "THIS MAC";
+const THIS_MAC: &str = tn!("THIS MAC");
 
 /// The Explorer tree's part of a sidebar row: the disclosure triangle (or a
 /// spacer that keeps names aligned) and, for a folder that can expand, the
@@ -18862,18 +18877,18 @@ fn try_each<T>(
         if items.len() == 1 {
             return Err(e);
         }
-        failed.push(format!("“{}”: {e}", name(item)));
+        failed.push(trf!("“{name}”: {error}", name = name(item), error = e));
         if i + 1 < items.len() && !reachable() {
             let rest = items.len() - i - 1;
-            return Err(format!("{} (stopped there, {} not tried)", failed.join("; "), items_label(rest)));
+            return Err(trf!("{errors} (stopped there, {items} not tried)", errors = failed.join("; "), items = items_label(rest)));
         }
     }
     match failed.len() {
         0 => Ok(()),
         n => {
-            let more = if n > 3 { format!("; and {} more", n - 3) } else { String::new() };
+            let more = if n > 3 { trf!("; and {count} more", count = n - 3) } else { String::new() };
             failed.truncate(3);
-            Err(format!("{n} of {} items failed: {}{more}", items.len(), failed.join("; ")))
+            Err(trf!("{n} of {count} items failed: {errors}{more}", n = n, count = items.len(), errors = failed.join("; "), more = more))
         }
     }
 }
@@ -19227,11 +19242,11 @@ fn gather_info(path: &Path) -> FileInfo {
 fn color_label(c: image::ColorType) -> String {
     use image::ColorType::*;
     match c {
-        L8 | L16 => "Grayscale",
-        La8 | La16 => "Grayscale + Alpha",
+        L8 | L16 => tr("Grayscale"),
+        La8 | La16 => tr("Grayscale + Alpha"),
         Rgb8 | Rgb16 | Rgb32F => "RGB",
-        Rgba8 | Rgba16 | Rgba32F => "RGB + Alpha",
-        _ => "Other",
+        Rgba8 | Rgba16 | Rgba32F => tr("RGB + Alpha"),
+        _ => tr("Other"),
     }
     .to_string()
 }
@@ -19249,13 +19264,13 @@ fn code_signature(path: &Path, is_dir: bool) -> Option<String> {
         .ok()?;
     let text = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
-        return is_app.then(|| "Not signed".to_string());
+        return is_app.then(|| tr("Not signed").to_string());
     }
     let authority = text
         .lines()
         .find_map(|l| l.strip_prefix("Authority="))
         .map(|a| a.to_string());
-    Some(authority.unwrap_or_else(|| "Signed".to_string()))
+    Some(authority.unwrap_or_else(|| tr("Signed").to_string()))
 }
 
 /// Format a modification time as a local date/time, or "--" if unknown.
@@ -19263,7 +19278,7 @@ fn format_date(modified: Option<SystemTime>) -> String {
     match modified {
         Some(time) => {
             let dt: DateTime<Local> = time.into();
-            dt.format("%b %e, %Y %l:%M %p").to_string()
+            dt.format(tr("%b %e, %Y %l:%M %p")).to_string()
         }
         None => "--".to_string(),
     }
@@ -19325,40 +19340,100 @@ fn ran_ok(cmd: &mut Command) -> bool {
     cmd.status().is_ok_and(|s| s.success())
 }
 
-/// The notice when `verb` (plus `rest`) didn't work on `paths`: "Couldn't move
-/// “a.txt” to the Trash".
-fn failed_notice(verb: &str, paths: &[PathBuf], rest: &str) -> String {
-    let what = match paths {
-        [one] => format!("\u{201c}{}\u{201d}", path_label(one)),
+/// What a notice is about: “a.txt”, or "3 items".
+fn quoted_items(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => trf!("“{name}”", name = path_label(one)),
         many => items_label(many.len()),
-    };
-    format!("Couldn\u{2019}t {verb} {what}{rest}")
+    }
 }
 
-/// The notice when a new folder or file (`what`) can't be created in `dir`.
-fn create_failed_notice(what: &str, dir: &Path, err: &std::io::Error) -> String {
+/// The notice when a new folder (or file) can't be created in `dir`.
+fn create_failed_notice(folder: bool, dir: &Path, err: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let reason = match err.kind() {
         ErrorKind::ReadOnlyFilesystem if dir == Path::new("/") => {
-            "macOS keeps the top level of the system disk read-only.".to_string()
+            tr("macOS keeps the top level of the system disk read-only.").to_string()
         }
-        ErrorKind::ReadOnlyFilesystem => "the disk is read-only.".to_string(),
-        ErrorKind::PermissionDenied => "you don\u{2019}t have permission to write there.".to_string(),
+        ErrorKind::ReadOnlyFilesystem => tr("the disk is read-only.").to_string(),
+        ErrorKind::PermissionDenied => tr("you don\u{2019}t have permission to write there.").to_string(),
         _ => format!("{err}."),
     };
-    format!("Couldn\u{2019}t create a {what} in \u{201c}{}\u{201d}: {reason}", path_label(dir))
+    let name = path_label(dir);
+    if folder {
+        trf!("Couldn’t create a folder in “{name}”: {reason}", name = name, reason = reason)
+    } else {
+        trf!("Couldn’t create a file in “{name}”: {reason}", name = name, reason = reason)
+    }
 }
 
 /// The notice when `from` can't be renamed to `to`.
 fn rename_failed_notice(from: &Path, to: &Path, err: &std::io::Error) -> String {
     use std::io::ErrorKind;
     let reason = match err.kind() {
-        ErrorKind::AlreadyExists => format!("\u{201c}{}\u{201d} already exists there.", path_label(to)),
-        ErrorKind::ReadOnlyFilesystem => "the disk is read-only.".to_string(),
-        ErrorKind::PermissionDenied => "you don\u{2019}t have permission to change its folder.".to_string(),
+        ErrorKind::AlreadyExists => trf!("\u{201c}{name}\u{201d} already exists there.", name = path_label(to)),
+        ErrorKind::ReadOnlyFilesystem => tr("the disk is read-only.").to_string(),
+        ErrorKind::PermissionDenied => tr("you don\u{2019}t have permission to change its folder.").to_string(),
         _ => format!("{err}."),
     };
-    format!("Couldn\u{2019}t rename \u{201c}{}\u{201d}: {reason}", path_label(from))
+    trf!("Couldn\u{2019}t rename \u{201c}{name}\u{201d}: {reason}", name = path_label(from), reason = reason)
+}
+
+fn set_app_menus(cx: &mut App) {
+    cx.set_menus(vec![
+        Menu {
+            name: "Shuffle".into(),
+            items: vec![
+                MenuItem::action(tr("About Shuffle"), About),
+                MenuItem::separator(),
+                MenuItem::action(tr("Settings…"), OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action(tr("Quit Shuffle"), Quit),
+            ],
+        },
+        Menu {
+            name: tr("File").into(),
+            items: vec![
+                MenuItem::action(tr("New Tab"), NewTab),
+                MenuItem::action(tr("New Folder"), NewFolder),
+                MenuItem::separator(),
+                MenuItem::action(tr("Close Tab"), CloseTab),
+                MenuItem::action(tr("Move to Trash"), MoveToTrash),
+            ],
+        },
+        Menu {
+            name: tr("View").into(),
+            items: vec![
+                MenuItem::action(tr("as List"), ViewList),
+                MenuItem::action(tr("as Icons"), ViewIcons),
+                MenuItem::action(tr("as Columns"), ViewColumns),
+                MenuItem::action(tr("as Gallery"), ViewGallery),
+                MenuItem::separator(),
+                MenuItem::action(tr("Hide/Show Sidebar"), ToggleSidebar),
+                MenuItem::action(tr("Search…"), FocusSearch),
+            ],
+        },
+        Menu {
+            name: tr("Go").into(),
+            items: vec![
+                MenuItem::action(tr("Back"), GoBack),
+                MenuItem::action(tr("Forward"), GoForward),
+                MenuItem::separator(),
+                MenuItem::action(tr("Home"), GoHome),
+                MenuItem::action(tr("Applications"), GoApplications),
+                MenuItem::action(tr("Computer"), GoComputer),
+            ],
+        },
+    ]);
+}
+
+/// Another interface language was chosen: redo what keeps text around.
+fn language_changed(cx: &mut App) {
+    set_app_menus(cx);
+    INFO_CACHE.with(|c| c.borrow_mut().clear());
+    if let Some(view) = MAIN_VIEW.with(|v| v.borrow().as_ref().and_then(|w| w.upgrade())) {
+        view.update(cx, |this, cx| this.refresh_all_panes(cx));
+    }
 }
 
 fn main() {
@@ -19754,51 +19829,7 @@ fn main() {
             KeyBinding::new("cmd-,", OpenSettings, None),
             KeyBinding::new("cmd-q", Quit, None),
         ]);
-        cx.set_menus(vec![
-            Menu {
-                name: "Shuffle".into(),
-                items: vec![
-                    MenuItem::action("About Shuffle", About),
-                    MenuItem::separator(),
-                    MenuItem::action("Settings…", OpenSettings),
-                    MenuItem::separator(),
-                    MenuItem::action("Quit Shuffle", Quit),
-                ],
-            },
-            Menu {
-                name: "File".into(),
-                items: vec![
-                    MenuItem::action("New Tab", NewTab),
-                    MenuItem::action("New Folder", NewFolder),
-                    MenuItem::separator(),
-                    MenuItem::action("Close Tab", CloseTab),
-                    MenuItem::action("Move to Trash", MoveToTrash),
-                ],
-            },
-            Menu {
-                name: "View".into(),
-                items: vec![
-                    MenuItem::action("as List", ViewList),
-                    MenuItem::action("as Icons", ViewIcons),
-                    MenuItem::action("as Columns", ViewColumns),
-                    MenuItem::action("as Gallery", ViewGallery),
-                    MenuItem::separator(),
-                    MenuItem::action("Hide/Show Sidebar", ToggleSidebar),
-                    MenuItem::action("Search…", FocusSearch),
-                ],
-            },
-            Menu {
-                name: "Go".into(),
-                items: vec![
-                    MenuItem::action("Back", GoBack),
-                    MenuItem::action("Forward", GoForward),
-                    MenuItem::separator(),
-                    MenuItem::action("Home", GoHome),
-                    MenuItem::action("Applications", GoApplications),
-                    MenuItem::action("Computer", GoComputer),
-                ],
-            },
-        ]);
+        set_app_menus(cx);
         // Deferred: a window can't show the question while it's still handling ⌘Q.
         cx.on_action(|_: &Quit, cx: &mut App| cx.defer(request_quit));
         cx.on_action(|_: &About, _: &mut App| show_about_panel());
@@ -19846,7 +19877,7 @@ fn request_quit(cx: &mut App) {
     let asked = window.and_then(|w| {
         w.update(cx, |_, window, cx| {
             window.activate_window();
-            window.prompt(gpui::PromptLevel::Warning, "Quit Shuffle?", Some(&busy), &["Keep Working", "Quit Anyway"], cx)
+            window.prompt(gpui::PromptLevel::Warning, tr("Quit Shuffle?"), Some(&busy), &[tr("Keep Working"), tr("Quit Anyway")], cx)
         })
         .ok()
     });
@@ -19980,9 +20011,9 @@ const LS_PARAM_ERR: i32 = -50;
 /// Why setting the folder app failed, in words for the Settings row.
 fn folder_app_refusal(status: i32) -> String {
     if status == LS_PARAM_ERR {
-        "this version of macOS doesn\u{2019}t let apps replace Finder for folders. Open With and dropping folders on Shuffle\u{2019}s Dock icon still work.".to_string()
+        tr("this version of macOS doesn\u{2019}t let apps replace Finder for folders. Open With and dropping folders on Shuffle\u{2019}s Dock icon still work.").to_string()
     } else {
-        format!("macOS refused the change (error {status})")
+        trf!("macOS refused the change (error {status})", status = status)
     }
 }
 

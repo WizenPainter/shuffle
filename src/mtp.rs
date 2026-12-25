@@ -32,7 +32,7 @@ pub(crate) fn mtp_phones() -> Vec<MtpPhone> {
     devices
         .into_iter()
         .map(|d| MtpPhone {
-            name: d.product.or(d.manufacturer).unwrap_or_else(|| "Phone".into()),
+            name: d.product.or(d.manufacturer).unwrap_or_else(|| tr("Phone").into()),
             serial: d.serial_number,
             location: d.location_id,
         })
@@ -48,7 +48,7 @@ fn device(phone: &MtpPhone) -> Result<Arc<MtpDevice>, String> {
         Some(serial) => block_on(MtpDevice::open_by_serial(serial)),
         None => block_on(MtpDevice::open_by_location(phone.location)),
     }
-    .map_err(|e| format!("Couldn’t open {}: {e}. Unlock the phone and choose “File transfer” for USB.", phone.name))?;
+    .map_err(|e| trf!("Couldn’t open {name}: {error}. Unlock the phone and choose “File transfer” for USB.", name = phone.name, error = e))?;
     let d = Arc::new(opened);
     open.push((phone.clone(), d.clone()));
     Ok(d)
@@ -196,10 +196,10 @@ pub(crate) fn mtp_touch(phone: &MtpPhone, path: &str) -> Result<(), String> {
 /// Rename in place (`from` and `to` share a folder, as inline rename does).
 pub(crate) fn mtp_rename(phone: &MtpPhone, from: &str, to: &str) -> Result<(), String> {
     let (Some(from_dir), Some(new_name)) = (Path::new(from).parent(), Path::new(to).file_name()) else {
-        return Err("Nothing to rename".into());
+        return Err(tr("Nothing to rename").into());
     };
     if Path::new(to).parent() != Some(from_dir) {
-        return Err("A phone item can only be renamed within its folder".into());
+        return Err(tr("A phone item can only be renamed within its folder").into());
     }
     let new_name = new_name.to_string_lossy().into_owned();
     with_device(phone, |d| {
@@ -233,7 +233,7 @@ fn delete_tree(st: &Storage, obj: &ObjectInfo) -> Result<(), mtp_rs::Error> {
 pub(crate) fn mtp_upload(phone: &MtpPhone, local: &Path, dir: &str) -> Result<(), String> {
     with_device(phone, |d| {
         let (Some(storage), names) = split_path(dir) else {
-            return Err(Failure::Other("Open one of the phone’s storages first".into()));
+            return Err(Failure::Other(tr("Open one of the phone’s storages first").into()));
         };
         let st = storage_named(d, storage)?;
         let parent = resolve(&st, &names)?.map(|o| o.handle);
@@ -247,7 +247,7 @@ fn upload_tree(st: &Storage, parent: Option<ObjectHandle>, local: &Path) -> Resu
     if local.is_dir() {
         let folder = match existing {
             Some(o) if o.is_folder() => o.handle,
-            Some(_) => return Err(Failure::Other(format!("“{name}” is already on the phone as a file"))),
+            Some(_) => return Err(Failure::Other(trf!("“{name}” is already on the phone as a file", name = name))),
             None => block_on(st.create_folder(parent, &name))?,
         };
         let mut kids: Vec<PathBuf> = fs::read_dir(local)?.flatten().map(|e| e.path()).collect();
@@ -258,7 +258,7 @@ fn upload_tree(st: &Storage, parent: Option<ObjectHandle>, local: &Path) -> Resu
         return Ok(());
     }
     if existing.is_some() {
-        return Err(Failure::Other(format!("“{name}” is already on the phone")));
+        return Err(Failure::Other(trf!("“{name}” is already on the phone", name = name)));
     }
     let size = fs::metadata(local)?.len();
     let file = fs::File::open(local)?;

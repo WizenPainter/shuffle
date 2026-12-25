@@ -106,7 +106,7 @@ pub(crate) fn download_and_verify_update() -> Result<PreparedUpdate, String> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !ok {
-        return Err("couldn't download the update".to_string());
+        return Err(tr("couldn't download the update").to_string());
     }
 
     // Mount it read-only.
@@ -116,16 +116,16 @@ pub(crate) fn download_and_verify_update() -> Result<PreparedUpdate, String> {
         .output()
         .map_err(|e| e.to_string())?;
     if !out.status.success() {
-        return Err("couldn't mount the update".to_string());
+        return Err(tr("couldn't mount the update").to_string());
     }
     let mount = parse_hdiutil_mount(&String::from_utf8_lossy(&out.stdout))
-        .ok_or_else(|| "couldn't find the mounted volume".to_string())?;
+        .ok_or_else(|| tr("couldn't find the mounted volume").to_string())?;
 
     let app = mount.join("Shuffle.app");
     let prepared = PreparedUpdate { dmg, mount, app: app.clone() };
     if !app.exists() {
         prepared.detach();
-        return Err("the update didn't contain Shuffle.app".to_string());
+        return Err(tr("the update didn't contain Shuffle.app").to_string());
     }
     // Only install a download that is genuinely, verifiably ours.
     if let Err(e) = verify_app(&app) {
@@ -145,7 +145,7 @@ fn verify_app(app: &Path) -> Result<(), String> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !sig_ok {
-        return Err("the update's signature was invalid".to_string());
+        return Err(tr("the update's signature was invalid").to_string());
     }
 
     let gatekeeper_ok = Command::new("spctl")
@@ -155,7 +155,7 @@ fn verify_app(app: &Path) -> Result<(), String> {
         .map(|s| s.success())
         .unwrap_or(false);
     if !gatekeeper_ok {
-        return Err("the update wasn't notarized by Apple".to_string());
+        return Err(tr("the update wasn't notarized by Apple").to_string());
     }
 
     // codesign prints the signing info to stderr.
@@ -169,7 +169,7 @@ fn verify_app(app: &Path) -> Result<(), String> {
         .lines()
         .any(|l| l.trim() == format!("TeamIdentifier={EXPECTED_TEAM_ID}"));
     if !team_matches {
-        return Err("the update was signed by an unexpected developer".to_string());
+        return Err(tr("the update was signed by an unexpected developer").to_string());
     }
     Ok(())
 }

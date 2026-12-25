@@ -1,0 +1,2329 @@
+msgid ""
+msgstr ""
+"Language: ja\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+
+msgid "Download Contents"
+msgstr "内容をダウンロード"
+
+msgid "Free Up Space in Folder"
+msgstr "フォルダの空き領域を増やす"
+
+msgid "None"
+msgstr "なし"
+
+msgid "Name"
+msgstr "名前"
+
+msgid "Kind"
+msgstr "種類"
+
+msgid "Date Modified"
+msgstr "変更日"
+
+msgid "Date Created"
+msgstr "作成日"
+
+msgid "Size"
+msgstr "サイズ"
+
+msgid "Folder"
+msgstr "フォルダ"
+
+msgid "Folders"
+msgstr "フォルダ"
+
+msgid "Images"
+msgstr "イメージ"
+
+msgid "Videos"
+msgstr "ビデオ"
+
+msgid "Audio"
+msgstr "オーディオ"
+
+msgid "Office"
+msgstr "Office書類"
+
+msgid "Text & Code"
+msgstr "テキストとコード"
+
+msgid "Archives"
+msgstr "アーカイブ"
+
+msgid "Apps & Installers"
+msgstr "アプリとインストーラ"
+
+msgid "Other"
+msgstr "その他"
+
+msgid "Flat view: files in all subfolders (up to {count})"
+msgstr "フラット表示：すべてのサブフォルダ内のファイル（最大{count}件）"
+
+msgid "untitled folder"
+msgstr "名称未設定フォルダ"
+
+msgid "untitled file"
+msgstr "名称未設定ファイル"
+
+msgid "Uploading {items} to {server}"
+msgstr "{items}を{server}にアップロード中"
+
+msgid "Downloading “{name}”"
+msgstr "“{name}”をダウンロード中"
+
+msgid "Download failed: {error}"
+msgstr "ダウンロードできませんでした：{error}"
+
+msgid "Deleting {items}"
+msgstr "{items}を削除中"
+
+msgid "Couldn't delete {items}"
+msgstr "{items}を削除できませんでした"
+
+msgid "Stopped deleting; what was already deleted is gone"
+msgstr "削除を中止しました。すでに削除された項目は元に戻せません"
+
+msgid "Moving {items} to the Trash"
+msgstr "{items}をゴミ箱に入れています"
+
+msgid "Couldn’t move {items} to the Trash"
+msgstr "{items}をゴミ箱に入れられませんでした"
+
+msgid "Copying {items} to {folder}"
+msgstr "{items}を{folder}にコピー中"
+
+msgid "Moving {items} to {folder}"
+msgstr "{items}を{folder}に移動中"
+
+msgid "Upload to {server} done, but {skipped}"
+msgstr "{server}へのアップロードが完了しましたが、{skipped}"
+
+msgid "Uploaded {items} to {server}"
+msgstr "{items}を{server}にアップロードしました"
+
+msgid "Downloaded “{name}”"
+msgstr "“{name}”をダウンロードしました"
+
+msgid "Transfer cancelled"
+msgstr "転送をキャンセルしました"
+
+msgid "Folders can't be downloaded by dragging yet: drag the files inside them"
+msgstr "フォルダのドラッグによるダウンロードにはまだ対応していません。中のファイルをドラッグしてください"
+
+msgid "Drag between two servers or phones isn't supported: download, then upload"
+msgstr "サーバやスマートフォンの間で直接ドラッグすることはできません。一度ダウンロードしてからアップロードしてください"
+
+msgid "Copy of {items}"
+msgstr "{items}のコピー"
+
+msgid "Move of {items}"
+msgstr "{items}の移動"
+
+msgid "{size} ({count} bytes)"
+msgstr "{size}（{count}バイト）"
+
+msgid "{size} on disk · {items}"
+msgstr "ディスク上の{size} · {items}"
+
+msgid "Calculating…"
+msgstr "計算中…"
+
+msgid "Where"
+msgstr "場所"
+
+msgid "Created"
+msgstr "作成日"
+
+msgid "Modified"
+msgstr "変更日"
+
+msgid "Last opened"
+msgstr "最後に開いた日時"
+
+msgid "Dimensions"
+msgstr "大きさ"
+
+msgid "Color"
+msgstr "カラー"
+
+msgid "Signed"
+msgstr "署名"
+
+msgid "Owner"
+msgstr "所有者"
+
+msgid "Permissions"
+msgstr "アクセス権"
+
+msgid "Copy Path"
+msgstr "パスをコピー"
+
+msgid "Path copied"
+msgstr "パスをコピーしました"
+
+msgid "Reveal in Finder"
+msgstr "Finderに表示"
+
+msgid "Done"
+msgstr "完了"
+
+msgid "Move the selection"
+msgstr "選択項目を移動"
+
+msgid "Extend the selection"
+msgstr "選択範囲を広げる"
+
+msgid "⇧ + arrows"
+msgstr "⇧ + 矢印キー"
+
+msgid "First / last item"
+msgstr "最初/最後の項目"
+
+msgid "Home / End"
+msgstr "Home / End"
+
+msgid "Page up / down"
+msgstr "ページアップ/ダウン"
+
+msgid "PgUp / PgDn"
+msgstr "PgUp / PgDn"
+
+msgid "Quick Look"
+msgstr "クイックルック"
+
+msgid "Space"
+msgstr "スペース"
+
+msgid "Show / hide the preview pane"
+msgstr "プレビューパネルを表示/非表示"
+
+msgid "⇧Space"
+msgstr "⇧スペース"
+
+msgid "Open the selection"
+msgstr "選択項目を開く"
+
+msgid "Rename"
+msgstr "名前を変更"
+
+msgid "Enclosing folder"
+msgstr "内包しているフォルダ"
+
+msgid "Move to Trash"
+msgstr "ゴミ箱に入れる"
+
+msgid "Clear the selection"
+msgstr "選択を解除"
+
+msgid "Esc"
+msgstr "Esc"
+
+msgid "Filter this folder"
+msgstr "このフォルダをフィルタ"
+
+msgid "type any letter"
+msgstr "任意の文字を入力"
+
+msgid "Palette actions for a result"
+msgstr "検索結果に対するアクション"
+
+msgid "⌘K (in the palette)"
+msgstr "⌘K（パレット内）"
+
+msgid "Keyboard Shortcuts"
+msgstr "キーボードショートカット"
+
+msgid "Rebind in Settings · F1 / Esc to close"
+msgstr "変更は“設定”で · F1 / Escで閉じる"
+
+msgid "Type to filter…"
+msgstr "入力してフィルタ…"
+
+msgid "Settings"
+msgstr "設定"
+
+msgid "Searching…"
+msgstr "検索中…"
+
+msgid "{items} found"
+msgstr "{items}見つかりました"
+
+msgid "1 folder"
+msgstr "1個のフォルダ"
+
+msgid "{count} folders"
+msgstr "{count}個のフォルダ"
+
+msgid "1 file"
+msgstr "1個のファイル"
+
+msgid "{count} files"
+msgstr "{count}個のファイル"
+
+msgid ", "
+msgstr "、"
+
+msgid "{items} selected ({size}) of {total}"
+msgstr "{total}項目中{items}を選択（{size}）"
+
+msgid "{items} selected of {total}"
+msgstr "{total}項目中{items}を選択"
+
+msgid "✂ {items} to move"
+msgstr "✂ {items}を移動待ち"
+
+msgid "F1 · Shortcuts"
+msgstr "F1 · ショートカット"
+
+msgid "Couldn’t rename {items}: {error}"
+msgstr "{items}の名前を変更できませんでした：{error}"
+
+msgid "Renamed {items}"
+msgstr "{items}の名前を変更しました"
+
+msgid "Find"
+msgstr "検索文字列"
+
+msgid "Replace with"
+msgstr "置換文字列"
+
+msgid "Text"
+msgstr "テキスト"
+
+msgid "after name ▾"
+msgstr "名前の後 ▾"
+
+msgid "before name ▾"
+msgstr "名前の前 ▾"
+
+msgid "Start at"
+msgstr "開始番号"
+
+msgid "…and {count} more"
+msgstr "…ほか{count}件"
+
+msgid "Rename {n} Items"
+msgstr "{n}項目の名前を変更"
+
+msgid "Replace Text"
+msgstr "テキストを置き換える"
+
+msgid "Add Text"
+msgstr "テキストを追加"
+
+msgid "Number"
+msgstr "番号"
+
+msgid "Cancel"
+msgstr "キャンセル"
+
+msgid "Nothing to undo"
+msgstr "取り消す操作はありません"
+
+msgid "Nothing to redo"
+msgstr "やり直す操作はありません"
+
+msgid "Undoing: {action}"
+msgstr "取り消し中：{action}"
+
+msgid "Redoing: {action}"
+msgstr "やり直し中：{action}"
+
+msgid "Undone: {action}"
+msgstr "取り消しました：{action}"
+
+msgid "Redone: {action}"
+msgstr "やり直しました：{action}"
+
+msgid "Couldn't undo: {action}"
+msgstr "取り消せませんでした：{action}"
+
+msgid "Couldn't redo: {action}"
+msgstr "やり直せませんでした：{action}"
+
+msgid "(changed since, so left in place)"
+msgstr "（その後変更されたため、そのまま残しました）"
+
+msgid "({items} changed since and left in place)"
+msgstr "（その後変更された{items}はそのまま残しました）"
+
+msgid "(the items have moved since)"
+msgstr "（項目はその後移動されています）"
+
+msgid "Retry (continues where it stopped)"
+msgstr "再試行（中断したところから続行）"
+
+msgid "Dismiss"
+msgstr "閉じる"
+
+msgid "Resume"
+msgstr "再開"
+
+msgid "Pause"
+msgstr "一時停止"
+
+msgid "{done} of {total}"
+msgstr "{done} / {total}"
+
+msgid "Preparing…"
+msgstr "準備中…"
+
+msgid " — Paused"
+msgstr " — 一時停止中"
+
+msgid "Names can’t contain “/”"
+msgstr "名前に“/”は使用できません"
+
+msgid "Names can’t contain “:”"
+msgstr "名前に“:”は使用できません"
+
+msgid "That name is reserved"
+msgstr "この名前は予約されています"
+
+msgid "That name is too long"
+msgstr "名前が長すぎます"
+
+msgid "Another item here already has this name"
+msgstr "同じ名前の項目がすでにあります"
+
+msgid "Duplicating {name}"
+msgstr "{name}を複製中"
+
+msgid "{name} symlink"
+msgstr "{name}のシンボリックリンク"
+
+msgid "Couldn't create a symlink to “{name}”: {error}"
+msgstr "“{name}”へのシンボリックリンクを作成できませんでした：{error}"
+
+msgid "Couldn’t compress {items}"
+msgstr "{items}を圧縮できませんでした"
+
+msgid "Couldn’t extract {items}"
+msgstr "{items}を展開できませんでした"
+
+msgid "Couldn’t download “{name}”: {error}"
+msgstr "“{name}”をダウンロードできませんでした：{error}"
+
+msgid "Couldn’t download {count} files (e.g. “{name}”: {error})"
+msgstr "{count}個のファイルをダウンロードできませんでした（例：“{name}”：{error}）"
+
+msgid "Syncing changes with {name}…"
+msgstr "{name}と変更を同期中…"
+
+msgid "Sync failed: {error}"
+msgstr "同期できませんでした：{error}"
+
+msgid "Started {name} — syncing changes…"
+msgstr "{name}を起動しました。変更を同期中…"
+
+msgid "{name} is still syncing in the background — folder reloaded with what's arrived so far."
+msgstr "{name}はバックグラウンドで同期を続けています。これまでに届いた内容でフォルダを更新しました。"
+
+msgid "Up to date with {name}."
+msgstr "{name}と同期済みです。"
+
+msgid "Synced changes from {name}: {count}. Folder updated."
+msgstr "{name}の変更を同期しました：{count}件。フォルダを更新しました。"
+
+msgid "Syncing changes with {name}… {items} transferring"
+msgstr "{name}と変更を同期中… {items}を転送中"
+
+msgid "Syncing changes with {name}… {count} so far"
+msgstr "{name}と変更を同期中… 現在{count}件"
+
+msgid "Open {n} Items"
+msgstr "{n}項目を開く"
+
+msgid "Open"
+msgstr "開く"
+
+msgid "Open With"
+msgstr "このアプリケーションで開く"
+
+msgid "Quick Look {n} Items"
+msgstr "{n}項目をクイックルック"
+
+msgid "Sync Now"
+msgstr "今すぐ同期"
+
+msgid "Download Now"
+msgstr "今すぐダウンロード"
+
+msgid "Free Up Space"
+msgstr "空き領域を増やす"
+
+msgid "Extract Here"
+msgstr "ここに展開"
+
+msgid "Show Package Contents"
+msgstr "パッケージの内容を表示"
+
+msgid "Copy {n} Items"
+msgstr "{n}項目をコピー"
+
+msgid "Copy"
+msgstr "コピー"
+
+msgid "Copy Paths"
+msgstr "パスをコピー"
+
+msgid "Paste 1 Item Into Folder"
+msgstr "1項目をフォルダにペースト"
+
+msgid "Paste {n} Items Into Folder"
+msgstr "{n}項目をフォルダにペースト"
+
+msgid "Duplicate {n} Items"
+msgstr "{n}項目を複製"
+
+msgid "Duplicate"
+msgstr "複製"
+
+msgid "Make Alias"
+msgstr "エイリアスを作成"
+
+msgid "Make Symlink in Other Pane"
+msgstr "もう一方のペインにシンボリックリンクを作成"
+
+msgid "Make {n} Symlinks in Other Pane"
+msgstr "もう一方のペインに{n}個のシンボリックリンクを作成"
+
+msgid "Make Symlink"
+msgstr "シンボリックリンクを作成"
+
+msgid "Make {n} Symlinks"
+msgstr "{n}個のシンボリックリンクを作成"
+
+msgid "Compress {n} Items"
+msgstr "{n}項目を圧縮"
+
+msgid "Compress"
+msgstr "圧縮"
+
+msgid "Share…"
+msgstr "共有…"
+
+msgid "Get Info"
+msgstr "情報を見る"
+
+msgid "Rename {n} Items…"
+msgstr "{n}項目の名前を変更…"
+
+msgid "Copy to “{folder}”"
+msgstr "“{folder}”にコピー"
+
+msgid "Move to “{folder}”"
+msgstr "“{folder}”に移動"
+
+msgid "Remove Bookmark"
+msgstr "ブックマークを削除"
+
+msgid "Add to Bookmarks"
+msgstr "ブックマークに追加"
+
+msgid "Add to Group"
+msgstr "グループに追加"
+
+msgid "Tags"
+msgstr "タグ"
+
+msgid "Quick Actions"
+msgstr "クイックアクション"
+
+msgid "Services"
+msgstr "サービス"
+
+msgid "Move {n} Items to Trash"
+msgstr "{n}項目をゴミ箱に入れる"
+
+msgid "Paste 1 Item"
+msgstr "1項目をペースト"
+
+msgid "Paste {n} Items"
+msgstr "{n}項目をペースト"
+
+msgid "Sync Now with {provider}"
+msgstr "{provider}と今すぐ同期"
+
+msgid "Forget This Saved Search"
+msgstr "この保存済み検索を削除"
+
+msgid "Save Search {search}"
+msgstr "検索を保存：{search}"
+
+msgid "Hide Files in Subfolders"
+msgstr "サブフォルダ内のファイルを隠す"
+
+msgid "Show Files in Subfolders"
+msgstr "サブフォルダ内のファイルを表示"
+
+msgid "New Folder"
+msgstr "新規フォルダ"
+
+msgid "New File"
+msgstr "新規ファイル"
+
+msgid "Open (Download)"
+msgstr "開く（ダウンロード）"
+
+msgid "Edit (Saves Back to Server)"
+msgstr "編集（サーバに保存）"
+
+msgid "Download to Downloads"
+msgstr "“ダウンロード”フォルダに保存"
+
+msgid "Open in Terminal"
+msgstr "ターミナルで開く"
+
+msgid "Delete from Phone"
+msgstr "スマートフォンから削除"
+
+msgid "Delete from Server"
+msgstr "サーバから削除"
+
+msgid "Couldn't open a terminal: {error}"
+msgstr "ターミナルを開けませんでした：{error}"
+
+msgid "“{name}” has changes that never reached the server: save it to upload them"
+msgstr "“{name}”にはサーバに送信されていない変更があります。保存するとアップロードされます"
+
+msgid "Downloading “{name}” for editing…"
+msgstr "編集のため“{name}”をダウンロード中…"
+
+msgid "Editing “{name}”: each save uploads it to the server"
+msgstr "“{name}”を編集中：保存するたびにサーバにアップロードされます"
+
+msgid "Couldn't open “{name}” for editing: {error}"
+msgstr "“{name}”を編集用に開けませんでした：{error}"
+
+msgid "Saved “{name}” to {server}"
+msgstr "“{name}”を{server}に保存しました"
+
+msgid "Couldn't save “{name}” to the server: {err}"
+msgstr "“{name}”をサーバに保存できませんでした：{err}"
+
+msgid "No applications"
+msgstr "アプリケーションなし"
+
+msgid "No groups"
+msgstr "グループなし"
+
+msgid "Red"
+msgstr "レッド"
+
+msgid "Orange"
+msgstr "オレンジ"
+
+msgid "Yellow"
+msgstr "イエロー"
+
+msgid "Green"
+msgstr "グリーン"
+
+msgid "Blue"
+msgstr "ブルー"
+
+msgid "Purple"
+msgstr "パープル"
+
+msgid "Gray"
+msgstr "グレイ"
+
+msgid "Rotate Left"
+msgstr "左に回転"
+
+msgid "Rotate Right"
+msgstr "右に回転"
+
+msgid "Markup"
+msgstr "マークアップ"
+
+msgid "Create PDF"
+msgstr "PDFを作成"
+
+msgid "Convert to JPEG"
+msgstr "JPEGに変換"
+
+msgid "Convert to PNG"
+msgstr "PNGに変換"
+
+msgid "Convert to HEIC"
+msgstr "HEICに変換"
+
+msgid "Remove Background"
+msgstr "背景を削除"
+
+msgid "No quick actions"
+msgstr "クイックアクションなし"
+
+msgid "Set Desktop Picture"
+msgstr "デスクトップピクチャを設定"
+
+msgid "Open in {name}"
+msgstr "{name}で開く"
+
+msgid "No services"
+msgstr "サービスなし"
+
+msgid "Compressed to “{name}” in “{folder}”"
+msgstr "“{folder}”内の“{name}”に圧縮しました"
+
+msgid "“{name}” is missing files that couldn’t be read"
+msgstr "“{name}”には、読み込めなかったファイルが含まれていません"
+
+msgid "Group by Kind"
+msgstr "種類でグループ分け"
+
+msgid "“{name}”"
+msgstr "“{name}”"
+
+msgid "Delete {items} from the server?"
+msgstr "{items}をサーバから削除しますか？"
+
+msgid "Delete {items} from the phone?"
+msgstr "{items}をスマートフォンから削除しますか？"
+
+msgid "Delete {items} immediately?"
+msgstr "{items}をすぐに削除しますか？"
+
+msgid "Move {items} to the Trash?"
+msgstr "{items}をゴミ箱に入れますか？"
+
+msgid "This can’t be undone — nothing goes to the Trash."
+msgstr "この操作は取り消せません。ゴミ箱には入りません。"
+
+msgid "They can be recovered from the Trash."
+msgstr "ゴミ箱から元に戻せます。"
+
+msgid "Delete"
+msgstr "削除"
+
+msgid "Trust “{label}”?"
+msgstr "“{label}”を信頼しますか？"
+
+msgid "This is the first connection to this server from this Mac. Check that the fingerprint below matches the server's (its admin can tell you, or run ssh-keygen -lf on its host key) before trusting it."
+msgstr "このMacからこのサーバに接続するのは初めてです。信頼する前に、下のフィンガープリントがサーバのものと一致することを確認してください（サーバの管理者に問い合わせるか、サーバのホスト鍵に対してssh-keygen -lfを実行するとわかります）。"
+
+msgid "Trust and Connect"
+msgstr "信頼して接続"
+
+msgid "An item named “{name}” already exists in “{folder}”."
+msgstr "“{name}”という名前の項目が“{folder}”にすでにあります。"
+
+msgid "Replace moves the existing item to the Trash; Undo brings it back."
+msgstr "置き換えると既存の項目はゴミ箱に入ります。取り消すと元に戻ります。"
+
+msgid "Apply to all ({left} items)"
+msgstr "すべてに適用（{left}項目）"
+
+msgid "Stop"
+msgstr "中止"
+
+msgid "Skip"
+msgstr "スキップ"
+
+msgid "Keep Both"
+msgstr "両方とも残す"
+
+msgid "Replace"
+msgstr "置き換える"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "このアドレスのパスワードには“/”、“?”、または“#”が含まれています。%2F、%3F、%23と入力するか、もう一方のタブを使用してください。"
+
+msgid "Quick Connect"
+msgstr "クイック接続"
+
+msgid "Credentials"
+msgstr "認証情報"
+
+msgid "Recent"
+msgstr "最近の接続"
+
+msgid "Address — smb://, afp://, ftp://, https:// (WebDAV), or sftp://user@host to browse over SSH."
+msgstr "アドレス：smb://、afp://、ftp://、https://（WebDAV）、またはSSHでブラウズする場合はsftp://user@host"
+
+msgid "Name (optional)"
+msgstr "名前（オプション）"
+
+msgid "Host"
+msgstr "ホスト"
+
+msgid "Username"
+msgstr "ユーザ名"
+
+msgid "Port (optional)"
+msgstr "ポート（オプション）"
+
+msgid "Password"
+msgstr "パスワード"
+
+msgid "Password is stored in your macOS Keychain — Tab moves between fields."
+msgstr "パスワードはmacOSのキーチェーンに保存されます。Tabキーで次の欄に移動します。"
+
+msgid "Connect to Server"
+msgstr "サーバへ接続"
+
+msgid "Reconnect on launch"
+msgstr "起動時に再接続"
+
+msgid "Connect"
+msgstr "接続"
+
+msgid "Connect over SSH"
+msgstr "SSHで接続"
+
+msgid "How should Shuffle authenticate to SFTP servers? You can change this anytime in Settings → Connections."
+msgstr "SFTPサーバの認証方法を選択してください。“設定”→“接続”でいつでも変更できます。"
+
+msgid "Use my ~/.ssh configuration"
+msgstr "自分の~/.ssh構成を使用"
+
+msgid "Connect with your existing SSH keys, config aliases, and known_hosts. Nothing is stored in the app. Recommended."
+msgstr "既存のSSH鍵、構成のエイリアス、known_hostsを使って接続します。Shuffleには何も保存されません。推奨。"
+
+msgid "Enter credentials per server"
+msgstr "サーバごとに認証情報を入力"
+
+msgid "Type a username and password for each server; passwords are saved in your macOS Keychain."
+msgstr "サーバごとにユーザ名とパスワードを入力します。パスワードはmacOSのキーチェーンに保存されます。"
+
+msgid "Group name"
+msgstr "グループ名"
+
+msgid "New Group"
+msgstr "新規グループ"
+
+msgid "Create"
+msgstr "作成"
+
+msgid "Move Up"
+msgstr "上に移動"
+
+msgid "Move Down"
+msgstr "下に移動"
+
+msgid "Delete Group"
+msgstr "グループを削除"
+
+msgid "Remove from Group"
+msgstr "グループから削除"
+
+msgid "Eject"
+msgstr "取り出す"
+
+msgid "Remove from Favorites"
+msgstr "よく使う項目から削除"
+
+msgid "Edit…"
+msgstr "編集…"
+
+msgid "Remove"
+msgstr "削除"
+
+msgid "New Tab"
+msgstr "新規タブ"
+
+msgid "Duplicate Tab"
+msgstr "タブを複製"
+
+msgid "Close Tab"
+msgstr "タブを閉じる"
+
+msgid "Close Other Tabs"
+msgstr "ほかのタブを閉じる"
+
+msgid "No actions"
+msgstr "アクションなし"
+
+msgid "couldn't locate the app bundle"
+msgstr "アプリのバンドルが見つかりませんでした"
+
+msgid "Shuffle {ver} is available (you have v{current})."
+msgstr "Shuffle {ver}を入手できます（現在のバージョン：v{current}）。"
+
+msgid "Update"
+msgstr "アップデート"
+
+msgid "Downloading Shuffle {ver}… the app will relaunch itself."
+msgstr "Shuffle {ver}をダウンロード中… アプリは自動的に再起動します。"
+
+msgid "Update failed: {reason}."
+msgstr "アップデートできませんでした：{reason}"
+
+msgid "Download manually"
+msgstr "手動でダウンロード"
+
+msgid "Copy current directory"
+msgstr "現在のフォルダのパスをコピー"
+
+msgid "Path not found"
+msgstr "パスが見つかりません"
+
+msgid "Open folder"
+msgstr "フォルダを開く"
+
+msgid "Open in new tab"
+msgstr "新規タブで開く"
+
+msgid "Copy path"
+msgstr "パスをコピー"
+
+msgid "Open file"
+msgstr "ファイルを開く"
+
+msgid "Show in enclosing folder"
+msgstr "内包しているフォルダに表示"
+
+msgid "Open folder in new tab"
+msgstr "フォルダを新規タブで開く"
+
+msgid "That works on the Mac only — copy the items to a Mac folder first"
+msgstr "この操作はMac上でのみ行えます。先に項目をMacのフォルダにコピーしてください"
+
+msgid "Showing hidden files"
+msgstr "不可視ファイルを表示しています"
+
+msgid "Hiding hidden files"
+msgstr "不可視ファイルを隠しています"
+
+msgid "Cut works on the Mac only — copy, paste, then delete"
+msgstr "カットはMac上でのみ行えます。コピーしてペーストしてから削除してください"
+
+msgid "Copied {items} — paste in a Mac folder"
+msgstr "{items}をコピーしました。Macのフォルダにペーストしてください"
+
+msgid "Cut {items} — paste to move"
+msgstr "{items}をカットしました。ペーストすると移動します"
+
+msgid "Copied {items}"
+msgstr "{items}をコピーしました"
+
+msgid "Paste these in a Mac folder — not from one phone or server to another"
+msgstr "Macのフォルダにペーストしてください。スマートフォンやサーバの間で直接ペーストすることはできません"
+
+msgid "Nothing to paste"
+msgstr "ペーストする項目がありません"
+
+msgid "Type a path, or a file/folder name…"
+msgstr "パス、またはファイル/フォルダの名前を入力…"
+
+msgid "Run"
+msgstr "実行"
+
+msgid "Show in folder"
+msgstr "フォルダに表示"
+
+msgid "All results"
+msgstr "すべての結果"
+
+msgid "Actions"
+msgstr "アクション"
+
+msgid "Navigate"
+msgstr "移動"
+
+msgid "Close"
+msgstr "閉じる"
+
+msgid "Indexing…"
+msgstr "索引を作成中…"
+
+msgid "Partial index"
+msgstr "索引は一部のみ"
+
+msgid "“{name}”: {error}"
+msgstr "“{name}”：{error}"
+
+msgid "No preview"
+msgstr "プレビューなし"
+
+msgid "Loading preview…"
+msgstr "プレビューを読み込み中…"
+
+msgid "Showing the first 1 MB"
+msgstr "最初の1 MBを表示しています"
+
+msgid "Showing the first rows"
+msgstr "最初の数行を表示しています"
+
+msgid "Archive · {items}"
+msgstr "アーカイブ · {items}"
+
+msgid "Empty folder"
+msgstr "空のフォルダ"
+
+msgid "This format can’t play here — open it in its app"
+msgstr "このフォーマットはここでは再生できません。対応するアプリで開いてください"
+
+msgid "Fit"
+msgstr "合わせる"
+
+msgid "Loading…"
+msgstr "読み込み中…"
+
+msgid "Signature"
+msgstr "署名"
+
+msgid "Information"
+msgstr "情報"
+
+msgid "cd: no such directory: {arg}"
+msgstr "cd: ディレクトリが見つかりません：{arg}"
+
+msgid "This bar runs commands on the Mac, so it's off in phone tabs."
+msgstr "このバーはMac上でコマンドを実行するため、スマートフォンのタブでは使用できません。"
+
+msgid "This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there."
+msgstr "このバーのコマンドはサーバではなくMac上で実行されます。サーバで実行するには、フォルダを右クリックして“ターミナルで開く”を選択してください。"
+
+msgid "Search results aren't a folder — open one to run commands in it."
+msgstr "検索結果はフォルダではありません。コマンドを実行するにはフォルダを開いてください。"
+
+msgid "Type a command… (cd to navigate, Tab to autocomplete)"
+msgstr "コマンドを入力…（cdで移動、Tabで自動補完）"
+
+msgid "filter…  kind: ext: size: date: content:"
+msgstr "フィルタ…  kind: ext: size: date: content:"
+
+msgid "Filter"
+msgstr "フィルタ"
+
+msgid "searching…"
+msgstr "検索中…"
+
+msgid "Ejecting “{name}”…"
+msgstr "“{name}”を取り出し中…"
+
+msgid "Ejected “{name}”"
+msgstr "“{name}”を取り出しました"
+
+msgid "Couldn’t eject “{name}”: {error}"
+msgstr "“{name}”を取り出せませんでした：{error}"
+
+msgid "WATERFALL"
+msgstr "ウォーターフォール"
+
+msgid "No subfolders"
+msgstr "サブフォルダなし"
+
+msgid "Expand sidebar"
+msgstr "サイドバーを展開"
+
+msgid "Collapse sidebar"
+msgstr "サイドバーを折りたたむ"
+
+msgid "FAVORITES"
+msgstr "よく使う項目"
+
+msgid "DEVICES"
+msgstr "デバイス"
+
+msgid "Pin current folder"
+msgstr "現在のフォルダを固定"
+
+msgid "BOOKMARKS"
+msgstr "ブックマーク"
+
+msgid "Click + to pin a folder"
+msgstr "+をクリックしてフォルダを固定"
+
+msgid "Right-click a file to add it"
+msgstr "ファイルを右クリックして追加"
+
+msgid "RECENTS"
+msgstr "最近使ったフォルダ"
+
+msgid "No recent folders"
+msgstr "最近使ったフォルダはありません"
+
+msgid "SAVED SEARCHES"
+msgstr "保存済み検索"
+
+msgid "CLOUD"
+msgstr "クラウド"
+
+msgid "SERVERS"
+msgstr "サーバ"
+
+msgid "{alias}\nFrom ~/.ssh/config — click to connect"
+msgstr "{alias}\n~/.ssh/configより — クリックして接続"
+
+msgid "Connect to Server…"
+msgstr "サーバへ接続…"
+
+msgid "Search results for “{query}”"
+msgstr "“{query}”の検索結果"
+
+msgid "Search (⌘P)"
+msgstr "検索（⌘P）"
+
+msgid "New Folder (⇧⌘N)"
+msgstr "新規フォルダ（⇧⌘N）"
+
+msgid "Move to Trash (⌫)"
+msgstr "ゴミ箱に入れる（⌫）"
+
+msgid "Move to Trash (select an item first)"
+msgstr "ゴミ箱に入れる（先に項目を選択してください）"
+
+msgid "Sort By"
+msgstr "表示順序"
+
+msgid "Sort By (not available in Column view)"
+msgstr "表示順序（カラム表示では使用できません）"
+
+msgid "Share… (⇧⌘S)"
+msgstr "共有…（⇧⌘S）"
+
+msgid "Share (select an item first)"
+msgstr "共有（先に項目を選択してください）"
+
+msgid "List"
+msgstr "リスト"
+
+msgid "Icons"
+msgstr "アイコン"
+
+msgid "Columns"
+msgstr "カラム"
+
+msgid "Gallery"
+msgstr "ギャラリー"
+
+msgid "View: {view}"
+msgstr "表示：{view}"
+
+msgid "List view"
+msgstr "リスト表示"
+
+msgid "Icon view"
+msgstr "アイコン表示"
+
+msgid "Column view"
+msgstr "カラム表示"
+
+msgid "Gallery view"
+msgstr "ギャラリー表示"
+
+msgid "as List"
+msgstr "リスト表示"
+
+msgid "as Icons"
+msgstr "アイコン表示"
+
+msgid "as Columns"
+msgstr "カラム表示"
+
+msgid "as Gallery"
+msgstr "ギャラリー表示"
+
+msgid "⚙ Settings"
+msgstr "⚙ 設定"
+
+msgid "Search: {query}"
+msgstr "検索：{query}"
+
+msgid "Select an item"
+msgstr "項目を選択してください"
+
+msgid "Found in"
+msgstr "場所"
+
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "“{display}”から、Shuffleにとって未知のサーバ鍵が提示されました。確認するにはサイドバーから接続してください。"
+
+msgid "{label}\nAndroid phone (MTP) on USB"
+msgstr "{label}\nUSB接続のAndroidスマートフォン（MTP）"
+
+msgid "Eject “{label}”"
+msgstr "“{label}”を取り出す"
+
+msgid "unknown error"
+msgstr "不明なエラー"
+
+msgid "Click to copy path"
+msgstr "クリックしてパスをコピー"
+
+msgid "Copied"
+msgstr "コピーしました"
+
+msgid "Actions for this folder…"
+msgstr "このフォルダに対するアクション…"
+
+msgid "Still running: {one}. Quitting stops it part-way."
+msgstr "実行中：{one}。終了すると途中で中止されます。"
+
+msgid "Still running: {first} and {count} more. Quitting stops them part-way."
+msgstr "実行中：{first}、ほか{count}件。終了すると途中で中止されます。"
+
+msgid "Your changes to “{one}” haven’t been sent to the server yet."
+msgstr "“{one}”への変更はまだサーバに送信されていません。"
+
+msgid "Your changes to {count} server files haven’t been sent yet."
+msgstr "サーバ上の{count}個のファイルへの変更がまだ送信されていません。"
+
+msgid "the disk “{disk}” isn’t connected."
+msgstr "ディスク“{disk}”が接続されていません。"
+
+msgid "this folder can’t be found. It may have been moved or deleted."
+msgstr "このフォルダが見つかりません。移動または削除された可能性があります。"
+
+msgid "macOS isn’t letting Shuffle open this folder. Allow it in System Settings › Privacy & Security › Files & Folders, then reopen Shuffle."
+msgstr "macOSがShuffleにこのフォルダを開くことを許可していません。“システム設定”›“プライバシーとセキュリティ”›“ファイルとフォルダ”で許可してから、Shuffleを開き直してください。"
+
+msgid "you don’t have permission to see what’s in this folder."
+msgstr "このフォルダの内容を表示するアクセス権がありません。"
+
+msgid "this folder can’t be read: {err}"
+msgstr "このフォルダを読み込めません：{err}"
+
+msgid "Name can't be empty"
+msgstr "名前を入力してください"
+
+msgid "Names can’t contain “/” or “:”"
+msgstr "名前に“/”や“:”は使用できません"
+
+msgid "Name already taken"
+msgstr "この名前はすでに使われています"
+
+msgid "a folder cannot be copied into itself or its own descendant"
+msgstr "フォルダをそれ自体またはその中のフォルダにコピーすることはできません"
+
+msgid "Directory"
+msgstr "フォルダ"
+
+msgid "Microsoft Excel"
+msgstr "Microsoft Excel"
+
+msgid "Microsoft Word"
+msgstr "Microsoft Word"
+
+msgid "Microsoft PowerPoint"
+msgstr "Microsoft PowerPoint"
+
+msgid "PDF Document"
+msgstr "PDF書類"
+
+msgid "Text Document"
+msgstr "テキスト書類"
+
+msgid "CSV File"
+msgstr "CSVファイル"
+
+msgid "DWG File"
+msgstr "DWGファイル"
+
+msgid "DXF File"
+msgstr "DXFファイル"
+
+msgid "JPEG Image"
+msgstr "JPEGイメージ"
+
+msgid "{format} Image"
+msgstr "{format}イメージ"
+
+msgid "{format} Video"
+msgstr "{format}ビデオ"
+
+msgid "{format} Audio"
+msgstr "{format}オーディオ"
+
+msgid "{format} Archive"
+msgstr "{format}アーカイブ"
+
+msgid "Source Code"
+msgstr "ソースコード"
+
+msgid "Application"
+msgstr "アプリケーション"
+
+msgid "{format} File"
+msgstr "{format}ファイル"
+
+msgid "Document"
+msgstr "書類"
+
+msgid "THIS MAC"
+msgstr "このMac"
+
+msgid "{errors} (stopped there, {items} not tried)"
+msgstr "{errors}（ここで中止。{items}は未処理）"
+
+msgid "; and {count} more"
+msgstr "、ほか{count}件"
+
+msgid "{n} of {count} items failed: {errors}{more}"
+msgstr "{count}項目中{n}項目で失敗しました：{errors}{more}"
+
+msgid "Grayscale"
+msgstr "グレイスケール"
+
+msgid "Grayscale + Alpha"
+msgstr "グレイスケール + アルファ"
+
+msgid "RGB + Alpha"
+msgstr "RGB + アルファ"
+
+msgid "Not signed"
+msgstr "署名なし"
+
+msgid "%b %e, %Y %l:%M %p"
+msgstr "%Y/%m/%d %H:%M"
+
+msgid "macOS keeps the top level of the system disk read-only."
+msgstr "macOSはシステムディスクの最上位を読み出し専用にしています。"
+
+msgid "the disk is read-only."
+msgstr "ディスクは読み出し専用です。"
+
+msgid "you don’t have permission to write there."
+msgstr "この場所に書き込むアクセス権がありません。"
+
+msgid "Couldn’t create a folder in “{name}”: {reason}"
+msgstr "“{name}”にフォルダを作成できませんでした：{reason}"
+
+msgid "Couldn’t create a file in “{name}”: {reason}"
+msgstr "“{name}”にファイルを作成できませんでした：{reason}"
+
+msgid "“{name}” already exists there."
+msgstr "“{name}”はすでに存在します。"
+
+msgid "you don’t have permission to change its folder."
+msgstr "この項目があるフォルダを変更するアクセス権がありません。"
+
+msgid "Couldn’t rename “{name}”: {reason}"
+msgstr "“{name}”の名前を変更できませんでした：{reason}"
+
+msgid "About Shuffle"
+msgstr "Shuffleについて"
+
+msgid "Settings…"
+msgstr "設定…"
+
+msgid "Quit Shuffle"
+msgstr "Shuffleを終了"
+
+msgid "File"
+msgstr "ファイル"
+
+msgid "View"
+msgstr "表示"
+
+msgid "Hide/Show Sidebar"
+msgstr "サイドバーを表示/非表示"
+
+msgid "Search…"
+msgstr "検索…"
+
+msgid "Go"
+msgstr "移動"
+
+msgid "Back"
+msgstr "戻る"
+
+msgid "Forward"
+msgstr "進む"
+
+msgid "Home"
+msgstr "ホーム"
+
+msgid "Applications"
+msgstr "アプリケーション"
+
+msgid "Computer"
+msgstr "コンピュータ"
+
+msgid "Quit Shuffle?"
+msgstr "Shuffleを終了しますか？"
+
+msgid "Keep Working"
+msgstr "作業を続ける"
+
+msgid "Quit Anyway"
+msgstr "終了する"
+
+msgid "this version of macOS doesn’t let apps replace Finder for folders. Open With and dropping folders on Shuffle’s Dock icon still work."
+msgstr "このバージョンのmacOSでは、フォルダを開くアプリをFinderから変更できません。“このアプリケーションで開く”や、DockのShuffleアイコンへのフォルダのドロップは引き続き使用できます。"
+
+msgid "macOS refused the change (error {status})"
+msgstr "macOSが変更を拒否しました（エラー{status}）"
+
+msgid "timed out talking to the cloud provider"
+msgstr "クラウドプロバイダとの通信がタイムアウトしました"
+
+msgid "Also ⌦ (forward delete, fn⌫)"
+msgstr "⌦（前方削除、fn⌫）も使用可"
+
+msgid "Also ⌫"
+msgstr "⌫も使用可"
+
+msgid "Command palette"
+msgstr "コマンドパレット"
+
+msgid "Search (opens / closes the palette)"
+msgstr "検索（パレットを開く/閉じる）"
+
+msgid "New tab"
+msgstr "新規タブ"
+
+msgid "Close tab"
+msgstr "タブを閉じる"
+
+msgid "Filter current folder"
+msgstr "現在のフォルダをフィルタ"
+
+msgid "Select all"
+msgstr "すべてを選択"
+
+msgid "New file"
+msgstr "新規ファイル"
+
+msgid "New folder"
+msgstr "新規フォルダ"
+
+msgid "Make alias"
+msgstr "エイリアスを作成"
+
+msgid "Make symlink (in the other pane when split)"
+msgstr "シンボリックリンクを作成（分割時はもう一方のペインに）"
+
+msgid "Refresh (syncs cloud folders)"
+msgstr "更新（クラウドフォルダを同期）"
+
+msgid "Switch split pane"
+msgstr "分割ペインを切り替える"
+
+msgid "Flat view: files in all subfolders on / off"
+msgstr "フラット表示：すべてのサブフォルダ内のファイル オン/オフ"
+
+msgid "Rename selected items…"
+msgstr "選択項目の名前を変更…"
+
+msgid "Undo last file operation"
+msgstr "直前のファイル操作を取り消す"
+
+msgid "Redo"
+msgstr "やり直す"
+
+msgid "Show / hide hidden files"
+msgstr "不可視ファイルを表示/非表示"
+
+msgid "Copy files"
+msgstr "ファイルをコピー"
+
+msgid "Cut files (paste moves them)"
+msgstr "ファイルをカット（ペーストで移動）"
+
+msgid "Paste files"
+msgstr "ファイルをペースト"
+
+msgid "Move pasted files here"
+msgstr "コピーしたファイルをここに移動"
+
+msgid "Delete immediately…"
+msgstr "すぐに削除…"
+
+msgid "View as List"
+msgstr "リスト表示"
+
+msgid "View as Icons"
+msgstr "アイコン表示"
+
+msgid "View as Columns"
+msgstr "カラム表示"
+
+msgid "View as Gallery"
+msgstr "ギャラリー表示"
+
+msgid "Go to folder…"
+msgstr "フォルダへ移動…"
+
+msgid "Go to Home"
+msgstr "ホームへ移動"
+
+msgid "Go to Desktop"
+msgstr "デスクトップへ移動"
+
+msgid "Go to Downloads"
+msgstr "ダウンロードへ移動"
+
+msgid "Go to Documents"
+msgstr "書類へ移動"
+
+msgid "Go to Applications"
+msgstr "アプリケーションへ移動"
+
+msgid "Next tab"
+msgstr "次のタブ"
+
+msgid "Previous tab"
+msgstr "前のタブ"
+
+msgid "Keyboard shortcuts"
+msgstr "キーボードショートカット"
+
+msgid "Scroll preview up"
+msgstr "プレビューを上にスクロール"
+
+msgid "Scroll preview down"
+msgstr "プレビューを下にスクロール"
+
+msgid "Zoom preview in"
+msgstr "プレビューを拡大"
+
+msgid "Zoom preview out"
+msgstr "プレビューを縮小"
+
+msgid "Zoom preview to fit"
+msgstr "プレビューを枠に合わせる"
+
+msgid "Larger interface"
+msgstr "インターフェイスを拡大"
+
+msgid "Smaller interface"
+msgstr "インターフェイスを縮小"
+
+msgid "Interface to 100%"
+msgstr "インターフェイスを100%に戻す"
+
+msgid "Palette: cursor to start"
+msgstr "パレット：カーソルを先頭へ"
+
+msgid "Palette: cursor to end"
+msgstr "パレット：カーソルを末尾へ"
+
+msgid "Palette: select all"
+msgstr "パレット：すべてを選択"
+
+msgid "Palette: delete to start"
+msgstr "パレット：先頭まで削除"
+
+msgid "Palette: previous history"
+msgstr "パレット：前の履歴"
+
+msgid "Palette: next history"
+msgstr "パレット：次の履歴"
+
+msgid "Space (Quick Look)"
+msgstr "スペース（クイックルック）"
+
+msgid "⇧Space (preview pane)"
+msgstr "⇧スペース（プレビューパネル）"
+
+msgid "↩ (rename / open)"
+msgstr "↩（名前を変更/開く）"
+
+msgid "⌫ (enclosing folder)"
+msgstr "⌫（内包しているフォルダ）"
+
+msgid "fn⌫ (Move to Trash)"
+msgstr "fn⌫（ゴミ箱に入れる）"
+
+msgid "Esc (clear selection)"
+msgstr "Esc（選択を解除）"
+
+msgid "Title"
+msgstr "タイトル"
+
+msgid "Artist"
+msgstr "アーティスト"
+
+msgid "Album"
+msgstr "アルバム"
+
+msgid "Duration"
+msgstr "長さ"
+
+msgid "Codecs"
+msgstr "コーデック"
+
+msgid "Bit rate"
+msgstr "ビットレート"
+
+msgid "Sample rate"
+msgstr "サンプルレート"
+
+msgid "Channels"
+msgstr "チャンネル"
+
+msgid "Mono"
+msgstr "モノラル"
+
+msgid "Stereo"
+msgstr "ステレオ"
+
+msgid "{count} channels"
+msgstr "{count}チャンネル"
+
+msgid "Phone"
+msgstr "スマートフォン"
+
+msgid "Couldn’t open {name}: {error}. Unlock the phone and choose “File transfer” for USB."
+msgstr "{name}を開けませんでした：{error}。スマートフォンのロックを解除し、USBの用途で“ファイル転送”を選択してください。"
+
+msgid "Nothing to rename"
+msgstr "名前を変更する項目がありません"
+
+msgid "A phone item can only be renamed within its folder"
+msgstr "スマートフォン上の項目は、同じフォルダ内でのみ名前を変更できます"
+
+msgid "Open one of the phone’s storages first"
+msgstr "先にスマートフォンのストレージを1つ開いてください"
+
+msgid "“{name}” is already on the phone as a file"
+msgstr "“{name}”は同じ名前のファイルとしてスマートフォンにすでにあります"
+
+msgid "“{name}” is already on the phone"
+msgstr "“{name}”はスマートフォンにすでにあります"
+
+msgid "Open Shuffle settings"
+msgstr "Shuffleの設定を開く"
+
+msgid "Search results aren't a folder: paste or create files in a real folder"
+msgstr "検索結果はフォルダではありません。ペーストやファイルの作成は実際のフォルダで行ってください"
+
+msgid "Language"
+msgstr "言語"
+
+msgid "Explorer"
+msgstr "エクスプローラ"
+
+msgid "Window"
+msgstr "ウインドウ"
+
+msgid "Inspector"
+msgstr "インスペクタ"
+
+msgid "Command Palette"
+msgstr "コマンドパレット"
+
+msgid "Sidebar"
+msgstr "サイドバー"
+
+msgid "Connections"
+msgstr "接続"
+
+msgid "Script Actions"
+msgstr "スクリプトアクション"
+
+msgid "Software Update"
+msgstr "ソフトウェアアップデート"
+
+msgid "Developer"
+msgstr "デベロッパ"
+
+msgid "Theme"
+msgstr "テーマ"
+
+msgid "Interface Size"
+msgstr "インターフェイスのサイズ"
+
+msgid "Colors"
+msgstr "カラー"
+
+msgid "Menu"
+msgstr "メニュー"
+
+msgid "App Icon"
+msgstr "アプリアイコン"
+
+msgid "Icon Pack"
+msgstr "アイコンパック"
+
+msgid "Remember window size"
+msgstr "ウインドウのサイズを記憶"
+
+msgid "Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below."
+msgstr "前回Shuffleを終了したときのウインドウサイズで開きます。オフにすると、常に下のサイズで開きます。"
+
+msgid "Width"
+msgstr "幅"
+
+msgid "Window width when Shuffle opens, in points."
+msgstr "Shuffleを開いたときのウインドウの幅（ポイント単位）。"
+
+msgid "Height"
+msgstr "高さ"
+
+msgid "Window height when Shuffle opens, in points."
+msgstr "Shuffleを開いたときのウインドウの高さ（ポイント単位）。"
+
+msgid "Use current size"
+msgstr "現在のサイズを使用"
+
+msgid "Resize the window the way you like it, then click to open at that size ({width} × {height} now)."
+msgstr "ウインドウを好みのサイズに変更してからクリックすると、次回からそのサイズで開きます（現在{width} × {height}）。"
+
+msgid "Search settings"
+msgstr "設定を検索"
+
+msgid "Search settings…"
+msgstr "設定を検索…"
+
+msgid "No matching settings"
+msgstr "一致する設定はありません"
+
+msgid "General"
+msgstr "一般"
+
+msgid "Keybinds"
+msgstr "ショートカット"
+
+msgid "Customization"
+msgstr "カスタマイズ"
+
+msgid "Beta"
+msgstr "ベータ"
+
+msgid "Same as macOS"
+msgstr "macOSと同じ"
+
+msgid "Suggest a Correction"
+msgstr "訂正を提案"
+
+msgid "Show {label} in Favorites"
+msgstr "よく使う項目に{label}を表示"
+
+msgid "Search window opacity"
+msgstr "検索ウインドウの不透明度"
+
+msgid "How opaque the Cmd+P search window is. Click the number to type a value (20–100). Lower lets the explorer show through."
+msgstr "⌘Pの検索ウインドウの不透明度です。数字をクリックすると値を入力できます（20〜100）。低くすると後ろのエクスプローラが透けて見えます。"
+
+msgid "Interface size"
+msgstr "インターフェイスのサイズ"
+
+msgid "{min}–{max}%. Also ⌃⌘= / ⌃⌘− / ⌃⌘0 (rebindable under Shortcuts)."
+msgstr "{min}〜{max}%。⌃⌘= / ⌃⌘− / ⌃⌘0でも変更できます（キーは“ショートカット”で変更可能）。"
+
+msgid "Reset"
+msgstr "リセット"
+
+msgid "Scripts folder"
+msgstr "スクリプトフォルダ"
+
+msgid "Scripts loaded: {count}. The README there explains the format."
+msgstr "読み込み済みのスクリプト：{count}。形式についてはフォルダ内のREADMEを参照してください。"
+
+msgid "Open Scripts Folder"
+msgstr "スクリプトフォルダを開く"
+
+msgid "On: connect using your existing SSH keys, ~/.ssh/config aliases, and known_hosts — nothing is stored in the app. Off: use the private-key path you set per server."
+msgstr "オン：既存のSSH鍵、~/.ssh/configのエイリアス、known_hostsを使って接続します。Shuffleには何も保存されません。オフ：サーバごとに設定した秘密鍵のパスを使用します。"
+
+msgid "Show ~/.ssh/config hosts in the sidebar"
+msgstr "~/.ssh/configのホストをサイドバーに表示"
+
+msgid "Every Host alias in your SSH config (and the files it includes) appears under Servers, ready to click. Wildcard patterns are left out."
+msgstr "SSH構成（および読み込まれるファイル）内のすべてのHostエイリアスが“サーバ”に表示され、クリックするだけで接続できます。ワイルドカードのパターンは除外されます。"
+
+msgid "Built-in SSH engine"
+msgstr "内蔵SSHエンジン"
+
+msgid "One fast connection per server with transfer progress, pause and resume, automatic reconnect, and a prompt before trusting a new server. It still follows your ~/.ssh/config. Off: use the ssh and sftp commands instead."
+msgstr "サーバごとに1つの高速な接続を使用し、転送の進行状況、一時停止と再開、自動再接続、新しいサーバを信頼する前の確認に対応します。~/.ssh/configの内容にも従います。オフ：代わりにsshコマンドとsftpコマンドを使用します。"
+
+msgid "No saved servers yet. Add one from the sidebar: Connect to Server… then enter sftp://user@host (or an ~/.ssh alias)."
+msgstr "保存済みのサーバはまだありません。サイドバーの“サーバへ接続…”でsftp://user@host（または~/.sshのエイリアス）を入力して追加してください。"
+
+msgid "How the explorer behaves and what the side panels show."
+msgstr "エクスプローラの動作と、サイドパネルに表示する内容。"
+
+msgid "Shuffle follows your Mac unless you pick one here."
+msgstr "ここで言語を選択しない限り、Macの設定に従います。"
+
+msgid "Navigation and the file list."
+msgstr "ナビゲーションとファイルリスト。"
+
+msgid "Open Settings in a tab"
+msgstr "設定をタブで開く"
+
+msgid "Show Settings as a tab in the main window (⌘, switches to it if it's already open) instead of a separate window."
+msgstr "設定を別のウインドウではなく、メインウインドウのタブとして表示します（すでに開いている場合は⌘,でそのタブに切り替わります）。"
+
+msgid "Show “..” (up one level)"
+msgstr "“..”（1つ上の階層）を表示"
+
+msgid "Show the leading “..” entry in list view that navigates to the parent folder."
+msgstr "リスト表示の先頭に、親フォルダへ移動する“..”を表示します。"
+
+msgid "Double-click to open folders"
+msgstr "ダブルクリックでフォルダを開く"
+
+msgid "A single click only selects a folder; double-click opens it, like Finder. Off by default (a single click opens)."
+msgstr "Finderと同様に、シングルクリックではフォルダを選択するだけで、ダブルクリックで開きます。デフォルトはオフです（シングルクリックで開きます）。"
+
+msgid "Return opens items"
+msgstr "Returnキーで項目を開く"
+
+msgid "Return enters the selected folder or opens the selected file. Off by default: Return renames, like Finder (F2 always renames)."
+msgstr "Returnキーで選択中のフォルダやファイルを開きます。デフォルトはオフで、Finderと同様にReturnキーで名前を変更します（F2キーでは常に名前を変更できます）。"
+
+msgid "Open folders in Shuffle"
+msgstr "フォルダをShuffleで開く"
+
+msgid "Make Shuffle the default app for folders, so “open .” in Terminal and folders opened from other apps show up here instead of Finder. Finder itself keeps working. Turn off to hand folders back to Finder."
+msgstr "Shuffleをフォルダのデフォルトアプリにして、ターミナルの“open .”やほかのアプリから開いたフォルダをFinderではなくShuffleで表示します。Finder自体は引き続き使用できます。オフにすると、フォルダはFinderで開くように戻ります。"
+
+msgid "⚠ Couldn’t change the default folder app: {error}"
+msgstr "⚠ フォルダのデフォルトアプリを変更できませんでした：{error}"
+
+msgid "Filter button"
+msgstr "フィルタボタン"
+
+msgid "Show the always-on “Filter” button in the bottom-right corner. Pressing / still opens the filter either way."
+msgstr "右下隅に“フィルタ”ボタンを常に表示します。オフにしても、/キーを押せばフィルタを開けます。"
+
+msgid "Terminal mode"
+msgstr "ターミナルモード"
+
+msgid "Show a command input at the bottom to move through the explorer like a terminal (with path/command autocomplete)."
+msgstr "下部にコマンド入力欄を表示し、ターミナルのようにエクスプローラ内を移動できるようにします（パスとコマンドの自動補完付き）。"
+
+msgid "Terminal history"
+msgstr "ターミナルの履歴"
+
+msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
+msgstr "入力したコマンドとその出力の履歴を入力欄の上に表示します（オフの場合は入力欄のみ）。"
+
+msgid "The size Shuffle opens at."
+msgstr "Shuffleを開いたときのサイズ。"
+
+msgid "The side panel shown when you click a file."
+msgstr "ファイルをクリックしたときに表示されるサイドパネル。"
+
+msgid "Preview"
+msgstr "プレビュー"
+
+msgid "Click a file once to preview it (images, PDFs, documents, …) in the inspector panel."
+msgstr "ファイルを1回クリックすると、インスペクタパネルにプレビュー（画像、PDF、書類など）を表示します。"
+
+msgid "Preview page controls"
+msgstr "プレビューのページ操作ボタン"
+
+msgid "Show ‹ › arrows under multi-page PDF previews to flip through the pages without opening the file."
+msgstr "複数ページのPDFのプレビューの下に‹ ›を表示し、ファイルを開かずにページをめくれるようにします。"
+
+msgid "Click a file once to see its details (kind, size, dates, dimensions, color space, and more) in the inspector panel."
+msgstr "ファイルを1回クリックすると、インスペクタパネルに詳細情報（種類、サイズ、日付、大きさ、カラースペースなど）を表示します。"
+
+msgid "The Cmd+P search and actions."
+msgstr "⌘Pの検索とアクション。"
+
+msgid "Command palette history"
+msgstr "コマンドパレットの履歴"
+
+msgid "Give Cmd+P its own query history: press Up/Down in the palette to cycle through your previous searches."
+msgstr "⌘Pに専用の検索履歴を持たせます。パレットで上下の矢印キーを押すと、以前の検索を順に呼び出せます。"
+
+msgid "Sidebar groups"
+msgstr "サイドバーのグループ"
+
+msgid "Create custom groups of files/folders in the sidebar. Right-click the sidebar to make a group, then right-click any item to add it."
+msgstr "サイドバーにファイルやフォルダの独自のグループを作成します。サイドバーを右クリックしてグループを作成し、項目を右クリックして追加します。"
+
+msgid "Explorer folder tree"
+msgstr "エクスプローラのフォルダツリー"
+
+msgid "Turn the sidebar into a navigation tree like Windows Explorer: every folder gets a ▸ to expand its subfolders in place, and a This Mac section adds your home folder and disk, with the open folder revealed automatically."
+msgstr "サイドバーをWindowsのエクスプローラのようなナビゲーションツリーにします。各フォルダの▸をクリックするとサブフォルダがその場に展開されます。ホームフォルダとディスクを含む“このMac”セクションも追加され、開いているフォルダが自動的に表示されます。"
+
+msgid "Waterfall folder tree"
+msgstr "ウォーターフォール（サブフォルダのツリー）"
+
+msgid "Show an expandable tree of the current folder's subfolders at the bottom of the sidebar. Click a triangle to drill in, click a name to open it in the pane."
+msgstr "現在のフォルダのサブフォルダを、展開可能なツリーとしてサイドバーの下部に表示します。三角形をクリックすると下の階層を展開し、名前をクリックするとペインで開きます。"
+
+msgid "Recent folders"
+msgstr "最近使ったフォルダ"
+
+msgid "How many recently-visited folders to show in the sidebar (0 hides the Recents section)."
+msgstr "サイドバーに表示する最近使ったフォルダの数（0にすると“最近使ったフォルダ”セクションを隠します）。"
+
+msgid "Off"
+msgstr "オフ"
+
+msgid "SFTP servers — browse remote hosts over SSH from the sidebar."
+msgstr "SFTPサーバ：サイドバーからSSHでリモートホストをブラウズします。"
+
+msgid "Run your own shell scripts from the right-click menu."
+msgstr "右クリックメニューから独自のシェルスクリプトを実行します。"
+
+msgid "Run script actions"
+msgstr "スクリプトアクションを実行"
+
+msgid "Show your own shell scripts (from the Scripts folder) in the right-click menu for matching files, and run them with the selected paths. Only scripts you put there run — treat it like your ~/bin."
+msgstr "対象のファイルの右クリックメニューに独自のシェルスクリプト（スクリプトフォルダ内）を表示し、選択項目のパスを渡して実行します。実行されるのは自分でフォルダに入れたスクリプトだけです。~/binと同じように扱ってください。"
+
+msgid "Diagnostics for checking performance."
+msgstr "パフォーマンスを確認するための診断機能。"
+
+msgid "Frame rate meter"
+msgstr "フレームレートメーター"
+
+msgid "Show a live FPS readout in the top-right of the explorer window. Forces continuous redraws to measure them, so it uses some CPU while on — meant for checking smoothness, not everyday use."
+msgstr "エクスプローラウインドウの右上に現在のFPSを表示します。計測のために連続して再描画するため、オンの間はCPUを使用します。普段使いではなく、動作の滑らかさを確認するための機能です。"
+
+msgid "Reset General to Default"
+msgstr "“一般”をデフォルトに戻す"
+
+msgid "Checking…"
+msgstr "確認中…"
+
+msgid "You’re up to date."
+msgstr "最新の状態です。"
+
+msgid "{v} is available."
+msgstr "{v}を入手できます。"
+
+msgid "Couldn’t reach GitHub — try again."
+msgstr "GitHubに接続できませんでした。もう一度試してください。"
+
+msgid "Installing {v}… the app will relaunch."
+msgstr "{v}をインストール中… アプリは再起動します。"
+
+msgid "Check for Updates"
+msgstr "アップデートを確認"
+
+msgid "Check Again"
+msgstr "もう一度確認"
+
+msgid "Try Again"
+msgstr "もう一度試す"
+
+msgid "Install & Relaunch"
+msgstr "インストールして再起動"
+
+msgid "Version {version} ({build})"
+msgstr "バージョン{version}（{build}）"
+
+msgid "Check GitHub for a newer release and install it in place — the app swaps itself and relaunches."
+msgstr "GitHubで新しいリリースを確認し、その場でインストールします。アプリは自動的に置き換わり、再起動します。"
+
+msgid "built-in {key}"
+msgstr "内蔵の{key}"
+
+msgid "Also used by {actions} — only one will run"
+msgstr "{actions}でも使用中 — 実行されるのは1つだけです"
+
+msgid "Press keys… (⌫ clear, esc cancel)"
+msgstr "キーを押してください…（⌫で消去、escでキャンセル）"
+
+msgid "Unbound"
+msgstr "未設定"
+
+msgid "Click a shortcut, then press the keys. ⌫ clears it; Esc cancels."
+msgstr "ショートカットをクリックしてからキーを押してください。⌫で消去、Escでキャンセルします。"
+
+msgid "⚠ {clashing} shortcuts conflict — marked in red below. Rebind or clear one of each pair."
+msgstr "⚠ {clashing}個のショートカットが競合しています（下に赤で表示）。それぞれ一方を変更または消去してください。"
+
+msgid "Shortcuts"
+msgstr "ショートカット"
+
+msgid "Reset Shortcuts to Default"
+msgstr "ショートカットをデフォルトに戻す"
+
+msgid "Match macOS appearance"
+msgstr "macOSの外観モードに合わせる"
+
+msgid "Switch between a light and a dark preset when macOS does. Click a preset to use it for its mode. Light: {light}, Dark: {dark}."
+msgstr "macOSの外観モードに合わせて、ライトとダークのプリセットを切り替えます。プリセットをクリックすると、そのモードで使用されます。ライト：{light}、ダーク：{dark}。"
+
+msgid "Light mode"
+msgstr "ライトモード"
+
+msgid "Dark mode"
+msgstr "ダークモード"
+
+msgid "Live preview of the right-click menu."
+msgstr "右クリックメニューのライブプレビュー。"
+
+msgid "Pick a color below or upload an image (PNG or JPG; square looks best)."
+msgstr "下からカラーを選択するか、画像をアップロードしてください（PNGまたはJPG。正方形が最適です）。"
+
+msgid "Upload Background…"
+msgstr "背景をアップロード…"
+
+msgid "Choose Background Image"
+msgstr "背景画像を選択"
+
+msgid "Current pack: {name}"
+msgstr "現在のパック：{name}"
+
+msgid "Using macOS icons"
+msgstr "macOSのアイコンを使用中"
+
+msgid "Choose Folder…"
+msgstr "フォルダを選択…"
+
+msgid "Choose Icon Pack"
+msgstr "アイコンパックを選択"
+
+msgid "Use macOS icons"
+msgstr "macOSのアイコンを使用"
+
+msgid "A folder of images named folder.png, file.png, and per-extension (e.g. pdf.png, png.png). PNG with transparency works best."
+msgstr "folder.png、file.png、および拡張子ごとの名前（pdf.png、png.pngなど）を付けた画像のフォルダ。透過PNGが最適です。"
+
+msgid "Make Shuffle yours — palette, menus, and app icon."
+msgstr "Shuffleを自分好みに。配色、メニュー、アプリアイコンを変更できます。"
+
+msgid "Pick a starting palette, then fine-tune the colors below."
+msgstr "ベースにする配色を選択し、下でカラーを微調整します。"
+
+msgid "Make everything smaller or larger: text, rows, icons, and spacing."
+msgstr "テキスト、行、アイコン、間隔など、すべてを縮小または拡大します。"
+
+msgid "Core interface colors. Type a hex value or pick from the swatches."
+msgstr "インターフェイスの基本カラー。16進数の値を入力するか、カラー見本から選択します。"
+
+msgid "Background"
+msgstr "背景"
+
+msgid "The main window and file list."
+msgstr "メインウインドウとファイルリスト。"
+
+msgid "Primary text throughout the app."
+msgstr "アプリ全体の主要なテキスト。"
+
+msgid "Mouseover"
+msgstr "マウスオーバー"
+
+msgid "The highlight behind hovered rows and buttons."
+msgstr "ポインタを合わせた行やボタンの背景の強調表示。"
+
+msgid "The right-click / dropdown menu appearance."
+msgstr "右クリックメニューとドロップダウンメニューの外観。"
+
+msgid "Menu color"
+msgstr "メニューのカラー"
+
+msgid "The menu background."
+msgstr "メニューの背景。"
+
+msgid "Letter color"
+msgstr "文字のカラー"
+
+msgid "The menu text."
+msgstr "メニューのテキスト。"
+
+msgid "Opacity"
+msgstr "不透明度"
+
+msgid "Menu background opacity (lower is more see-through)."
+msgstr "メニューの背景の不透明度（低いほど透けて見えます）。"
+
+msgid "Text size"
+msgstr "文字サイズ"
+
+msgid "Menu font size in pixels."
+msgstr "メニューのフォントサイズ（ピクセル単位）。"
+
+msgid "The Dock and Finder icon."
+msgstr "DockとFinderのアイコン。"
+
+msgid "Replace macOS file icons with your own image set."
+msgstr "macOSのファイルアイコンを独自の画像セットに置き換えます。"
+
+msgid "Reset Customization to Default"
+msgstr "“カスタマイズ”をデフォルトに戻す"
+
+msgid "This translation was made with AI and hasn't been checked by a native speaker yet."
+msgstr "この翻訳はAIによるもので、ネイティブスピーカーによる確認はまだ行われていません。"
+
+msgid "The developer is still learning Chinese."
+msgstr "デベロッパは中国語を勉強中です。"
+
+msgid "Corrections are welcome and encouraged!"
+msgstr "訂正のご提案を歓迎します。お気軽にお寄せください！"
+
+msgid "Saved servers"
+msgstr "保存済みのサーバ"
+
+msgid "Check for updates"
+msgstr "アップデートを確認"
+
+msgid "Theme presets"
+msgstr "テーマのプリセット"
+
+msgid "App icon"
+msgstr "アプリアイコン"
+
+msgid "Icon pack"
+msgstr "アイコンパック"
+
+msgid "Documents"
+msgstr "書類"
+
+msgid "Downloads"
+msgstr "ダウンロード"
+
+msgid "An item with that name already exists."
+msgstr "同じ名前の項目がすでに存在します。"
+
+msgid "The downloaded file is gone."
+msgstr "ダウンロードしたファイルがなくなっています。"
+
+msgid "No saved password — edit the server to set it."
+msgstr "パスワードが保存されていません。サーバを編集して設定してください。"
+
+msgid "helper unavailable"
+msgstr "ヘルパーを使用できません"
+
+msgid "couldn't launch expect: {error}"
+msgstr "expectを起動できませんでした：{error}"
+
+msgid "Authentication failed — check the username and password."
+msgstr "認証できませんでした。ユーザ名とパスワードを確認してください。"
+
+msgid "Host not found."
+msgstr "ホストが見つかりません。"
+
+msgid "Connection timed out."
+msgstr "接続がタイムアウトしました。"
+
+msgid "Couldn't connect to the server."
+msgstr "サーバに接続できませんでした。"
+
+msgid "“{name}” has a line break in its name, which SFTP can't handle. Rename it first."
+msgstr "“{name}”の名前には改行が含まれており、SFTPでは扱えません。先に名前を変更してください。"
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {host}"
+msgstr "サーバの識別情報が保存済みのものと一致しないため、接続を拒否しました（第三者が通信を傍受している可能性があります）。{host}を再インストールした場合や鍵を変更した場合は、次のコマンドで古い鍵を削除してください：ssh-keygen -R {host}"
+
+msgid "Authentication failed — check the username and your SSH key or password."
+msgstr "認証できませんでした。ユーザ名と、SSH鍵またはパスワードを確認してください。"
+
+msgid "Host “{host}” not found."
+msgstr "ホスト“{host}”が見つかりません。"
+
+msgid "Connection refused — is SSH running on that port?"
+msgstr "接続が拒否されました。そのポートでSSHが動作しているか確認してください。"
+
+msgid "The connection was lost. Try again."
+msgstr "接続が切れました。もう一度試してください。"
+
+msgid "couldn't launch ssh: {error}"
+msgstr "sshを起動できませんでした：{error}"
+
+msgid "command failed"
+msgstr "コマンドを実行できませんでした"
+
+msgid "couldn't launch sftp: {error}"
+msgstr "sftpを起動できませんでした：{error}"
+
+msgid "connection failed"
+msgstr "接続できませんでした"
+
+msgid "“{name}” ({reason})"
+msgstr "“{name}”（{reason}）"
+
+msgid "a broken link"
+msgstr "リンク切れ"
+
+msgid "a link to a folder"
+msgstr "フォルダへのリンク"
+
+msgid "not a file"
+msgstr "ファイルではありません"
+
+msgid "Couldn't read “{name}”: {error}"
+msgstr "“{name}”を読み込めませんでした：{error}"
+
+msgid " and {count} more"
+msgstr " ほか{count}件"
+
+msgid "{items} not uploaded: {names}{more}"
+msgstr "{items}はアップロードされませんでした：{names}{more}"
+
+msgid "There's a folder with that name."
+msgstr "同じ名前のフォルダがあります。"
+
+msgid "The uploaded file is gone."
+msgstr "アップロードしたファイルがなくなっています。"
+
+msgid "Refusing to delete that path."
+msgstr "安全のため、このパスは削除できません。"
+
+msgid "Folder is nested too deeply to delete over SFTP."
+msgstr "フォルダの階層が深すぎるため、SFTPでは削除できません。"
+
+msgid "No such file or folder."
+msgstr "ファイルまたはフォルダが見つかりません。"
+
+msgid "Permission denied."
+msgstr "アクセス権がありません。"
+
+msgid "The server refused the operation."
+msgstr "サーバが操作を拒否しました。"
+
+msgid "The server doesn't support that operation."
+msgstr "サーバはこの操作に対応していません。"
+
+msgid "The connection was lost ({other})."
+msgstr "接続が切れました（{other}）。"
+
+msgid "couldn't run ssh: {error}"
+msgstr "sshを実行できませんでした：{error}"
+
+msgid "Invalid SSH configuration."
+msgstr "SSH構成が無効です。"
+
+msgid "couldn't start the proxy for this host: {error}"
+msgstr "このホスト用のプロキシを開始できませんでした：{error}"
+
+msgid "The network or host is unreachable."
+msgstr "ネットワークまたはホストに到達できません。"
+
+msgid "Couldn't connect: {error}"
+msgstr "接続できませんでした：{error}"
+
+msgid "The server's identity doesn't match the one saved for it, so the connection was refused (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, remove the old key with: ssh-keygen -R {known_name}"
+msgstr "サーバの識別情報が保存済みのものと一致しないため、接続を拒否しました（第三者が通信を傍受している可能性があります）。{host}を再インストールした場合や鍵を変更した場合は、次のコマンドで古い鍵を削除してください：ssh-keygen -R {known_name}"
+
+msgid "{host} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes)."
+msgstr "{host}はknown_hostsに登録されていませんが、SSH構成で登録が必須になっています（StrictHostKeyChecking yes）。"
+
+msgid "Couldn't connect through the proxy/jump host: {error}"
+msgstr "プロキシ/ジャンプホスト経由で接続できませんでした：{error}"
+
+msgid "Couldn't open a session: {error}"
+msgstr "セッションを開けませんでした：{error}"
+
+msgid "The server has no SFTP service: {error}"
+msgstr "サーバでSFTPサービスを利用できません：{error}"
+
+msgid "Couldn't start SFTP: {error}"
+msgstr "SFTPを開始できませんでした：{error}"
+
+msgid "The connection closed during sign-in."
+msgstr "サインイン中に接続が閉じられました。"
+
+msgid "internal error"
+msgstr "内部エラー"
+
+msgid "The connection was lost."
+msgstr "接続が切れました。"
+
+msgid "The server couldn't transfer the file (is its disk full?)."
+msgstr "サーバがファイルを転送できませんでした（サーバのディスクがいっぱいの可能性があります）。"
+
+msgid "Too many levels of symbolic links."
+msgstr "シンボリックリンクの階層が多すぎます。"
+
+msgid " The previous version is on the server as “{aside}”."
+msgstr " 以前のバージョンは“{aside}”としてサーバに残っています。"
+
+msgid "“{query}” in {folder}"
+msgstr "{folder}内の“{query}”"
+
+msgid "Rename of “{name}”"
+msgstr "“{name}”の名前変更"
+
+msgid "Rename of {items}"
+msgstr "{items}の名前変更"
+
+msgid "Move to Trash of {items}"
+msgstr "{items}をゴミ箱に入れる操作"
+
+msgid "New “{name}”"
+msgstr "“{name}”の新規作成"
+
+msgid "New {items}"
+msgstr "{items}の新規作成"
+
+msgid "Partial move"
+msgstr "一部の移動"
+
+msgid "1 item"
+msgstr "1項目"
+
+msgid "{count} items"
+msgstr "{count}項目"
+
+msgid "{name} copy"
+msgstr "{name}のコピー"
+
+msgid "Moved {items}"
+msgstr "{items}を移動しました"
+
+msgid "{items}, {free} available of {size}"
+msgstr "{items}、{size}中{free}空き"
+
+msgid "the item already there couldn't be moved to the Trash, so it was left in place"
+msgstr "既存の項目をゴミ箱に入れられなかったため、そのまま残しました"
+
+msgid "{error}; the item it was to replace is in the Trash"
+msgstr "{error}（置き換えられるはずだった項目はゴミ箱にあります）"
+
+msgid "Couldn't inspect “{name}”: {error}"
+msgstr "“{name}”を調べられませんでした：{error}"
+
+msgid "Couldn't remove “{name}”: {error}"
+msgstr "“{name}”を削除できませんでした：{error}"
+
+msgid "“{name}” already exists there"
+msgstr "“{name}”はすでに存在します"
+
+msgid "Couldn't move “{name}”: {error}"
+msgstr "“{name}”を移動できませんでした：{error}"
+
+msgid "Couldn't copy “{name}”: {error}"
+msgstr "“{name}”をコピーできませんでした：{error}"
+
+msgid "Couldn't copy “{name}”"
+msgstr "“{name}”をコピーできませんでした"
+
+msgid "“{name}” is locked, so it wasn't moved"
+msgstr "“{name}”はロックされているため、移動しませんでした"
+
+msgid "Couldn't flush “{name}” to disk ({error}); kept the original"
+msgstr "“{name}”をディスクに書き込めませんでした（{error}）。元の項目は残してあります"
+
+msgid "Move copied “{name}”, but source cleanup was incomplete: {error} ({count} errors)"
+msgstr "“{name}”を移動先にコピーしましたが、元の項目を完全には削除できませんでした：{error}（エラー{count}件）"
+
+msgid "; sources changed during the move and were kept"
+msgstr "。移動中に変更された元の項目は残してあります"
+
+msgid "“{name}” changed during the move; kept the original"
+msgstr "“{name}”は移動中に変更されたため、元の項目を残しました"
+
+msgid "{error} (and {count} more)"
+msgstr "{error}（ほか{count}件）"
+
+msgid "Undo/redo cancelled; completed steps remain reversible"
+msgstr "取り消し/やり直しをキャンセルしました。完了した分は元に戻せます"
+
+msgid "“{name}” changed or couldn't be read; left in place"
+msgstr "“{name}”は変更されたか読み込めなかったため、そのまま残しました"
+
+msgid "Couldn't restore item; kept the complete copy"
+msgstr "項目を元に戻せませんでした。完全なコピーは残してあります"
+
+msgid "Couldn't undo “{label}”: changed, missing, or couldn't move to Trash"
+msgstr "“{label}”を取り消せませんでした：項目が変更されたか、見つからないか、ゴミ箱に入れられませんでした"
+
+msgid "couldn't download the update"
+msgstr "アップデートをダウンロードできませんでした"
+
+msgid "couldn't mount the update"
+msgstr "アップデートをマウントできませんでした"
+
+msgid "couldn't find the mounted volume"
+msgstr "マウントしたボリュームが見つかりませんでした"
+
+msgid "the update didn't contain Shuffle.app"
+msgstr "アップデートにShuffle.appが含まれていませんでした"
+
+msgid "the update's signature was invalid"
+msgstr "アップデートの署名が無効でした"
+
+msgid "the update wasn't notarized by Apple"
+msgstr "アップデートがAppleの公証を受けていませんでした"
+
+msgid "the update was signed by an unexpected developer"
+msgstr "アップデートが想定外のデベロッパによって署名されていました"
