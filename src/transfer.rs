@@ -160,6 +160,8 @@ pub(crate) struct JobProgress {
     pub(crate) total: AtomicU64,
     pub(crate) done: AtomicU64,
     pub(crate) cancel: AtomicBool,
+    /// `total` and `done` count items instead of bytes (trash, delete).
+    pub(crate) items: AtomicBool,
     /// Remote transfers only: hold at the next chunk until cleared.
     pub(crate) paused: AtomicBool,
 }
@@ -1490,6 +1492,95 @@ pub(crate) fn trash_path(path: &Path) -> Option<PathBuf> {
     let mut out = None;
     fm.trashItemAtURL_resultingItemURL_error(&url, Some(&mut out)).ok()?;
     Some(out.and_then(|u| u.path()).map(|p| PathBuf::from(p.to_string())).unwrap_or_default())
+}
+
+/// Move `paths` to the Trash, counting them in `prog`; a cancel stops before
+/// the next one. Returns (original, where it is in the Trash) and what
+/// couldn't be moved. An item already gone is neither.
+pub(crate) fn trash_all(paths: &[PathBuf], prog: &JobProgress) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>) {
+    let (mut moved, mut failed) = (Vec::new(), Vec::new());
+    prog.items.store(true, Ordering::Relaxed);
+    prog.add_total(paths.len() as u64);
+    for p in paths {
+        if prog.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if !is_gone(p) {
+            match objc2::rc::autoreleasepool(|_| trash_for_undo(p)) {
+                Some(t) => moved.push((p.clone(), t)),
+                None => failed.push(p.clone()),
+            }
+        }
+        prog.done.fetch_add(1, Ordering::Relaxed);
+    }
+    (moved, failed)
+}
+
+fn is_gone(p: &Path) -> bool {
+    fs::symlink_metadata(p).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+}
+
+/// Delete `paths` for good, counting every file and folder in `prog`; a
+/// cancel stops before the next one. Returns those that couldn't be deleted
+/// (whole).
+pub(crate) fn delete_all(paths: &[PathBuf], prog: &JobProgress) -> Vec<PathBuf> {
+    prog.items.store(true, Ordering::Relaxed);
+    let mut count = 0;
+    let mut stack = paths.to_vec();
+    while let Some(p) = stack.pop() {
+        if prog.cancel.load(Ordering::Relaxed) {
+            return Vec::new();
+        }
+        count += 1;
+        if fs::symlink_metadata(&p).is_ok_and(|m| m.is_dir()) {
+            for e in fs::read_dir(&p).into_iter().flatten().flatten() {
+                if e.file_type().is_ok_and(|t| t.is_dir()) {
+                    stack.push(e.path());
+                } else {
+                    count += 1;
+                }
+            }
+        }
+    }
+    prog.add_total(count);
+    let mut failed = Vec::new();
+    for p in paths {
+        let is_dir = match fs::symlink_metadata(p) {
+            Ok(m) => m.is_dir(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => false,
+        };
+        let result = delete_tree(p, is_dir, prog);
+        if prog.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        if result.is_err() {
+            failed.push(p.clone());
+        }
+    }
+    failed
+}
+
+/// Delete one item and all in it, never following symlinks.
+fn delete_tree(p: &Path, is_dir: bool, prog: &JobProgress) -> std::io::Result<()> {
+    if prog.cancel.load(Ordering::Relaxed) {
+        return Err(cancelled_error());
+    }
+    if is_dir {
+        let inside = fs::read_dir(p)?
+            .map(|e| e.and_then(|e| Ok((e.path(), e.file_type()?.is_dir()))))
+            .collect::<std::io::Result<Vec<_>>>()?;
+        match inside.iter().try_for_each(|(p, is_dir)| delete_tree(p, *is_dir, prog)) {
+            Ok(()) => fs::remove_dir(p)?,
+            // Nested too deep to name: std goes down folder by folder.
+            Err(e) if e.raw_os_error() == Some(libc::ENAMETOOLONG) => fs::remove_dir_all(p)?,
+            Err(e) => return Err(e),
+        }
+    } else {
+        fs::remove_file(p)?;
+    }
+    prog.done.fetch_add(1, Ordering::Relaxed);
+    Ok(())
 }
 
 #[cfg(test)]

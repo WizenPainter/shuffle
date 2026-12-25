@@ -2628,3 +2628,64 @@ fn a_drop_moves_only_within_a_volume_unless_a_key_says_otherwise() {
     assert!(!same_volume(&d.join("gone"), &d));
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn trash_and_delete_jobs_count_items_stop_on_cancel_and_report_failures() {
+    let (d, src, _, _) = replace_setup("delete-jobs", &["a", "b", "c"]);
+    let load = |p: &JobProgress| (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+    let paths = ["a", "gone", "b"].map(|n| src.join(n));
+    // Cancelled: nothing more goes.
+    let cancelled = JobProgress::default();
+    cancelled.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(trash_all(&paths, &cancelled), (vec![], vec![]));
+    assert!(delete_all(&paths, &cancelled).is_empty() && src.join("a").exists());
+
+    let prog = JobProgress::default();
+    let (moved, failed) = trash_all(&paths, &prog);
+    assert_eq!((moved.len(), failed.len(), load(&prog)), (2, 0, (3, 3)));
+    assert!(!src.join("a").exists() && src.join("c").exists());
+    let back: Vec<_> = moved.into_iter().map(|(orig, now)| (now, orig)).collect();
+    let out = run_transfer(&back, TransferKind::Move, ConflictPolicy::Skip, &JobProgress::default());
+    assert_eq!((out.placed.len(), read(src.join("a"))), (2, "new".into()));
+
+    // A tree with a link out of it: the link goes, its target stays.
+    let tree = src.join("tree");
+    fs::create_dir_all(tree.join("x").join("y")).unwrap();
+    for i in 0..50 {
+        fs::write(tree.join("x").join(format!("f{i}")), "").unwrap();
+    }
+    std::os::unix::fs::symlink(d.join("dst"), tree.join("link")).unwrap();
+    // A locked file can't be deleted: its item is reported, others go on.
+    let stuck = src.join("stuck");
+    fs::create_dir(&stuck).unwrap();
+    fs::write(stuck.join("f"), "").unwrap();
+    assert!(Command::new("chflags").arg("uchg").arg(stuck.join("f")).status().unwrap().success());
+    // Deeper than a path can name.
+    let deep = src.join("deep");
+    fs::create_dir(&deep).unwrap();
+    let script = "cd \"$0\" && for i in 1 2 3 4 5 6 7 8; do n=$(printf 'd%.0s' $(seq 200)); mkdir $n && cd $n || exit 1; done";
+    assert!(Command::new("sh").args(["-c", script]).arg(&deep).status().unwrap().success());
+    let prog = JobProgress::default();
+    let failed = delete_all(&[stuck.clone(), tree.clone(), tree.join("x"), src.join("c")], &prog);
+    assert_eq!(failed, [stuck.clone()]);
+    assert!(!tree.exists() && !src.join("c").exists() && d.join("dst").join("a").exists());
+    assert!(delete_all(std::slice::from_ref(&deep), &JobProgress::default()).is_empty() && !deep.exists());
+
+    // A cancel midway leaves the rest.
+    fs::create_dir(&tree).unwrap();
+    for i in 0..3000 {
+        fs::write(tree.join(format!("f{i}")), "").unwrap();
+    }
+    let prog = Arc::new(JobProgress::default());
+    let (p, t) = (prog.clone(), tree.clone());
+    let worker = std::thread::spawn(move || delete_all(&[t], &p));
+    while prog.done.load(Ordering::Relaxed) < 10 {
+        std::thread::yield_now();
+    }
+    prog.cancel.store(true, Ordering::Relaxed);
+    assert!(worker.join().unwrap().is_empty(), "stopped, not failed");
+    let left = fs::read_dir(&tree).unwrap().count() as u64;
+    assert_eq!((left + load(&prog).0, load(&prog).1), (3000, 3001));
+    assert!(left > 0);
+    replace_cleanup(&d);
+}
