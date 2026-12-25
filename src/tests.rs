@@ -2607,3 +2607,24 @@ fn compressing_items_of_several_folders_keeps_them_all() {
     assert!(!zip_items(&paths[..3], &dest).unwrap().1);
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn a_drop_moves_only_within_a_volume_unless_a_key_says_otherwise() {
+    use TransferKind::{Copy, Move};
+    // (own drag, one volume, ⌥, ⌘)
+    assert_eq!(drop_kind(true, true, false, false), Move);
+    assert_eq!(drop_kind(true, false, false, false), Copy);
+    assert_eq!(drop_kind(false, true, false, false), Copy);
+    assert_eq!(drop_kind(false, false, false, false), Copy);
+    for (own, one_volume) in [(true, true), (true, false), (false, true), (false, false)] {
+        assert_eq!(drop_kind(own, one_volume, true, false), Copy);
+        assert_eq!(drop_kind(own, one_volume, false, true), Move);
+        assert_eq!(drop_kind(own, one_volume, true, true), Copy);
+    }
+    let d = scratch("volumes");
+    fs::write(d.join("a"), "a").unwrap();
+    assert!(same_volume(&d.join("a"), &d));
+    assert!(!same_volume(&d.join("a"), Path::new("/dev")));
+    assert!(!same_volume(&d.join("gone"), &d));
+    fs::remove_dir_all(&d).unwrap();
+}

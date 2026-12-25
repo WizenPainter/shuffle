@@ -2931,8 +2931,7 @@ impl Shuffle {
         }
     }
 
-    /// Move `srcs` into `dest_dir` (drag-and-drop between folders/panes, or
-    /// "Move to Other Pane") as one undoable background job. Skips items
+    /// Move `srcs` into `dest_dir` (a paste after ⌘X, or "Move to Other Pane") as one undoable background job. Skips items
     /// already there and a folder into itself/its own descendant; a taken
     /// name asks Replace / Keep Both / Skip.
     fn move_items(&mut self, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -4299,7 +4298,7 @@ impl Shuffle {
     }
 
     /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
-    /// the pane is remote, otherwise move locally. Dropped `ExternalPaths` are
+    /// the pane is remote, otherwise move or copy (`drop_kind`). Dropped `ExternalPaths` are
     /// always local (from Finder or another pane), so remote = upload.
     fn drop_files(&mut self, pane: usize, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
         // A drop on a results tab's background has no folder to land in (a
@@ -4313,8 +4312,20 @@ impl Shuffle {
             if !locals.is_empty() {
                 self.upload_to_remote(pane, dest_dir, locals, cx);
             }
-        } else {
-            self.move_items(dest_dir, srcs, cx);
+        } else if dest_dir.is_dir() {
+            use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+            // gpui reports no modifiers with a file drop.
+            let keys = NSEvent::modifierFlags_class();
+            let option = keys.contains(NSEventModifierFlags::Option);
+            let command = keys.contains(NSEventModifierFlags::Command);
+            let one_volume = srcs.iter().all(|p| same_volume(p, &dest_dir));
+            let kind = drop_kind(own_drag_active(), one_volume, option, command);
+            // Dropped where they already are: only ⌥ makes copies there.
+            let srcs = srcs
+                .into_iter()
+                .filter(|p| option || !p.parent().is_some_and(|dir| same_folder(dir, &dest_dir)))
+                .collect();
+            self.paste_items(kind, dest_dir, srcs, cx);
         }
     }
 

@@ -127,6 +127,18 @@ fn holds_source(dest: &Path, src: &Path) -> bool {
     dir.ancestors().any(|a| fs::symlink_metadata(a).is_ok_and(|m| file_id(&m) == id))
 }
 
+/// What dropping local files into a local folder does, as in Finder: ⌥ copies
+/// and ⌘ moves; otherwise only this app's own drag within one volume moves.
+/// What the source app of another drag allows isn't known here, so its files
+/// are copied.
+pub(crate) fn drop_kind(own_drag: bool, one_volume: bool, option: bool, command: bool) -> TransferKind {
+    if !option && (command || (own_drag && one_volume)) {
+        TransferKind::Move
+    } else {
+        TransferKind::Copy
+    }
+}
+
 /// Whether `src` itself and the folder `dir` are on one volume.
 pub(crate) fn same_volume(src: &Path, dir: &Path) -> bool {
     matches!((fs::symlink_metadata(src), fs::metadata(dir)), (Ok(a), Ok(b)) if file_id(&a).0 == file_id(&b).0)
