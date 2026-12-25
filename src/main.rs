@@ -820,6 +820,9 @@ enum ViewMode {
 /// One open tab: an independent directory view with its own history, scroll,
 /// find, and path-edit state.
 struct Tab {
+    /// Never reused, so work finishing later can find this tab again after
+    /// tabs were closed, reordered or moved to the other pane.
+    id: u64,
     current_dir: PathBuf,
     entries: Vec<Entry>,
     /// Back/forward navigation history and our position within it.
@@ -928,7 +931,9 @@ struct Tab {
 impl Tab {
     fn new(dir: PathBuf) -> Self {
         // Starts empty: the listing is read off the UI thread by `reload_pane`.
+        static NEXT_ID: AtomicU64 = AtomicU64::new(1);
         Tab {
+            id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             current_dir: dir.clone(),
             entries: Vec::new(),
             history: vec![dir.clone()],
@@ -995,6 +1000,13 @@ impl Tab {
         self.entries.iter().any(|e| e.is_dir && self.current_dir.join(&e.name) == path)
     }
 
+    /// A new tab on the same folder, on the same server or phone if it is on one.
+    fn another_here(&self) -> Tab {
+        let mut tab = Tab::new(self.current_dir.clone());
+        tab.remote = self.remote.clone();
+        tab
+    }
+
     /// Turn a phone or server tab into a Mac tab showing `dir`: a fresh start
     /// (the remote's paths mean nothing here), keeping the view and sort order.
     fn leave_remote(&mut self, dir: PathBuf) {
@@ -1002,8 +1014,18 @@ impl Tab {
         local.view = self.view;
         local.sort_key = self.sort_key;
         local.sort_asc = self.sort_asc;
+        local.id = self.id;
         *self = local;
     }
+}
+
+/// Where the tab with this id is now, as (pane, tab) positions; `None` once
+/// it has been closed.
+fn find_tab(panes: &[Pane], id: u64) -> Option<(usize, usize)> {
+    panes
+        .iter()
+        .enumerate()
+        .find_map(|(p, pane)| pane.tabs.iter().position(|t| t.id == id).map(|t| (p, t)))
 }
 
 /// Where a paste's items come from, and so what it does.
@@ -1387,6 +1409,10 @@ struct Shuffle {
     /// Remote files open for editing: local copies watched for saves, which
     /// are uploaded back to the server.
     remote_edits: Vec<RemoteEdit>,
+    /// Cancelled uploads whose files are still being removed from the server.
+    cleaning_up: usize,
+    /// The once-a-second check of `remote_edits` is running.
+    watching_edits: bool,
     /// A server whose host key is new: asking whether to trust it.
     host_trust: Option<(SftpServer, ssh::UnknownHost)>,
     /// Android phones (MTP) plugged in over USB, listed under Devices.
@@ -1871,6 +1897,8 @@ impl Shuffle {
             remote_drag: None,
             remote_error: None,
             remote_edits: Vec::new(),
+            cleaning_up: 0,
+            watching_edits: false,
             host_trust: None,
             phones: Vec::new(),
             waterfall_expanded: HashSet::new(),
@@ -2489,7 +2517,11 @@ impl Shuffle {
                     Ok(entries) => {
                         this.tab_mut(pane).entries = entries;
                         this.tab_mut(pane).listed = Some(dir.clone());
-                        this.remote_error = None;
+                        // A refresh of the same folder leaves the error of the
+                        // operation it follows up.
+                        if !same_dir {
+                            this.remote_error = None;
+                        }
                         this.sort_tab(pane);
                         if this.tab(pane).find_query.is_some() {
                             this.recompute_find(pane);
@@ -2510,27 +2542,31 @@ impl Shuffle {
         .detach();
     }
 
-    /// Run a remote operation off-thread, then reload the pane (or show the
-    /// error). The closure captures the server + parameters it needs.
+    /// Load tab `id` again after a remote operation on it. One in the
+    /// background is only marked, and loads when it is next shown.
+    fn reload_tab(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some((pane, tab)) = find_tab(&self.panes, id) else { return };
+        if self.panes[pane].active == tab {
+            self.reload_pane(pane, cx);
+        } else {
+            self.panes[pane].tabs[tab].listed = None;
+        }
+    }
+
+    /// Run a remote operation off-thread, then reload the pane's tab (it may have
+    /// done part of its work even when it failed) and show any error. The
+    /// closure captures the server + parameters it needs.
     fn run_remote<F>(&mut self, pane: usize, op: F, cx: &mut Context<Self>)
     where
         F: FnOnce() -> Result<(), String> + Send + 'static,
     {
+        let tab_id = self.tab(pane).id;
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { op() }).await;
             let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        this.remote_error = None;
-                        if pane < this.panes.len() {
-                            this.reload_pane(pane, cx);
-                        }
-                    }
-                    Err(e) => {
-                        this.remote_error = Some(e);
-                        cx.notify();
-                    }
-                }
+                this.remote_error = result.err();
+                this.reload_tab(tab_id, cx);
+                cx.notify();
             });
         })
         .detach();
@@ -2562,6 +2598,7 @@ impl Shuffle {
         let path = self.tab(pane).current_dir.join(&name);
         let remote_path = path.to_string_lossy().into_owned();
         let remote = remote.for_connect();
+        let tab_id = self.tab(pane).id;
         cx.spawn(async move |this, cx| {
             let rp = remote_path.clone();
             let r = cx
@@ -2574,15 +2611,17 @@ impl Shuffle {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if pane >= this.panes.len() {
-                    return;
-                }
                 match r {
                     Ok(()) => {
                         this.remote_error = None;
-                        this.tab_mut(pane).selection = std::iter::once(path.clone()).collect();
-                        this.tab_mut(pane).anchor = Some(path);
-                        this.reload_pane(pane, cx);
+                        if let Some((p, t)) = find_tab(&this.panes, tab_id) {
+                            let tab = &mut this.panes[p].tabs[t];
+                            if Some(tab.current_dir.as_path()) == path.parent() {
+                                tab.selection = std::iter::once(path.clone()).collect();
+                                tab.anchor = Some(path);
+                            }
+                        }
+                        this.reload_tab(tab_id, cx);
                     }
                     Err(e) => {
                         this.remote_error = Some(e);
@@ -2730,7 +2769,7 @@ impl Shuffle {
         let pane = self.active_pane.min(self.panes.len() - 1);
         if self.tab(pane).current_dir != dir || self.tab(pane).remote.is_some() || self.tab(pane).settings || self.tab(pane).search.is_some() {
             self.new_tab_in(pane, cx);
-            self.navigate_in(pane, dir, cx);
+            self.navigate_to(dir, cx); // a Mac folder, even next to a server tab
         }
         if !is_dir {
             self.reveal_in_pane(pane, path, cx);
@@ -2842,7 +2881,7 @@ impl Shuffle {
             .unwrap_or_else(|| "download".into());
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
         // Finder-style "name 2.ext" when the name is taken, like uploads.
-        let taken = names_in(&dest_dir);
+        let taken = self.taken_in(&dest_dir);
         let local = dest_dir.join(unique_name_among(&name, false, &taken));
         if let Remote::Sftp(server) = remote.clone() {
             let remote = remote_path.to_string_lossy().into_owned();
@@ -2876,6 +2915,19 @@ impl Shuffle {
         .detach();
     }
 
+    /// The names in `dir`, and those server downloads still on their way will
+    /// have there.
+    fn taken_in(&self, dir: &Path) -> HashSet<String> {
+        let mut taken = names_in(dir);
+        taken.extend(self.jobs.iter().filter_map(|j| match &j.remote {
+            Some(RemoteJob::Download { local, .. }) if local.parent() == Some(dir) => {
+                local.file_name().map(|n| n.to_string_lossy().into_owned())
+            }
+            _ => None,
+        }));
+        taken
+    }
+
     /// Copy items on `remote` (files or, from a phone, whole folders) into
     /// the local folder `dest`, keeping both when a name is taken there. The
     /// folder watcher refreshes whichever pane shows `dest`.
@@ -2885,7 +2937,7 @@ impl Shuffle {
         }
         // Servers: one transfer per file, with progress, pause and resume.
         if let Remote::Sftp(server) = &remote {
-            let mut taken = names_in(&dest);
+            let mut taken = self.taken_in(&dest);
             for p in paths {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let unique = unique_name_among(&name, false, &taken);
@@ -2952,10 +3004,7 @@ impl Shuffle {
                 self.run_remote(
                     pane,
                     move || {
-                        for rp in &remote_paths {
-                            remote.delete(rp)?;
-                        }
-                        Ok(())
+                        try_each(&remote_paths, |p| remote_name(p), |p| remote.delete(p), || remote.home().is_ok())
                     },
                     cx,
                 );
@@ -3093,7 +3142,7 @@ impl Shuffle {
     /// Whether a copy, move, delete or transfer is running (a failed one
     /// waiting for Retry isn't).
     fn has_running_jobs(&self) -> bool {
-        self.jobs.iter().any(|j| j.error.is_none())
+        self.cleaning_up > 0 || self.jobs.iter().any(|j| j.error.is_none())
     }
 
     fn cancel_all_jobs(&self) {
@@ -3131,12 +3180,11 @@ impl Shuffle {
     /// Start (or, with `retry_id`, resume) a server transfer in the progress
     /// panel: bytes, pause/resume, cancel, and Retry if the connection drops.
     fn start_remote_job(&mut self, job: RemoteJob, label: String, retry_id: Option<u64>, cx: &mut Context<Self>) {
-        let resume = retry_id.is_some();
         let (id, prog) = match retry_id.and_then(|rid| self.jobs.iter_mut().find(|j| j.id == rid)) {
             Some(_) => {
                 let ticking = self.jobs.iter().any(|j| j.error.is_none());
                 let j = self.jobs.iter_mut().find(|j| Some(j.id) == retry_id).expect("found above");
-                j.prog = Arc::new(JobProgress::default());
+                j.prog = Arc::new(j.prog.retry());
                 j.error = None;
                 j.started = Instant::now() - Duration::from_secs(1);
                 let out = (j.id, j.prog.clone());
@@ -3157,14 +3205,18 @@ impl Shuffle {
         let work = job.clone();
         cx.spawn(async move |this, cx| {
             let p = prog.clone();
-            let result = cx.background_spawn(async move { run_remote_job(&work, resume, &p, use_system) }).await;
+            let result = cx.background_spawn(async move { run_remote_job(&work, &p, use_system) }).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
                         this.jobs.retain(|j| j.id != id);
                         match &job {
                             RemoteJob::Upload { server, dir, locals, .. } => {
-                                this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx);
+                                match skipped_notice(&prog) {
+                                    // Stays up until dismissed.
+                                    Some(skipped) => this.remote_error = Some(format!("Upload to {} done, but {skipped}", server.name)),
+                                    None => this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx),
+                                }
                                 this.reload_remote_dir(server, dir, cx);
                             }
                             RemoteJob::Download { local, open_after, .. } => {
@@ -3178,28 +3230,34 @@ impl Shuffle {
                     }
                     Err(e) if e == "cancelled" => {
                         this.jobs.retain(|j| j.id != id);
-                        // Remove what the cancelled job had started writing
-                        // (always new names, so nothing that existed before).
+                        // Remove what the cancelled job had written (and
+                        // nothing it hadn't).
                         let use_system = prefs().ssh_use_system;
                         match &job {
                             RemoteJob::Upload { server, dir, plan, .. } => {
                                 let planned = plan.lock().ok().and_then(|p| p.clone()).unwrap_or_default();
                                 let (server, dir) = (server.clone(), dir.clone());
+                                let prog = prog.clone();
+                                this.cleaning_up += 1;
                                 cx.spawn(async move |this, cx| {
                                     let s = server.clone();
                                     cx.background_spawn(async move {
+                                        discard_upload(&s, &prog, use_system);
                                         for (_, remote) in planned {
-                                            let _ = sftp_delete(&s, &remote, use_system);
+                                            if prog.part(&remote).is_some_and(|p| p.done) {
+                                                let _ = sftp_delete(&s, &remote, use_system);
+                                            }
                                         }
                                     })
                                     .await;
-                                    let _ = this.update(cx, |this, cx| this.reload_remote_dir(&server, &dir, cx));
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.cleaning_up -= 1;
+                                        this.reload_remote_dir(&server, &dir, cx);
+                                    });
                                 })
                                 .detach();
                             }
-                            RemoteJob::Download { local, .. } => {
-                                let _ = fs::remove_file(local);
-                            }
+                            RemoteJob::Download { local, .. } => discard_download(&prog, local),
                         }
                         this.set_notice("Transfer cancelled".into(), cx);
                     }
@@ -3270,10 +3328,7 @@ impl Shuffle {
                 self.run_remote(
                     pane,
                     move || {
-                        for (from, to) in &moves {
-                            remote.rename(from, to)?;
-                        }
-                        Ok(())
+                        try_each(&moves, |m| remote_name(&m.0), |(from, to)| remote.rename(from, to), || remote.home().is_ok())
                     },
                     cx,
                 );
@@ -4337,7 +4392,7 @@ impl Shuffle {
                     ))
                     .child(icon_button(("job-dismiss", id as usize), "✕", "Dismiss").on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.jobs.retain(|j| j.id != id);
+                            this.dismiss_remote_job(id, cx);
                             cx.notify();
                         },
                     )));
@@ -4410,6 +4465,20 @@ impl Shuffle {
             return;
         };
         self.start_remote_job(job, label, Some(id), cx);
+    }
+
+    /// Give up on a failed server transfer: remove its unfinished files.
+    fn dismiss_remote_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(ix) = self.jobs.iter().position(|j| j.id == id) else { return };
+        let job = self.jobs.remove(ix);
+        let use_system = prefs().ssh_use_system;
+        match job.remote {
+            Some(RemoteJob::Upload { server, .. }) => {
+                cx.background_spawn(async move { discard_upload(&server, &job.prog, use_system) }).detach();
+            }
+            Some(RemoteJob::Download { local, .. }) => discard_download(&job.prog, &local),
+            None => {}
+        }
     }
 
     /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
@@ -5808,47 +5877,69 @@ impl Shuffle {
     fn edit_remote(&mut self, pane: usize, remote_path: PathBuf, cx: &mut Context<Self>) {
         let Some(server) = self.tab(pane).remote.as_ref().and_then(Remote::sftp).cloned() else { return };
         let remote = remote_path.to_string_lossy().into_owned();
+        let Some(local) = remote_edit_path(&server, &remote) else { return };
+        let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Already open: just bring it up again.
-        if let Some(e) = self
-            .remote_edits
-            .iter()
-            .find(|e| e.server.display() == server.display() && e.remote == remote)
-        {
-            let _ = Command::new("open").arg(&e.local).spawn();
+        let known = self.remote_edits.iter().position(|e| e.local == local);
+        match known {
+            Some(i) if self.remote_edits[i].opening => return,
+            Some(_) if local.exists() => {
+                let _ = Command::new("open").arg(&local).spawn();
+                return;
+            }
+            Some(i) => self.remote_edits[i].opening = true,
+            None => self.remote_edits.push(RemoteEdit {
+                server: server.clone(),
+                remote: remote.clone(),
+                local: local.clone(),
+                synced: None,
+                opening: true,
+                uploading: false,
+                retry_at: None,
+                prog: Arc::default(),
+            }),
+        }
+        // Changes from an earlier run that never reached the server: show
+        // those rather than download over them.
+        if known.is_none() && has_unsent_edits(&local) {
+            self.start_remote_edit(&local, file_mtime(&local), cx);
+            // (The error bar: it stays up until dismissed.)
+            self.remote_error = Some(format!("“{name}” has changes that never reached the server: save it to upload them"));
+            cx.notify();
             return;
         }
-        let Some(local) = remote_edit_path(&server, &remote) else { return };
         let use_system = prefs().ssh_use_system;
-        let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.set_notice_sticky(format!("Downloading “{name}” for editing…"), cx);
         cx.spawn(async move |this, cx| {
-            let (s, r, l) = (server.clone(), remote.clone(), local.clone());
+            let (s, r, l) = (server, remote, local.clone());
             let got = cx
                 .background_spawn(async move {
-                    sftp_get(&s, &r, &l, use_system)?;
-                    Ok::<_, String>(file_mtime(&l))
+                    // A copy that was missing may be back by now: keep that one.
+                    let prog = Arc::default();
+                    sftp_get_job(&s, &r, &l, known.is_none(), &prog, use_system).inspect_err(|_| discard_download(&prog, &l))?;
+                    let mtime = file_mtime(&l);
+                    mark_synced(&l, mtime);
+                    Ok::<_, String>(mtime)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match got {
                 Ok(mtime) => {
-                    let _ = Command::new("open").arg(&local).spawn();
+                    this.start_remote_edit(&local, mtime, cx);
                     this.set_notice(format!("Editing “{name}”: each save uploads it to the server"), cx);
-                    let start = this.remote_edits.is_empty();
-                    this.remote_edits.push(RemoteEdit {
-                        server,
-                        remote,
-                        local,
-                        synced: mtime,
-                        uploading: false,
-                        retry_at: None,
-                        opened: Instant::now(),
-                    });
-                    if start {
-                        this.watch_remote_edits(cx);
-                    }
                 }
                 Err(e) => {
                     this.notice = None;
+                    let synced = this.remote_edits.iter().find(|e| e.local == local).and_then(|e| e.synced);
+                    if known.is_some() && local.exists() {
+                        this.start_remote_edit(&local, synced, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if known.is_none() {
+                        this.remote_edits.retain(|e| e.local != local);
+                    } else if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
+                        e.opening = false;
+                    }
                     this.remote_error = Some(format!("Couldn't open “{name}” for editing: {e}"));
                     cx.notify();
                 }
@@ -5857,38 +5948,42 @@ impl Shuffle {
         .detach();
     }
 
+    /// The local copy of a server file is ready: open it, and upload it each
+    /// time it differs from `synced`.
+    fn start_remote_edit(&mut self, local: &Path, synced: Option<SystemTime>, cx: &mut Context<Self>) {
+        if let Some(e) = self.remote_edits.iter_mut().find(|e| e.local == local) {
+            e.synced = synced;
+            e.opening = false;
+        }
+        let _ = Command::new("open").arg(local).spawn();
+        if !std::mem::replace(&mut self.watching_edits, true) {
+            self.watch_remote_edits(cx);
+        }
+    }
+
     /// Poll the edited copies once a second and upload each one that changed,
     /// once it has stopped changing (so a save in progress isn't sent half
-    /// written). Stops when nothing is left to watch.
+    /// written). A copy that is missing stays on the list: many editors save
+    /// by replacing the file, and one left open for days may still be saved.
     fn watch_remote_edits(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1000)).await;
-            let keep = this.update(cx, |this, cx| {
-                // Stop watching copies that were deleted or are a day old.
-                this.remote_edits
-                    .retain(|e| e.local.exists() && e.opened.elapsed() < Duration::from_secs(24 * 3600));
+            let open = this.update(cx, |this, cx| {
                 let use_system = prefs().ssh_use_system;
-                let mut start: Vec<usize> = Vec::new();
-                for (i, e) in this.remote_edits.iter().enumerate() {
-                    let now = file_mtime(&e.local);
-                    let settled = now
-                        .and_then(|m| m.elapsed().ok())
-                        .is_some_and(|age| age >= Duration::from_secs(1));
-                    let waiting = e.retry_at.is_some_and(|t| Instant::now() < t);
-                    if !e.uploading && !waiting && now.is_some() && now != e.synced && settled {
-                        start.push(i);
+                for i in 0..this.remote_edits.len() {
+                    let e = &mut this.remote_edits[i];
+                    let sent = file_mtime(&e.local);
+                    if !e.due(sent) {
+                        continue;
                     }
+                    e.uploading = true;
+                    // Continues what a failed try left on the server.
+                    e.prog = Arc::new(e.prog.retry());
+                    let (server, remote, local, prog) = (e.server.clone(), e.remote.clone(), e.local.clone(), e.prog.clone());
+                    this.upload_remote_edit(server, remote, local, sent, prog, use_system, cx);
                 }
-                for i in start {
-                    this.remote_edits[i].uploading = true;
-                    let e = &this.remote_edits[i];
-                    let (server, remote, local) = (e.server.clone(), e.remote.clone(), e.local.clone());
-                    let sent = file_mtime(&local);
-                    this.upload_remote_edit(server, remote, local, sent, use_system, cx);
-                }
-                !this.remote_edits.is_empty()
             });
-            if !matches!(keep, Ok(true)) {
+            if open.is_err() {
                 break;
             }
         })
@@ -5902,19 +5997,27 @@ impl Shuffle {
         remote: String,
         local: PathBuf,
         sent: Option<SystemTime>,
+        prog: Arc<JobProgress>,
         use_system: bool,
         cx: &mut Context<Self>,
     ) {
         let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let (s, r, l) = (server.clone(), remote.clone(), local.clone());
-            let res = cx.background_spawn(async move { sftp_upload(&s, &l, &r, use_system) }).await;
+            let res = cx
+                .background_spawn(async move {
+                    sftp_upload_job(&s, &l, &r, true, &prog, use_system)?;
+                    mark_synced(&l, sent);
+                    Ok::<(), String>(())
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
                     e.uploading = false;
                     if res.is_ok() {
                         e.synced = sent;
                         e.retry_at = None;
+                        e.prog = Arc::default();
                     } else {
                         e.retry_at = Some(Instant::now() + Duration::from_secs(15));
                     }
@@ -6435,13 +6538,18 @@ impl Shuffle {
     /// The "Move to Trash" confirmation modal.
     fn render_confirm_delete(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
-        let (_, paths) = self.confirm_delete.as_ref().expect("only when open");
-        let permanent = self.delete_permanent;
+        let (pane, paths) = self.confirm_delete.as_ref().expect("only when open");
+        // Servers and phones have no Trash.
+        let place = self.panes.get(*pane).and_then(|p| p.tabs[p.active].remote.as_ref()).map(|r| match r {
+            Remote::Sftp(_) => "server",
+            Remote::Mtp(_) => "phone",
+        });
+        let permanent = self.delete_permanent || place.is_some();
         let what = if paths.len() == 1 { format!("“{}”", path_label(&paths[0])) } else { format!("{} items", paths.len()) };
-        let msg = if permanent {
-            format!("Delete {what} immediately?")
-        } else {
-            format!("Move {what} to the Trash?")
+        let msg = match place {
+            Some(place) => format!("Delete {what} from the {place}?"),
+            None if permanent => format!("Delete {what} immediately?"),
+            None => format!("Move {what} to the Trash?"),
         };
 
         div()
@@ -6478,7 +6586,7 @@ impl Shuffle {
                             .text_xs()
                             .text_color(rgb(t.text_muted))
                             .child(if permanent {
-                                "This can’t be undone — they won’t go to the Trash."
+                                "This can’t be undone — nothing goes to the Trash."
                             } else {
                                 "They can be recovered from the Trash."
                             }),
@@ -8307,7 +8415,7 @@ impl Shuffle {
                 let pane = self.active_pane;
                 self.new_tab_in(pane, cx);
                 let dir = if is_dir { path.clone() } else { parent() };
-                self.navigate_in(pane, dir, cx);
+                self.navigate_to(dir, cx); // a Mac folder, even next to a server tab
                 if !is_dir {
                     self.reveal_in_pane(pane, path, cx);
                 }
@@ -8739,7 +8847,7 @@ impl Shuffle {
             }
             KeyAction::GoParent => self.go_parent(pane, cx),
             KeyAction::OpenNewTab => {
-                if let Some(p) = anchor.filter(|p| p.is_dir()) {
+                if let Some(p) = anchor.filter(|p| self.tab(pane).is_folder(p)) {
                     self.new_tab_in(pane, cx);
                     self.navigate_in(pane, p, cx);
                 }
@@ -10676,9 +10784,9 @@ impl Shuffle {
 
     /// Open a new tab in `pane`, starting in that pane's current directory.
     fn new_tab_in(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let dir = self.tab(pane).current_dir.clone();
+        let tab = self.tab(pane).another_here();
         let p = self.pane_mut(pane);
-        p.tabs.push(Tab::new(dir));
+        p.tabs.push(tab);
         p.active = p.tabs.len() - 1;
         self.active_pane = pane;
         // Fill the new tab's metadata in the background.
@@ -10714,10 +10822,10 @@ impl Shuffle {
         tab.history = vec![PathBuf::from("/")];
         tab.hist_pos = 0;
         tab.entries.clear();
+        let tab_id = tab.id;
         let p = self.pane_mut(pane);
         p.tabs.push(tab);
         p.active = p.tabs.len() - 1;
-        let tab_ix = p.active;
         self.active_pane = pane;
         self.remote_error = None;
         cx.notify();
@@ -10728,25 +10836,35 @@ impl Shuffle {
                 .background_spawn(async move { remote.home() })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if pane >= this.panes.len() || tab_ix >= this.panes[pane].tabs.len() {
+                // The tab this was for: it may have moved meanwhile, been
+                // closed, or been taken elsewhere (then the answer is moot).
+                let still = Remote::Sftp(server.clone());
+                let Some((pane, tab_ix)) =
+                    find_tab(&this.panes, tab_id).filter(|&(p, t)| this.panes[p].tabs[t].remote.as_ref() == Some(&still))
+                else {
                     return;
-                }
+                };
                 match home {
                     Ok(home) => {
                         let dir = PathBuf::from(&home);
-                        {
-                            let tab = &mut this.panes[pane].tabs[tab_ix];
+                        let tab = &mut this.panes[pane].tabs[tab_ix];
+                        // Unless a folder was opened in it by hand.
+                        if tab.history.len() == 1 && tab.current_dir == Path::new("/") {
                             tab.current_dir = dir.clone();
                             tab.deepest = Some(dir.clone());
                             tab.history = vec![dir];
                             tab.hist_pos = 0;
                         }
-                        this.reload_pane(pane, cx);
+                        this.reload_tab(tab_id, cx);
                     }
                     Err(e) => {
                         // Drop the failed placeholder tab and reopen the editor
                         // pre-filled so the user can fix the settings and retry.
-                        if pane < this.panes.len() && tab_ix < this.panes[pane].tabs.len() {
+                        if this.panes.len() == 1 && this.panes[pane].tabs.len() == 1 {
+                            // The only tab left can't close: show the Mac again.
+                            this.tab_mut(pane).leave_remote(home_dir());
+                            this.reload_pane(pane, cx);
+                        } else {
                             this.close_tab(pane, tab_ix, cx);
                         }
                         // A server we haven't seen: ask before trusting it.
@@ -10809,10 +10927,7 @@ impl Shuffle {
         if pane >= self.panes.len() || tab >= self.panes[pane].tabs.len() {
             return;
         }
-        let dir = self.panes[pane].tabs[tab].current_dir.clone();
-        let remote = self.panes[pane].tabs[tab].remote.clone();
-        let mut new = Tab::new(dir);
-        new.remote = remote;
+        let new = self.panes[pane].tabs[tab].another_here();
         let p = self.pane_mut(pane);
         p.tabs.insert(tab + 1, new);
         p.active = tab + 1;
@@ -10849,6 +10964,12 @@ impl Shuffle {
         }
         if self.active_pane >= self.panes.len() {
             self.active_pane = self.panes.len() - 1;
+        }
+        // The tab now showing may be a server one marked to load when shown.
+        for p in 0..self.panes.len() {
+            if self.tab(p).remote.is_some() && self.tab(p).listed.is_none() {
+                self.reload_pane(p, cx);
+            }
         }
         cx.notify();
     }
@@ -18705,21 +18826,47 @@ fn lookup_info(path: &Path) -> Option<FileInfo> {
     INFO_CACHE.with(|c| c.borrow().get(path).cloned())
 }
 
-/// Do a remote transfer job's work on a background thread. With `resume`
-/// (a Retry), finished files are skipped and partial ones continued.
-fn run_remote_job(job: &RemoteJob, resume: bool, prog: &Arc<JobProgress>, use_system: bool) -> Result<(), String> {
-    match job {
-        RemoteJob::Download { server, remote, local, .. } => {
-            if let Some(r) = ssh::download(server, remote, local, resume, prog, use_system) {
-                return r;
-            }
-            // The ssh-command path has no byte progress: report it whole.
-            sftp_get(server, remote, local, use_system)?;
-            let n = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
-            prog.add_total(n);
-            prog.done.fetch_add(n, Ordering::Relaxed);
-            Ok(())
+/// The last name in a remote path.
+fn remote_name(path: &str) -> String {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
+}
+
+/// Run `op` on every item, going on past the ones that fail, and report the
+/// failures together. Stops early only when `reachable` says the far side is
+/// gone (each further item would just wait for the same timeout).
+fn try_each<T>(
+    items: &[T],
+    name: impl Fn(&T) -> String,
+    op: impl Fn(&T) -> Result<(), String>,
+    reachable: impl Fn() -> bool,
+) -> Result<(), String> {
+    let mut failed: Vec<String> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Err(e) = op(item) else { continue };
+        if items.len() == 1 {
+            return Err(e);
         }
+        failed.push(format!("“{}”: {e}", name(item)));
+        if i + 1 < items.len() && !reachable() {
+            let rest = items.len() - i - 1;
+            return Err(format!("{} (stopped there, {} not tried)", failed.join("; "), items_label(rest)));
+        }
+    }
+    match failed.len() {
+        0 => Ok(()),
+        n => {
+            let more = if n > 3 { format!("; and {} more", n - 3) } else { String::new() };
+            failed.truncate(3);
+            Err(format!("{n} of {} items failed: {}{more}", items.len(), failed.join("; ")))
+        }
+    }
+}
+
+/// Do a remote transfer job's work on a background thread. On a Retry, the
+/// files `prog` has on record are skipped or continued.
+fn run_remote_job(job: &RemoteJob, prog: &Arc<JobProgress>, use_system: bool) -> Result<(), String> {
+    match job {
+        RemoteJob::Download { server, remote, local, .. } => sftp_get_job(server, remote, local, false, prog, use_system),
         RemoteJob::Upload { server, dir, locals, plan } => {
             // Pick names once (never overwriting: a taken name gets " 2").
             let planned = match plan.lock().ok().and_then(|p| p.clone()) {
@@ -18746,10 +18893,7 @@ fn run_remote_job(job: &RemoteJob, resume: bool, prog: &Arc<JobProgress>, use_sy
                 if prog.cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".into());
                 }
-                match ssh::upload(server, local, dest, resume, prog, use_system) {
-                    Some(r) => r?,
-                    None => sftp_upload(server, local, dest, use_system)?,
-                }
+                sftp_upload_job(server, local, dest, false, prog, use_system)?;
             }
             Ok(())
         }
@@ -18763,10 +18907,47 @@ struct RemoteEdit {
     local: PathBuf,
     /// The local copy's mtime when it last matched the server.
     synced: Option<SystemTime>,
+    /// Its download is on the way.
+    opening: bool,
     uploading: bool,
     /// After a failed upload: don't retry before this.
     retry_at: Option<Instant>,
-    opened: Instant,
+    /// What the uploads of this version have written so far.
+    prog: Arc<JobProgress>,
+}
+
+impl RemoteEdit {
+    /// Whether to upload the copy, whose date is now `mtime` (`None` = it is
+    /// missing, maybe only while an editor replaces it).
+    fn due(&self, mtime: Option<SystemTime>) -> bool {
+        let settled = mtime.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= Duration::from_secs(1));
+        let waiting = self.retry_at.is_some_and(|t| Instant::now() < t);
+        !self.opening && !self.uploading && !waiting && settled && mtime != self.synced
+    }
+}
+
+/// Where the date of the version last in step with the server is noted, for
+/// the copy at `local`: next to its folder, so it outlives the app.
+fn synced_marker(local: &Path) -> Option<PathBuf> {
+    Some(local.parent()?.with_extension("synced"))
+}
+
+fn mtime_note(mtime: Option<SystemTime>) -> Option<String> {
+    Some(mtime?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_string())
+}
+
+/// Note that the copy at `local` with this date is what the server has.
+fn mark_synced(local: &Path, mtime: Option<SystemTime>) {
+    if let (Some(marker), Some(note)) = (synced_marker(local), mtime_note(mtime)) {
+        let _ = fs::write(marker, note);
+    }
+}
+
+/// Whether the copy at `local` was changed since it last matched the server.
+fn has_unsent_edits(local: &Path) -> bool {
+    let noted = synced_marker(local).and_then(|m| fs::read_to_string(m).ok());
+    let now = mtime_note(file_mtime(local));
+    noted.is_some() && now.is_some() && noted != now
 }
 
 fn file_mtime(p: &Path) -> Option<SystemTime> {

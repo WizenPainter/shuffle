@@ -164,6 +164,81 @@ impl ServerForm {
     }
 }
 
+/// What a transfer job has written for one item. Files travel under a
+/// temporary name in the same folder and take their real one when complete,
+/// so an interrupted transfer never leaves a cut file in place of a good one.
+#[derive(Clone, Default, Debug)]
+pub(crate) struct Part {
+    /// The temporary file: its path on the server for uploads, its name next
+    /// to the final file for downloads. The final path itself for a file in a
+    /// folder this job created.
+    pub(crate) temp: String,
+    /// The path being replaced or created (symlinks followed).
+    pub(crate) target: String,
+    /// The source's size and date when this was started: if they change, what
+    /// is written so far belongs to another version.
+    pub(crate) stamp: (u64, Option<SystemTime>),
+    /// The rename to the final name was sent (its answer may have been lost).
+    pub(crate) swapping: bool,
+    /// Where the previous version waits, on servers that can't replace a file
+    /// in one step.
+    pub(crate) aside: Option<String>,
+    /// Finished, under its final name.
+    pub(crate) done: bool,
+}
+
+/// An unguessable hidden name for a file in transit.
+pub(crate) fn part_name(ext: &str) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let n = std::collections::hash_map::RandomState::new().build_hasher().finish();
+    format!(".shuffle-{n:016x}.{ext}")
+}
+
+/// `name` in the same remote folder as `path`.
+pub(crate) fn remote_sibling(path: &str, name: &str) -> String {
+    match path.rsplit_once('/') {
+        Some((dir, _)) => format!("{dir}/{name}"),
+        None => name.to_string(),
+    }
+}
+
+pub(crate) const NAME_TAKEN: &str = "An item with that name already exists.";
+
+/// A download is complete: give it its final name. A name taken meanwhile is
+/// only replaced with `replace`; otherwise the download is kept for a retry.
+pub(crate) fn finish_download(prog: &JobProgress, local: &Path, replace: bool) -> Result<(), String> {
+    let key = local.to_string_lossy();
+    let part = prog.part(&key).ok_or("The downloaded file is gone.")?;
+    let temp = local.with_file_name(&part.temp);
+    let r = if replace { fs::rename(&temp, local) } else { rename_no_clobber(&temp, local) };
+    r.map_err(|e| match e.kind() {
+        std::io::ErrorKind::AlreadyExists => NAME_TAKEN.to_string(),
+        _ => e.to_string(),
+    })?;
+    prog.set_part(&key, None);
+    Ok(())
+}
+
+/// Remove what an abandoned download had written.
+pub(crate) fn discard_download(prog: &JobProgress, local: &Path) {
+    let key = local.to_string_lossy();
+    if let Some(part) = prog.part(&key) {
+        let _ = fs::remove_file(local.with_file_name(&part.temp));
+        prog.set_part(&key, None);
+    }
+}
+
+/// Remove the temporary files an abandoned upload left on the server.
+pub(crate) fn discard_upload(server: &SftpServer, prog: &Arc<JobProgress>, use_system: bool) {
+    if ssh::discard_upload(server, prog, use_system).is_some() {
+        return;
+    }
+    let keys: Vec<String> = prog.parts.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    for key in keys {
+        cli_discard(server, prog, &key, use_system);
+    }
+}
+
 /// An in-app drag of remote rows (see `Shuffle::remote_drag`).
 pub(crate) struct RemoteDrag {
     pub(crate) pane: usize,
@@ -571,11 +646,18 @@ fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<Str
     cmd.arg("--").arg(server.target());
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("couldn't launch sftp: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(script.as_bytes());
-        let _ = stdin.write_all(b"\nquit\n");
-    }
+    // On its own thread: sftp echoes every command, so a long script would
+    // otherwise fill both pipes and stall.
+    let writer = child.stdin.take().map(|mut stdin| {
+        let script = format!("{script}\nquit\n");
+        std::thread::spawn(move || {
+            let _ = stdin.write_all(script.as_bytes());
+        })
+    });
     let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    if let Some(w) = writer {
+        let _ = w.join();
+    }
     if out.status.success() {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     } else {
@@ -758,27 +840,335 @@ pub(crate) fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system:
     if let Some(r) = ssh::rename(server, from, to, use_system) {
         return r;
     }
-    sftp_batch(server, &format!("rename {} {}", sftp_quote(from)?, sftp_quote(to)?), use_system)
+    let script = format!("rename -l {} {}", sftp_quote(from)?, sftp_quote(to)?);
+    let taken = || cli_stat(server, to, use_system).map(|s| s.is_some());
+    if taken()? {
+        return Err(NAME_TAKEN.into());
+    }
+    // `-l`: the plain rename. By default sftp asks for the POSIX one, which
+    // replaces what is there (say, a file created since the check above).
+    sftp_batch(server, &script, use_system)
         .map(|_| ())
+        .map_err(|e| if taken() == Ok(true) { NAME_TAKEN.into() } else { e })
 }
 
-/// Upload a local file/folder to the remote path `dest` (recursive for folders).
+/// Upload a local file/folder to the remote path `dest` (recursive for
+/// folders), replacing a file that is there.
 pub(crate) fn sftp_upload(server: &SftpServer, local: &Path, dest: &str, use_system: bool) -> Result<(), String> {
-    if let Some(r) = ssh::upload(server, local, dest, false, &Arc::new(JobProgress::default()), use_system) {
+    let prog = Arc::new(JobProgress::default());
+    sftp_upload_job(server, local, dest, true, &prog, use_system)?;
+    skipped_notice(&prog).map_or(Ok(()), Err)
+}
+
+/// An upload item by item: (local path, remote path, `Some(size)` = a file).
+/// A folder comes before what is in it.
+pub(crate) type UploadPlan = Vec<(PathBuf, String, Option<u64>)>;
+
+/// Plan the upload of `local` to `dest`. What can't be sent from inside a
+/// folder is left out and noted in `skipped`: anything unreadable, broken
+/// links, links to folders (following those could go round in circles, or
+/// send the same tree many times over) and things that aren't files. Links to
+/// files send the file.
+pub(crate) fn plan_upload(local: &Path, dest: &str, skipped: &mut Vec<String>) -> Result<UploadPlan, String> {
+    fn walk(root: &Path, dir: &Path, remote: &str, out: &mut UploadPlan, skipped: &mut Vec<String>) -> std::io::Result<()> {
+        let listed = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        out.push((dir.to_path_buf(), remote.to_string(), None));
+        let mut kids: Vec<PathBuf> = listed.into_iter().map(|e| e.path()).collect();
+        kids.sort();
+        for k in kids {
+            let to = format!("{}/{}", remote.trim_end_matches('/'), path_label(&k));
+            let mut skip = |why: String| {
+                skipped.push(format!("“{}” ({why})", k.strip_prefix(root).unwrap_or(&k).display()));
+            };
+            let link = fs::symlink_metadata(&k).is_ok_and(|m| m.is_symlink());
+            match fs::metadata(&k) {
+                Err(_) if link => skip("a broken link".into()),
+                Err(e) => skip(e.to_string()),
+                Ok(m) if m.is_dir() && link => skip("a link to a folder".into()),
+                Ok(m) if m.is_dir() => {
+                    if let Err(e) = walk(root, &k, &to, out, skipped) {
+                        skipped.push(format!("“{}” ({e})", k.strip_prefix(root).unwrap_or(&k).display()));
+                    }
+                }
+                Ok(m) if m.is_file() => match fs::File::open(&k) {
+                    Ok(_) => out.push((k, to, Some(m.len()))),
+                    Err(e) => skip(e.to_string()),
+                },
+                Ok(_) => skip("not a file".into()),
+            }
+        }
+        Ok(())
+    }
+    let failed = |e: std::io::Error| format!("Couldn't read “{}”: {e}", path_label(local));
+    let md = fs::metadata(local).map_err(failed)?;
+    let mut out = Vec::new();
+    if md.is_dir() {
+        walk(local, local, dest, &mut out, skipped).map_err(failed)?;
+    } else {
+        out.push((local.to_path_buf(), dest.to_string(), Some(md.len())));
+    }
+    Ok(out)
+}
+
+/// What an upload left out, in one sentence.
+pub(crate) fn skipped_notice(prog: &JobProgress) -> Option<String> {
+    let skipped = prog.skipped.lock().ok()?;
+    let more = match skipped.len() {
+        0 => return None,
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    let shown = &skipped[..skipped.len().min(5)];
+    Some(format!("{} not uploaded: {}{more}", items_label(skipped.len()), shown.join(", ")))
+}
+
+/// `sftp_upload` as part of a job: `prog` carries what it has written across
+/// retries. Without `replace`, a name that is taken is an error.
+pub(crate) fn sftp_upload_job(
+    server: &SftpServer,
+    local: &Path,
+    dest: &str,
+    replace: bool,
+    prog: &Arc<JobProgress>,
+    use_system: bool,
+) -> Result<(), String> {
+    // Plan the whole tree first, so the bar knows the total.
+    let mut skipped = Vec::new();
+    let plan = Arc::new(plan_upload(local, dest, &mut skipped)?);
+    let total: u64 = plan.iter().filter_map(|p| p.2).sum();
+    prog.add_total(total);
+    if let Ok(mut s) = prog.skipped.lock() {
+        s.append(&mut skipped);
+    }
+    if let Some(r) = ssh::upload(server, &plan, replace, prog, use_system) {
         return r;
     }
-    let recurse = if local.is_dir() { "-r " } else { "" };
-    let l = sftp_quote(&local.to_string_lossy())?;
-    sftp_batch(server, &format!("put {recurse}{l} {}", sftp_quote(dest)?), use_system).map(|_| ())
+    if plan[0].2.is_some() {
+        cli_upload_file(server, local, dest, replace, prog, use_system)?;
+    } else {
+        cli_upload_folder(server, &plan, prog, use_system)?;
+    }
+    prog.done.fetch_add(total, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Upload a planned folder with the `sftp` command. Its own name must be
+/// free; everything below is then this job's, so a retry writes it again.
+fn cli_upload_folder(server: &SftpServer, plan: &UploadPlan, prog: &JobProgress, use_system: bool) -> Result<(), String> {
+    let dest = plan[0].1.as_str();
+    if !prog.part(dest).is_some_and(|p| p.done) {
+        if cli_stat(server, dest, use_system)?.is_some() {
+            return Err(NAME_TAKEN.into());
+        }
+        sftp_batch(server, &format!("mkdir {}", sftp_quote(dest)?), use_system)?;
+        prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
+    }
+    let mut script = String::new();
+    for (local, remote, size) in &plan[1..] {
+        match (sftp_quote(&local.to_string_lossy()), sftp_quote(remote), size) {
+            (Ok(_), Ok(r), None) => script.push_str(&format!("-mkdir {r}\n")),
+            (Ok(l), Ok(r), Some(_)) => script.push_str(&format!("put {l} {r}\n")),
+            (Err(e), ..) | (_, Err(e), _) => {
+                if let Ok(mut s) = prog.skipped.lock() {
+                    s.push(e);
+                }
+            }
+        }
+    }
+    sftp_batch(server, &script, use_system).map(|_| ())
+}
+
+/// One remote item as sftp's `ls -ln` shows it: a symlink as its target.
+struct CliStat {
+    kind: char,
+    /// Permission bits, as `chmod` takes them.
+    mode: u32,
+    uid: String,
+    gid: String,
+}
+
+/// Parse the first item line of sftp's `ls -lan` output for a file.
+fn parse_cli_stat(out: &str) -> Option<CliStat> {
+    let line = out.lines().find(|l| !l.starts_with("sftp>") && !l.trim().is_empty())?;
+    let mut f = line.split_whitespace();
+    let perms = f.next()?;
+    if perms.len() < 10 || !perms.is_ascii() {
+        return None;
+    }
+    let mut mode = 0;
+    for (i, c) in perms[1..10].chars().enumerate() {
+        if c != '-' && c != 'S' && c != 'T' {
+            mode |= 0o400 >> i;
+        }
+        if matches!(c, 's' | 'S') {
+            mode |= if i == 2 { 0o4000 } else { 0o2000 };
+        } else if matches!(c, 't' | 'T') {
+            mode |= 0o1000;
+        }
+    }
+    let _links = f.next()?;
+    Some(CliStat { kind: perms.chars().next()?, mode, uid: f.next()?.into(), gid: f.next()?.into() })
+}
+
+/// What is at `path` (following symlinks); `None` = nothing. A folder comes
+/// back as `Some(None)`.
+fn cli_stat(server: &SftpServer, path: &str, use_system: bool) -> Result<Option<Option<CliStat>>, String> {
+    let q = sftp_quote(path)?;
+    match sftp_batch(server, &format!("ls -lan {q}"), use_system) {
+        // A folder lists its contents, starting with "." itself.
+        Ok(out) => Ok(Some(parse_cli_stat(&out).filter(|s| s.kind != 'd'))),
+        Err(e) if e.contains("not found") || e.contains("No such file") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Upload one file with the `sftp` command: under a temporary name, then
+/// swapped in. Written in place where swapping would change the file: a
+/// symlink (its target is written), another owner, a read-only folder.
+fn cli_upload_file(
+    server: &SftpServer,
+    local: &Path,
+    dest: &str,
+    replace: bool,
+    prog: &JobProgress,
+    use_system: bool,
+) -> Result<(), String> {
+    let batch = |script: String| sftp_batch(server, &script, use_system).map(|_| ());
+    let (l, d) = (sftp_quote(&local.to_string_lossy())?, sftp_quote(dest)?);
+    if prog.part(dest).is_some_and(|p| p.done) {
+        return Ok(());
+    }
+    // An earlier try of this job may have stopped anywhere, even mid-swap.
+    cli_discard(server, prog, dest, use_system);
+    if prog.part(dest).is_some() {
+        return Err("The connection was lost. Try again.".into());
+    }
+    let in_place = || batch(format!("put {l} {d}"));
+    let finish = || {
+        prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
+        Ok(())
+    };
+    let old = match cli_stat(server, dest, use_system)? {
+        Some(_) if !replace => return Err(NAME_TAKEN.into()),
+        Some(None) => return Err("There's a folder with that name.".into()),
+        Some(Some(s)) if s.kind != '-' || s.mode & 0o200 == 0 => return in_place().and_then(|_| finish()),
+        old => old.flatten(),
+    };
+    if old.is_some() {
+        // Only a listing of the folder tells a symlink from its target.
+        let (dir, name) = dest.rsplit_once('/').unwrap_or((".", dest));
+        let (_, links) = sftp_ls_raw(server, if dir.is_empty() { "/" } else { dir }, use_system)?;
+        if links.iter().any(|l| l == name) {
+            return in_place().and_then(|_| finish());
+        }
+    }
+    let temp = remote_sibling(dest, &part_name("part"));
+    let t = sftp_quote(&temp)?;
+    let mut part = Part { temp: temp.clone(), target: dest.into(), ..Default::default() };
+    prog.set_part(dest, Some(part.clone()));
+    let sent = batch(format!("put {l} {t}"));
+    let Some(old) = old else {
+        // `-l`: the plain rename, which refuses a name that is taken.
+        return match sent.and_then(|_| batch(format!("rename -l {t} {d}"))) {
+            Ok(()) => finish(),
+            Err(e) => {
+                cli_discard(server, prog, dest, use_system);
+                Err(if matches!(cli_stat(server, dest, use_system), Ok(Some(_))) { NAME_TAKEN.into() } else { e })
+            }
+        };
+    };
+    // Same owner, group and permissions as the file it replaces.
+    if let Err(e) = sent {
+        cli_discard(server, prog, dest, use_system);
+        return if e.contains("Permission denied") { in_place().and_then(|_| finish()) } else { Err(e) };
+    }
+    let keep = || {
+        let new = cli_stat(server, &temp, use_system)?.flatten().ok_or("The uploaded file is gone.")?;
+        if (&new.uid, &new.gid) != (&old.uid, &old.gid) {
+            batch(format!("chown {} {t}\nchgrp {} {t}", old.uid, old.gid))?;
+        }
+        batch(format!("chmod {:o} {t}", old.mode))
+    };
+    if let Err(e) = keep() {
+        cli_discard(server, prog, dest, use_system);
+        // (Still on record: the server can't be reached.)
+        return if prog.part(dest).is_none() { in_place().and_then(|_| finish()) } else { Err(e) };
+    }
+    // sftp replaces in one step where the server can; else the old file moves
+    // aside first, and back if the new one can't take its place.
+    if batch(format!("rename {t} {d}")).is_ok() {
+        return finish();
+    }
+    let aside = remote_sibling(dest, &part_name("old"));
+    let a = sftp_quote(&aside)?;
+    part.aside = Some(aside);
+    prog.set_part(dest, Some(part));
+    match batch(format!("rename {d} {a}\nrename {t} {d}")) {
+        Ok(()) => {
+            let _ = batch(format!("rm {a}"));
+            finish()
+        }
+        Err(e) => {
+            cli_discard(server, prog, dest, use_system);
+            Err(e)
+        }
+    }
+}
+
+/// Undo an unfinished upload of `key`: the previous version back under its
+/// name if it had been moved aside, and the temporary file removed. The part
+/// stays on record if the server can't be reached.
+fn cli_discard(server: &SftpServer, prog: &JobProgress, key: &str, use_system: bool) {
+    let Some(p) = prog.part(key).filter(|p| !p.done) else { return };
+    let (Ok(t), Ok(d)) = (sftp_quote(&p.temp), sftp_quote(&p.target)) else { return };
+    let mut script = String::new();
+    if let Some(Ok(a)) = p.aside.as_deref().map(sftp_quote) {
+        // `-l` never replaces: if the new version made it, this fails and the
+        // old one goes.
+        script.push_str(&format!("-rename -l {a} {d}\n"));
+        if matches!(cli_stat(server, &p.target, use_system), Ok(Some(_))) {
+            script = format!("-rm {a}\n");
+        }
+    }
+    if sftp_batch(server, &format!("{script}-rm {t}"), use_system).is_ok() {
+        prog.set_part(key, None);
+    }
 }
 
 /// Download a remote file to the local path `local`.
 pub(crate) fn sftp_get(server: &SftpServer, remote: &str, local: &Path, use_system: bool) -> Result<(), String> {
-    if let Some(r) = ssh::download(server, remote, local, false, &Arc::new(JobProgress::default()), use_system) {
+    let prog = Arc::new(JobProgress::default());
+    sftp_get_job(server, remote, local, true, &prog, use_system).inspect_err(|_| discard_download(&prog, local))
+}
+
+/// `sftp_get` as part of a job: `prog` carries what it has written across
+/// retries. Without `replace`, a name that is taken is an error.
+pub(crate) fn sftp_get_job(
+    server: &SftpServer,
+    remote: &str,
+    local: &Path,
+    replace: bool,
+    prog: &Arc<JobProgress>,
+    use_system: bool,
+) -> Result<(), String> {
+    if let Some(r) = ssh::download(server, remote, local, replace, prog, use_system) {
         return r;
     }
-    let l = sftp_quote(&local.to_string_lossy())?;
-    sftp_batch(server, &format!("get {} {l}", sftp_quote(remote)?), use_system).map(|_| ())
+    discard_download(prog, local); // sftp starts over
+    let temp = part_name("part");
+    let l = sftp_quote(&local.with_file_name(&temp).to_string_lossy())?;
+    let r = sftp_quote(remote)?;
+    prog.set_part(&local.to_string_lossy(), Some(Part { temp, ..Default::default() }));
+    // The ssh-command path has no byte progress: report it whole.
+    let got = sftp_batch(server, &format!("get {r} {l}"), use_system).and_then(|_| finish_download(prog, local, replace));
+    if got.is_err() {
+        discard_download(prog, local);
+        return got;
+    }
+    let n = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
+    prog.add_total(n);
+    prog.done.fetch_add(n, Ordering::Relaxed);
+    Ok(())
 }
 
 /// Permanently delete a remote path (files or folders, recursively). Uses
@@ -832,7 +1222,7 @@ pub(crate) fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> R
     }
     let empty = std::env::temp_dir().join(format!("shuffle-empty-{}", std::process::id()));
     fs::write(&empty, b"").map_err(|e| e.to_string())?;
-    let r = sftp_upload(server, &empty, path, use_system);
+    let r = sftp_upload_job(server, &empty, path, false, &Arc::new(JobProgress::default()), use_system);
     let _ = fs::remove_file(&empty);
     r
 }

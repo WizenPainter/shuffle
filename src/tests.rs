@@ -1739,7 +1739,7 @@ fn sftp_live_roundtrip() {
     };
     let one = local.join("a  b.txt");
     for _ in 0..2 {
-        run_remote_job(&job(vec![one.clone()]), false, &Arc::new(JobProgress::default()), sys).unwrap();
+        run_remote_job(&job(vec![one.clone()]), &Arc::new(JobProgress::default()), sys).unwrap();
     }
     let listed: HashSet<String> = sftp_list(&srv, &dir, sys).unwrap().into_iter().map(|e| e.name).collect();
     assert!(listed.contains("a  b.txt") && listed.contains("a  b 2.txt"), "{listed:?}");
@@ -2825,4 +2825,645 @@ fn trash_and_delete_jobs_count_items_stop_on_cancel_and_report_failures() {
     assert_eq!((left + load(&prog).0, load(&prog).1), (3000, 3001));
     assert!(left > 0);
     replace_cleanup(&d);
+}
+
+#[test]
+fn try_each_goes_on_past_failures_and_reports_them_together() {
+    let items = ["/d/a", "/d/b", "/d/c"].map(String::from);
+    let tried = RefCell::new(Vec::new());
+    let run = |bad: &[&str], reachable: bool| {
+        tried.borrow_mut().clear();
+        try_each(
+            &items,
+            |p| remote_name(p),
+            |p| {
+                tried.borrow_mut().push(p.clone());
+                if bad.contains(&p.as_str()) { Err("Permission denied.".into()) } else { Ok(()) }
+            },
+            || reachable,
+        )
+    };
+    assert_eq!(run(&[], true), Ok(()));
+    let e = run(&["/d/b"], true).unwrap_err();
+    assert_eq!(tried.borrow().len(), 3, "the third item was skipped");
+    assert_eq!(e, "1 of 3 items failed: “b”: Permission denied.");
+    // The server went away: no point waiting out a timeout per item.
+    let e = run(&["/d/a"], false).unwrap_err();
+    assert_eq!(tried.borrow().len(), 1);
+    assert!(e.contains("not tried"), "{e}");
+}
+
+#[test]
+fn a_tab_is_found_by_id_after_others_close_or_move() {
+    let tab = || Tab::new(PathBuf::from("/"));
+    let (a, b, c) = (tab(), tab(), tab());
+    let (ida, idb, idc) = (a.id, b.id, c.id);
+    let mut panes = vec![
+        Pane::with_tabs(vec![a, b], ColumnWidths::default()),
+        Pane::with_tabs(vec![c], ColumnWidths::default()),
+    ];
+    assert_eq!(find_tab(&panes, idb), Some((0, 1)));
+    panes[0].remove_tab(0);
+    assert_eq!((find_tab(&panes, ida), find_tab(&panes, idb)), (None, Some((0, 0))));
+    let moved = panes[0].tabs.remove(0);
+    panes[1].tabs.insert(0, moved);
+    assert_eq!((find_tab(&panes, idb), find_tab(&panes, idc)), (Some((1, 0)), Some((1, 1))));
+    // Going back to a Mac folder keeps the tab's identity.
+    panes[1].tabs[0].leave_remote(PathBuf::from("/tmp"));
+    assert_eq!(find_tab(&panes, idb), Some((1, 0)));
+}
+
+#[test]
+fn a_new_tab_from_a_server_tab_stays_on_the_server() {
+    let mut tab = Tab::new(PathBuf::from("/var/www"));
+    assert!(tab.another_here().remote.is_none());
+    tab.remote = Some(Remote::Sftp(parse_sftp_url("alex@web").unwrap()));
+    let new = tab.another_here();
+    assert_eq!(new.current_dir, Path::new("/var/www"));
+    assert!(new.remote == tab.remote);
+    assert_ne!(new.id, tab.id);
+}
+
+/// Tests against a real sshd, started here as the current user on a free
+/// 127.0.0.1 port with throwaway keys (~/.ssh is never written), behind a
+/// proxy that can cut the connection after a number of bytes. Run with:
+///   cargo test live_sshd -- --ignored --test-threads=1
+mod live_sshd {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    use std::sync::atomic::AtomicI64;
+
+    /// Bytes still let through, client → server and back; refuse new
+    /// connections once cut, if asked.
+    struct Wire {
+        up: AtomicI64,
+        down: AtomicI64,
+        refuse: AtomicBool,
+        cut: AtomicBool,
+        /// Has it been cut since `cut_after`?
+        hit: AtomicBool,
+    }
+
+    struct Sshd {
+        child: std::process::Child,
+        dir: PathBuf,
+        srv: SftpServer,
+        wire: Arc<Wire>,
+    }
+
+    impl Drop for Sshd {
+        fn drop(&mut self) {
+            ssh::reset();
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+            let _ = Command::new("chmod").arg("-R").arg("u+rwX").arg(&self.dir).status();
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn pump(mut from: TcpStream, mut to: TcpStream, wire: Arc<Wire>, up: bool) {
+        let mut buf = [0u8; 65536];
+        while let Ok(n) = from.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            let left = if up { &wire.up } else { &wire.down };
+            let had = left.fetch_sub(n as i64, Ordering::SeqCst);
+            let pass = had.clamp(0, n as i64) as usize;
+            if pass < n {
+                wire.cut.store(true, Ordering::SeqCst);
+                wire.hit.store(true, Ordering::SeqCst);
+            }
+            if to.write_all(&buf[..pass]).is_err() || pass < n {
+                break;
+            }
+        }
+        let _ = from.shutdown(Shutdown::Both);
+        let _ = to.shutdown(Shutdown::Both);
+    }
+
+    impl Sshd {
+        fn start(name: &str, sftp_args: &str) -> Self {
+            let dir = scratch(name).canonicalize().unwrap();
+            for key in ["host", "user"] {
+                let ok = Command::new("ssh-keygen")
+                    .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                    .arg(dir.join(key))
+                    .status()
+                    .unwrap();
+                assert!(ok.success());
+            }
+            fs::copy(dir.join("user.pub"), dir.join("authorized")).unwrap();
+            let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+            let d = dir.display();
+            fs::write(
+                dir.join("sshd_config"),
+                format!(
+                    "ListenAddress 127.0.0.1:{port}\nHostKey {d}/host\nAuthorizedKeysFile {d}/authorized\nPidFile none\n\
+                     StrictModes no\nUsePAM no\nPasswordAuthentication no\nSubsystem sftp /usr/libexec/sftp-server {sftp_args}\n"
+                ),
+            )
+            .unwrap();
+            fs::write(dir.join("ssh_config"), "Host *\n  StrictHostKeyChecking accept-new\n").unwrap();
+            // SAFETY: these tests run one at a time.
+            unsafe {
+                std::env::set_var("SHUFFLE_SSH_KNOWN_HOSTS", dir.join("known_hosts"));
+                std::env::set_var("SHUFFLE_SSH_CONFIG", dir.join("ssh_config"));
+            }
+            let child = Command::new("/usr/sbin/sshd")
+                .args(["-D", "-e", "-f"])
+                .arg(dir.join("sshd_config"))
+                .stderr(fs::File::create(dir.join("sshd.log")).unwrap())
+                .spawn()
+                .unwrap();
+            let wire = Arc::new(Wire {
+                up: AtomicI64::new(i64::MAX),
+                down: AtomicI64::new(i64::MAX),
+                refuse: AtomicBool::new(false),
+                cut: AtomicBool::new(false),
+                hit: AtomicBool::new(false),
+            });
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let front = proxy.local_addr().unwrap().port();
+            let w = wire.clone();
+            std::thread::spawn(move || {
+                for client in proxy.incoming().flatten() {
+                    let was_cut = w.cut.swap(false, Ordering::SeqCst);
+                    if w.refuse.load(Ordering::SeqCst) && (was_cut || w.up.load(Ordering::SeqCst) <= 0) {
+                        w.up.store(0, Ordering::SeqCst); // stays refused until `heal`
+                        continue;
+                    }
+                    if was_cut {
+                        w.up.store(i64::MAX, Ordering::SeqCst);
+                        w.down.store(i64::MAX, Ordering::SeqCst);
+                    }
+                    let Ok(server) = TcpStream::connect(("127.0.0.1", port)) else { continue };
+                    let (c2, s2, w1, w2) = (client.try_clone().unwrap(), server.try_clone().unwrap(), w.clone(), w.clone());
+                    std::thread::spawn(move || pump(client, server, w1, true));
+                    std::thread::spawn(move || pump(s2, c2, w2, false));
+                }
+            });
+            let mut srv = parse_sftp_url(&format!("{}@127.0.0.1:{front}", std::env::var("USER").unwrap())).unwrap();
+            srv.key = dir.join("user").to_string_lossy().into_owned();
+            fs::create_dir(dir.join("remote")).unwrap();
+            fs::create_dir(dir.join("local")).unwrap();
+            ssh::reset();
+            ssh::ENABLED.store(true, Ordering::Relaxed);
+            let me = Sshd { child, dir, srv, wire };
+            for _ in 0..100 {
+                if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(sftp_home(&me.srv, false).is_ok(), "{}", fs::read_to_string(me.dir.join("sshd.log")).unwrap());
+            assert!(ssh::active(&me.srv, false));
+            me
+        }
+
+        /// Cut the connection after so many more bytes each way. With
+        /// `refuse`, reconnecting fails too until `heal`.
+        fn cut_after(&self, up: i64, down: i64, refuse: bool) {
+            self.wire.cut.store(false, Ordering::SeqCst);
+            self.wire.hit.store(false, Ordering::SeqCst);
+            self.wire.refuse.store(refuse, Ordering::SeqCst);
+            self.wire.up.store(up, Ordering::SeqCst);
+            self.wire.down.store(down, Ordering::SeqCst);
+        }
+
+        /// Everything passes again.
+        fn heal(&self) {
+            self.cut_after(i64::MAX, i64::MAX, false);
+        }
+
+        fn remote(&self, name: &str) -> String {
+            self.dir.join("remote").join(name).to_string_lossy().into_owned()
+        }
+
+        fn local(&self, name: &str) -> PathBuf {
+            self.dir.join("local").join(name)
+        }
+
+        /// Shuffle's temporary files left in `remote` or `local`.
+        fn leftovers(&self) -> Vec<String> {
+            let names = |d: &str| names_in(&self.dir.join(d));
+            names("remote").into_iter().chain(names("local")).filter(|n| n.starts_with(".shuffle-")).collect()
+        }
+    }
+
+    fn noise(len: usize, mut x: u64) -> Vec<u8> {
+        std::iter::repeat_with(|| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .take(len)
+        .collect()
+    }
+
+    fn mode(p: &str) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o7777
+    }
+
+    fn replace(s: &Sshd, local: &Path, dest: &str, prog: &Arc<JobProgress>) -> Result<(), String> {
+        sftp_upload_job(&s.srv, local, dest, true, prog, false)
+    }
+
+    /// The connection is cut at every point of a save over an existing file:
+    /// the old or the new version is always there whole, and the save, retried,
+    /// always lands. With and without the server's atomic replace.
+    #[test]
+    #[ignore]
+    fn a_save_cut_anywhere_never_damages_the_file() {
+        for args in ["", "-P posix-rename"] {
+            let s = Sshd::start("cut", args);
+            let (old, new) = (noise(3000, 7), noise(5000, 99));
+            let (src, dest) = (s.local("f.conf"), s.remote("f.conf"));
+            fs::write(&src, &new).unwrap();
+            for refuse in [false, true] {
+                for down in [false, true] {
+                    let mut cut = 0;
+                    loop {
+                        fs::write(&dest, &old).unwrap();
+                        sftp_home(&s.srv, false).unwrap();
+                        let (a, b) = if down { (i64::MAX, cut) } else { (cut, i64::MAX) };
+                        s.cut_after(a, b, refuse);
+                        let prog = Arc::new(JobProgress::default());
+                        let mut r = replace(&s, &src, &dest, &prog);
+                        let hit = s.wire.hit.load(Ordering::SeqCst);
+                        s.heal();
+                        let at = format!("args={args:?} refuse={refuse} down={down} cut={cut} {r:?}");
+                        if r.is_err() {
+                            assert!(refuse, "{at}");
+                            let whole = |p: PathBuf| fs::read(p).is_ok_and(|d| d == old || d == new);
+                            let kept = whole(PathBuf::from(&dest))
+                                || s.leftovers().iter().any(|n| n.ends_with(".old") && whole(s.remote(n).into()));
+                            assert!(kept, "neither version is whole: {at}");
+                            if cut % 200 == 0 {
+                                // Given up instead of retried: the old one is back.
+                                discard_upload(&s.srv, &prog, false);
+                                assert!(whole(PathBuf::from(&dest)), "{at}");
+                                assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
+                            }
+                            r = replace(&s, &src, &dest, &Arc::new(prog.retry()));
+                        }
+                        assert_eq!(r, Ok(()), "{at}");
+                        assert_eq!(fs::read(&dest).unwrap(), new, "{at}");
+                        assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
+                        if !hit {
+                            break; // the whole save fitted before the cut
+                        }
+                        cut += 100;
+                    }
+                    assert!(cut > 500);
+                }
+            }
+        }
+    }
+
+    /// #88: a retry after a lost connection never keeps bytes of the version
+    /// that was there before, nor of an earlier version of the local file.
+    #[test]
+    #[ignore]
+    fn a_retry_only_continues_its_own_bytes() {
+        let s = Sshd::start("resume", "");
+        let (old, new) = (noise(20 << 20, 3), noise(20 << 20, 5));
+        let (src, dest) = (s.local("big.bin"), s.remote("big.bin"));
+        fs::write(&src, &new).unwrap();
+        fs::write(&dest, &old).unwrap();
+        // The connection is already dead when the save starts.
+        s.cut_after(0, i64::MAX, false);
+        replace(&s, &src, &dest, &Arc::default()).unwrap();
+        assert!(fs::read(&dest).unwrap() == new, "old and new content mixed");
+        // Cut at 12 MiB and refused: the retry continues, not from zero.
+        fs::write(&dest, &old).unwrap();
+        s.cut_after(12 << 20, i64::MAX, true);
+        let prog = Arc::new(JobProgress::default());
+        replace(&s, &src, &dest, &prog).unwrap_err();
+        assert!(fs::read(&dest).unwrap() == old);
+        s.heal();
+        s.cut_after(16 << 20, i64::MAX, true); // too little for all 20 MiB again
+        replace(&s, &src, &dest, &Arc::new(prog.retry())).unwrap();
+        assert!(fs::read(&dest).unwrap() == new);
+        s.heal();
+        // The local file changed between the tries: all of it is sent anew.
+        s.cut_after(12 << 20, i64::MAX, true);
+        let prog = Arc::new(JobProgress::default());
+        replace(&s, &src, &dest, &prog).unwrap_err();
+        s.heal();
+        fs::write(&src, &old).unwrap();
+        replace(&s, &src, &dest, &Arc::new(prog.retry())).unwrap();
+        assert!(fs::read(&dest).unwrap() == old);
+        // Downloads: an unrelated file under the final name isn't "resumed".
+        let back = s.local("back.bin");
+        fs::write(&back, &new[..5 << 20]).unwrap();
+        s.cut_after(i64::MAX, 0, false);
+        sftp_get(&s.srv, &dest, &back, false).unwrap();
+        assert!(fs::read(&back).unwrap() == old);
+        let taken = sftp_get_job(&s.srv, &dest, &back, false, &Arc::default(), false);
+        assert_eq!(taken.unwrap_err(), NAME_TAKEN);
+        fs::remove_file(&back).unwrap();
+        for f in s.leftovers() {
+            let _ = fs::remove_file(s.local(&f));
+        }
+        // Cut half way: nothing under the final name until the retry is done.
+        s.cut_after(i64::MAX, 12 << 20, true);
+        let prog = Arc::new(JobProgress::default());
+        sftp_get_job(&s.srv, &dest, &back, false, &prog, false).unwrap_err();
+        assert!(!back.exists());
+        s.heal();
+        s.cut_after(i64::MAX, 14 << 20, true);
+        sftp_get_job(&s.srv, &dest, &back, false, &Arc::new(prog.retry()), false).unwrap();
+        s.heal();
+        assert!(fs::read(&back).unwrap() == old);
+        // Changed on the server between the tries.
+        s.cut_after(i64::MAX, 12 << 20, true);
+        let prog = Arc::new(JobProgress::default());
+        sftp_get_job(&s.srv, &dest, &back, true, &prog, false).unwrap_err();
+        s.heal();
+        std::thread::sleep(Duration::from_millis(1100)); // SFTP dates have whole seconds
+        fs::write(&dest, &new).unwrap();
+        sftp_get_job(&s.srv, &dest, &back, true, &Arc::new(prog.retry()), false).unwrap();
+        assert!(fs::read(&back).unwrap() == new);
+        assert_eq!(s.leftovers(), Vec::<String>::new());
+    }
+
+    /// #93: what a save keeps (permissions, symlinks), where it falls back to
+    /// writing in place, and what it refuses. Natively and with the commands,
+    /// with and without the server's atomic replace.
+    #[test]
+    #[ignore]
+    fn a_save_keeps_permissions_links_and_read_only_folders() {
+        for args in ["", "-P posix-rename"] {
+            let s = Sshd::start("keep", args);
+            for native in [true, false] {
+                ssh::ENABLED.store(native, Ordering::Relaxed);
+                let at = format!("args={args:?} native={native}");
+                let src = s.local("it's [a] \"file\" $x.conf");
+                fs::write(&src, b"new").unwrap();
+                let save = |dest: &str| replace(&s, &src, dest, &Arc::default());
+                let put = |name: &str, perms: u32| {
+                    let p = s.remote(name);
+                    let _ = fs::remove_file(&p);
+                    fs::write(&p, b"the old one").unwrap();
+                    fs::set_permissions(&p, fs::Permissions::from_mode(perms)).unwrap();
+                    p
+                };
+                for perms in [0o600, 0o640, 0o755, 0o4711] {
+                    let p = put("it's [b] \"file\" $y.conf", perms);
+                    let ino = fs::metadata(&p).unwrap().ino();
+                    save(&p).unwrap();
+                    assert_eq!((fs::read(&p).unwrap(), mode(&p)), (b"new".to_vec(), perms), "{at}");
+                    assert_ne!(fs::metadata(&p).unwrap().ino(), ino, "swapped in, not rewritten: {at}");
+                }
+                // A symlink stays one; its target gets the content.
+                let real = put("real.conf", 0o640);
+                for (name, to) in [("rel", "real.conf"), ("abs", real.as_str()), ("twice", "rel")] {
+                    let link = s.remote(name);
+                    let _ = fs::remove_file(&link);
+                    std::os::unix::fs::symlink(to, &link).unwrap();
+                    fs::write(&real, b"the old one").unwrap();
+                    save(&link).unwrap();
+                    assert!(fs::symlink_metadata(&link).unwrap().is_symlink(), "{at}");
+                    assert_eq!((fs::read(&real).unwrap(), mode(&real)), (b"new".to_vec(), 0o640), "{at}");
+                }
+                // The folder isn't writable, the file is: written in place.
+                let ro = s.dir.join("remote/ro");
+                fs::create_dir_all(&ro).unwrap();
+                fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+                let p = put("ro/f", 0o644);
+                fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).unwrap();
+                save(&p).unwrap();
+                assert_eq!(fs::read(&p).unwrap(), b"new", "{at}");
+                fs::set_permissions(&ro, fs::Permissions::from_mode(0o755)).unwrap();
+                // A read-only file is refused and left alone.
+                let p = put("locked", 0o444);
+                let e = save(&p).unwrap_err();
+                assert!(e.contains("ermission denied"), "{at}: {e}");
+                assert_eq!(fs::read(&p).unwrap(), b"the old one");
+                // A new file; and a job never takes a name that is taken.
+                let fresh = s.remote("fresh");
+                let _ = fs::remove_file(&fresh);
+                let job = || sftp_upload_job(&s.srv, &src, &fresh, false, &Arc::default(), false);
+                job().unwrap();
+                fs::write(&fresh, b"a colleague's").unwrap();
+                assert_eq!(job().unwrap_err(), NAME_TAKEN, "{at}");
+                assert_eq!(fs::read(&fresh).unwrap(), b"a colleague's");
+                // And back down.
+                let back = s.local("back");
+                sftp_get(&s.srv, &real, &back, false).unwrap();
+                assert_eq!(fs::read(&back).unwrap(), b"new");
+                assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
+            }
+        }
+    }
+
+    /// #97: a folder with links and unreadable parts uploads the rest and says
+    /// what it left out.
+    #[test]
+    #[ignore]
+    fn a_folder_upload_skips_and_reports_what_it_cannot_send() {
+        let s = Sshd::start("folder", "");
+        let top = s.local("proj");
+        fs::create_dir_all(top.join("locked")).unwrap();
+        fs::create_dir_all(top.join("sub [1]")).unwrap();
+        fs::write(top.join("sub [1]/a \"b\".txt"), b"a").unwrap();
+        fs::write(top.join("secret"), b"s").unwrap();
+        fs::write(top.join("z.txt"), b"z").unwrap();
+        std::os::unix::fs::symlink("sub [1]/a \"b\".txt", top.join("to-file")).unwrap();
+        std::os::unix::fs::symlink("..", top.join("to-folder")).unwrap();
+        std::os::unix::fs::symlink("nowhere", top.join("broken")).unwrap();
+        for p in ["locked", "secret"] {
+            fs::set_permissions(top.join(p), fs::Permissions::from_mode(0)).unwrap();
+        }
+        for native in [true, false] {
+            ssh::ENABLED.store(native, Ordering::Relaxed);
+            let dest = s.remote(&format!("proj {native}"));
+            let prog = Arc::new(JobProgress::default());
+            sftp_upload_job(&s.srv, &top, &dest, false, &prog, false).unwrap();
+            let d = Path::new(&dest);
+            assert_eq!(names_in(d), ["sub [1]", "z.txt", "to-file"].map(String::from).into_iter().collect());
+            assert_eq!(fs::read(d.join("sub [1]/a \"b\".txt")).unwrap(), b"a");
+            assert_eq!(fs::read(d.join("to-file")).unwrap(), b"a");
+            assert_eq!(prog.done.load(Ordering::Relaxed), 3);
+            let said = skipped_notice(&prog).unwrap();
+            assert!(said.starts_with("4 items not uploaded"), "{said}");
+            for n in ["“broken” (a broken link)", "“to-folder” (a link to a folder)", "“locked” (Permission", "“secret” (Permission"] {
+                assert!(said.contains(n), "{said}");
+            }
+            // The same job again has nothing left to do; another finds the
+            // name taken.
+            sftp_upload_job(&s.srv, &top, &dest, false, &Arc::new(prog.retry()), false).unwrap();
+            let e = sftp_upload_job(&s.srv, &top, &dest, false, &Arc::default(), false).unwrap_err();
+            assert_eq!(e, NAME_TAKEN);
+        }
+    }
+
+    /// #94: renaming, or making a file, never replaces what has the name.
+    #[test]
+    #[ignore]
+    fn a_rename_or_new_file_never_replaces() {
+        for args in ["", "-P posix-rename"] {
+            let s = Sshd::start("rename", args);
+            for native in [true, false] {
+                ssh::ENABLED.store(native, Ordering::Relaxed);
+                let at = format!("args={args:?} native={native}");
+                let (draft, last) = (s.remote("draft [1].txt"), s.remote("final \"2\".txt"));
+                fs::write(&draft, b"draft").unwrap();
+                fs::write(&last, b"a colleague's").unwrap();
+                assert_eq!(sftp_rename(&s.srv, &draft, &last, false).unwrap_err(), NAME_TAKEN, "{at}");
+                assert!(sftp_touch(&s.srv, &last, false).is_err(), "{at}");
+                assert_eq!((fs::read(&draft).unwrap(), fs::read(&last).unwrap()), (b"draft".to_vec(), b"a colleague's".to_vec()));
+                fs::remove_file(&last).unwrap();
+                sftp_rename(&s.srv, &draft, &last, false).unwrap();
+                assert_eq!(fs::read(&last).unwrap(), b"draft", "{at}");
+                fs::remove_file(&last).unwrap();
+                sftp_touch(&s.srv, &last, false).unwrap();
+                assert_eq!(fs::read(&last).unwrap(), b"", "{at}");
+                // Folders too.
+                let (d1, d2) = (s.remote("dir a"), s.remote("dir b"));
+                for d in [&d1, &d2] {
+                    let _ = fs::remove_dir_all(d);
+                    fs::create_dir(d).unwrap();
+                }
+                assert_eq!(sftp_rename(&s.srv, &d1, &d2, false).unwrap_err(), NAME_TAKEN, "{at}");
+                fs::remove_dir(&d2).unwrap();
+                sftp_rename(&s.srv, &d1, &d2, false).unwrap();
+                assert!(Path::new(&d2).is_dir() && !Path::new(&d1).exists(), "{at}");
+                assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
+            }
+        }
+    }
+
+    /// A folder upload cut half way and retried ends up complete.
+    #[test]
+    #[ignore]
+    fn a_folder_upload_survives_lost_connections() {
+        let s = Sshd::start("tree", "");
+        let top = s.local("tree");
+        for i in 0..20 {
+            fs::create_dir_all(top.join(format!("d{i}"))).unwrap();
+            fs::write(top.join(format!("d{i}/f")), noise(700, 40 + i)).unwrap();
+        }
+        for (n, cut) in (0..24_000).step_by(1500).enumerate() {
+            let dest = s.remote(&format!("t{n}"));
+            sftp_home(&s.srv, false).unwrap();
+            let refuse = n % 2 == 0;
+            s.cut_after(cut, i64::MAX, refuse);
+            let prog = Arc::new(JobProgress::default());
+            let r = sftp_upload_job(&s.srv, &top, &dest, false, &prog, false);
+            s.heal();
+            if r.is_err() {
+                assert!(refuse, "{r:?}");
+                sftp_upload_job(&s.srv, &top, &dest, false, &Arc::new(prog.retry()), false).unwrap();
+            }
+            for i in 0..20 {
+                let f = Path::new(&dest).join(format!("d{i}/f"));
+                assert!(fs::read(f).unwrap() == noise(700, 40 + i), "cut={cut}");
+            }
+        }
+    }
+
+    /// A cancelled upload or download leaves nothing behind, and the file it
+    /// would have replaced untouched.
+    #[test]
+    #[ignore]
+    fn cancelling_a_transfer_cleans_up() {
+        let s = Sshd::start("cancel", "");
+        let data = noise(40 << 20, 11);
+        let (src, dest) = (s.local("big"), s.remote("big"));
+        fs::write(&src, &data).unwrap();
+        fs::write(&dest, b"old").unwrap();
+        let cancel_midway = |prog: &Arc<JobProgress>| {
+            let p = prog.clone();
+            std::thread::spawn(move || {
+                while p.done.load(Ordering::Relaxed) < 4 << 20 {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                p.cancel.store(true, Ordering::Relaxed);
+            })
+        };
+        let prog = Arc::new(JobProgress::default());
+        let t = cancel_midway(&prog);
+        assert_eq!(replace(&s, &src, &dest, &prog).unwrap_err(), "cancelled");
+        t.join().unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"old");
+        fs::write(&dest, &data).unwrap();
+        let prog = Arc::new(JobProgress::default());
+        let t = cancel_midway(&prog);
+        let back = s.local("back");
+        assert_eq!(sftp_get_job(&s.srv, &dest, &back, false, &prog, false).unwrap_err(), "cancelled");
+        t.join().unwrap();
+        assert!(!back.exists());
+        assert_eq!(s.leftovers(), Vec::<String>::new());
+    }
+}
+
+#[test]
+fn plan_upload_leaves_out_and_notes_what_it_cannot_send() {
+    let d = scratch("plan-upload");
+    let top = d.join("top");
+    fs::create_dir_all(top.join("sub")).unwrap();
+    fs::write(top.join("sub/f"), b"12345").unwrap();
+    std::os::unix::fs::symlink("sub/f", top.join("file-link")).unwrap();
+    std::os::unix::fs::symlink("sub", top.join("dir-link")).unwrap();
+    std::os::unix::fs::symlink("gone", top.join("broken")).unwrap();
+    let mut skipped = Vec::new();
+    let plan = plan_upload(&top, "/srv/top", &mut skipped).unwrap();
+    let got: Vec<(&str, Option<u64>)> = plan.iter().map(|p| (p.1.as_str(), p.2)).collect();
+    assert_eq!(got, [("/srv/top", None), ("/srv/top/file-link", Some(5)), ("/srv/top/sub", None), ("/srv/top/sub/f", Some(5))]);
+    assert_eq!(skipped, ["“broken” (a broken link)", "“dir-link” (a link to a folder)"]);
+    // Asked for by itself, a link to a folder is followed; nothing at all is an error.
+    let plan = plan_upload(&top.join("dir-link"), "/srv/x", &mut skipped).unwrap();
+    assert_eq!(plan.len(), 2);
+    assert!(plan_upload(&top.join("broken"), "/srv/x", &mut skipped).is_err());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn an_edited_server_file_is_sent_however_late_or_however_it_is_saved() {
+    let d = scratch("remote-edit");
+    fs::create_dir_all(d.join("ab12")).unwrap();
+    let local = d.join("ab12/site.conf");
+    let write = |text: &str, secs_ago: u64| {
+        fs::write(&local, text).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(secs_ago);
+        fs::File::options().write(true).open(&local).unwrap().set_modified(t).unwrap();
+        file_mtime(&local)
+    };
+    let got = write("v1", 200_000); // downloaded more than two days ago
+    mark_synced(&local, got);
+    let mut e = RemoteEdit {
+        server: SftpServer::default(),
+        remote: "/etc/site.conf".into(),
+        local: local.clone(),
+        synced: got,
+        opening: false,
+        uploading: false,
+        retry_at: None,
+        prog: Arc::default(),
+    };
+    assert!(!e.due(got) && !has_unsent_edits(&local));
+    // An editor replacing the file: gone for a moment, then back changed.
+    fs::remove_file(&local).unwrap();
+    assert!(!e.due(file_mtime(&local)) && !has_unsent_edits(&local));
+    let saved = write("v2", 5);
+    assert!(e.due(saved));
+    // Not sent yet: another run of the app must not download over it.
+    assert!(has_unsent_edits(&local));
+    e.uploading = true;
+    assert!(!e.due(saved));
+    e.uploading = false;
+    (e.synced, e.retry_at) = (saved, None);
+    mark_synced(&local, saved);
+    assert!(!e.due(saved) && !has_unsent_edits(&local));
+    // A save still in progress waits; so does a copy being downloaded.
+    assert!(!e.due(write("v3", 0)));
+    let saved = write("v3", 5);
+    e.opening = true;
+    assert!(!e.due(saved));
+    let _ = fs::remove_dir_all(&d);
 }
