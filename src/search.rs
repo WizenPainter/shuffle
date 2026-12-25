@@ -1438,7 +1438,7 @@ pub(crate) const SEARCH_NOT_A_FOLDER: &str = "Search results aren't a folder: pa
 pub(crate) fn search_all(q: &str, index: Option<&FileIndex>, frecency: &Frecency, home: &Path) -> Vec<(PathBuf, bool)> {
     let fq = FilterQuery::parse(q);
     if fq.content.is_some() || fq.has_local_filters() {
-        return palette_operator_search(&fq, index, home)
+        return palette_operator_search(&fq, index, home, RESULTS_CAP, &|| true)
             .into_iter()
             .filter_map(|item| match item.action {
                 Action::Open(path, is_dir) => Some((path, is_dir)),
@@ -1455,15 +1455,18 @@ pub(crate) fn search_all(q: &str, index: Option<&FileIndex>, frecency: &Frecency
 
 /// Operator-driven global search for the command palette: content:/kind:/ext:/
 /// size:/date: over the home index (or Spotlight for content), returning up to
-/// 40 palette items. Runs off the UI thread.
+/// `cap` palette items. Runs off the UI thread.
 ///
 /// Staged to keep metadata I/O bounded: cheap predicates (kind/ext + name)
-/// narrow the candidate set first; only the surviving top slice is `stat`ed for
-/// size/date, so a `kind:pdf` over a 100k-entry index never stats everything.
+/// narrow the candidate set first. A size:/date: filter then checks the rest in
+/// ranked order, a batch at a time, until `cap` match — a rare size can mean
+/// checking them all, so it gives up once `live` says the query has changed.
 pub(crate) fn palette_operator_search(
     fq: &FilterQuery,
     index: Option<&FileIndex>,
     home: &Path,
+    cap: usize,
+    live: &(dyn Fn() -> bool + Sync),
 ) -> Vec<PaletteItem> {
     // 1. Raw candidates: Spotlight content hits, else the whole name index.
     let mut cands: Vec<(String, PathBuf, bool)> = Vec::new();
@@ -1510,36 +1513,43 @@ pub(crate) fn palette_operator_search(
         scored.push((score, name, path, is_dir));
     }
 
-    // 3. Rank, then cap before the (potentially) stat-heavy stage.
+    // 3. Rank.
     if has_text {
         scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.len().cmp(&b.1.len())));
     } else {
-        scored.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        scored.sort_by_cached_key(|e| e.1.to_lowercase());
     }
-    scored.truncate(400);
 
-    // 4. Apply size/date (needs metadata) only to the survivors.
+    // 4. Apply size/date, which needs each file's metadata, best match first.
     let need_meta = fq.size.is_some() || fq.after.is_some() || fq.before.is_some();
     let mut out = Vec::new();
-    for (_, name, path, is_dir) in scored {
-        if need_meta {
-            let md = fs::metadata(&path).ok();
-            let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
-            let mtime = md.as_ref().and_then(|m| m.modified().ok());
-            if !fq.matches_entry(&name, is_dir, size, mtime) {
-                continue;
-            }
-        }
-        out.push(PaletteItem {
-            title: name,
-            subtitle: display_path(&path),
-            action: Action::Open(path, is_dir),
-            is_dir,
-            title_hl: Vec::new(),
-            subtitle_hl: Vec::new(),
-        });
-        if out.len() >= 40 {
+    for batch in scored.chunks(2048) {
+        if !live() {
             break;
+        }
+        let keep: Vec<bool> = batch
+            .par_iter()
+            .map(|(_, name, path, is_dir)| {
+                if !need_meta {
+                    return true;
+                }
+                let md = fs::metadata(path).ok();
+                let size = md.as_ref().map(|m| m.len()).unwrap_or(0);
+                fq.matches_entry(name, *is_dir, size, md.as_ref().and_then(|m| m.modified().ok()))
+            })
+            .collect();
+        for ((_, name, path, is_dir), _) in batch.iter().zip(keep).filter(|(_, keep)| *keep) {
+            out.push(PaletteItem {
+                title: name.clone(),
+                subtitle: display_path(path),
+                action: Action::Open(path.clone(), *is_dir),
+                is_dir: *is_dir,
+                title_hl: Vec::new(),
+                subtitle_hl: Vec::new(),
+            });
+            if out.len() >= cap {
+                return out;
+            }
         }
     }
     out

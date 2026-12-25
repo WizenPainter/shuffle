@@ -146,11 +146,22 @@ pub(crate) fn build_preview_content(path: &Path, dark: bool) -> PreviewContent {
     ql_thumbnail(path, PREVIEW_IMAGE_PX).map(PreviewContent::Image).unwrap_or(PreviewContent::Nothing)
 }
 
+/// Whether reading `path` returns at once: a regular file whose bytes are on
+/// this Mac. Opening a FIFO waits for a writer that may never come, and reading
+/// an online-only cloud file makes macOS download it.
+fn readable_now(path: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    fs::metadata(path).is_ok_and(|m| m.is_file() && m.st_flags() & SF_DATALESS == 0)
+}
+
 /// Read up to `PREVIEW_TEXT_MAX` bytes as text, or `None` if the file looks
 /// binary. Decodes UTF-8 (lossy) and UTF-16 with a byte-order mark. Returns
 /// the text and whether it was truncated.
 pub(crate) fn read_text_prefix(path: &Path) -> Option<(String, bool)> {
     use std::io::Read;
+    if !readable_now(path) {
+        return None;
+    }
     let mut f = fs::File::open(path).ok()?;
     let mut buf = Vec::with_capacity(64 * 1024);
     f.by_ref().take(PREVIEW_TEXT_MAX as u64 + 1).read_to_end(&mut buf).ok()?;
@@ -403,17 +414,16 @@ fn folder_listing(path: &Path) -> PreviewContent {
     PreviewContent::Listing { total, items, archive: false }
 }
 
-/// Entries of a zip / tar archive via the system `zipinfo` / `tar` (fast,
-/// no extraction). `None` when `name` isn't an archive we can list.
+/// Entries of a zip / tar archive via the system `tar`, which reads both
+/// (fast, no extraction; unlike `zipinfo` it takes the path literally, not as
+/// a pattern). `None` when `name` isn't an archive we can list.
 fn archive_listing(path: &Path, name: &str) -> Option<PreviewContent> {
-    let tar = [".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz"];
-    let out = if name.ends_with(".zip") {
-        Command::new("zipinfo").arg("-1").arg(path).output().ok()?
-    } else if tar.iter().any(|s| name.ends_with(s)) {
-        Command::new("tar").arg("-tf").arg(path).output().ok()?
-    } else {
+    let known = [".zip", ".tar", ".tar.gz", ".tgz", ".tar.bz2", ".tbz", ".tbz2", ".tar.xz", ".txz"];
+    if !known.iter().any(|s| name.ends_with(s)) || !readable_now(path) {
         return None;
-    };
+    }
+    // Without a UTF-8 locale (apps get none) tar prints accents as escapes.
+    let out = Command::new("tar").env("LC_ALL", "en_US.UTF-8").arg("-tf").arg(path).output().ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     let all: Vec<&str> = text.lines().filter(|l| !l.is_empty() && !l.starts_with("__MACOSX/")).collect();
     let total = all.len();

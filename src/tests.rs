@@ -2206,3 +2206,140 @@ fn settings_search_ranks_and_filters() {
     assert!(titles(first).iter().any(|t| t == first));
     assert!(search_settings("a").len() <= 8);
 }
+
+#[test]
+fn tab_completion_keeps_file_names_plain_names() {
+    let d = scratch("term-complete");
+    for n in ["Old Documents", "Documents", "$(touch pwned)", "it's; rm x"] {
+        fs::create_dir(d.join(n)).unwrap();
+    }
+    fs::write(d.join("-rf"), "").unwrap();
+    fs::write(d.join("bad\nname"), "").unwrap();
+    let done = |s: &str| complete_command(s, &d).and_then(|c| c.input);
+    assert_eq!(done("rm -r Old").unwrap(), "rm -r Old\\ Documents/");
+    // Completing again goes on inside the folder, not from "Documents/".
+    fs::write(d.join("Old Documents/a b.txt"), "").unwrap();
+    assert_eq!(done("rm -r Old\\ Documents/").unwrap(), "rm -r Old\\ Documents/a\\ b.txt");
+    assert_eq!(done("cat \"Old Doc").unwrap(), "cat Old\\ Documents/");
+    assert_eq!(done("rm \\$").unwrap(), "rm \\$\\(touch\\ pwned\\)/");
+    assert_eq!(done("rm it").unwrap(), "rm it\\'s\\;\\ rm\\ x/");
+    // A name isn't an option, and one that can't be escaped isn't offered.
+    assert_eq!(done("rm -r").unwrap(), "rm ./-rf");
+    assert_eq!(done("cat bad"), None);
+    assert_eq!(done("ls $HOME/D"), None);
+    // The shell sees exactly the file's name.
+    for n in ["Old Documents", "$(touch pwned)", "it's; rm x", "a\\b\"c`d`*?[x]~#!{}=^&|<>é"] {
+        let out = Command::new("sh").arg("-lc").arg(format!("printf %s {}", shell_escape(n))).current_dir(&d).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), n);
+    }
+    assert!(!d.join("pwned").exists());
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn terminal_cd_reads_escaped_quoted_and_plain_names() {
+    let d = scratch("term-cd");
+    fs::create_dir(d.join("Old Documents")).unwrap();
+    let want = d.join("Old Documents");
+    for arg in ["Old Documents", "Old\\ Documents/", "'Old Documents'", "\"Old Documents\""] {
+        let got = term_cd_target(&d, arg);
+        assert!(got.is_dir() && got.components().eq(want.components()), "{arg}: {got:?}");
+    }
+    assert_eq!(term_cd_target(&d, "~"), home_dir());
+    assert_eq!(term_cd_target(&want, ".."), d);
+    assert_eq!(trim_command("  rm a  "), "rm a");
+    assert_eq!(trim_command("rm a\\ "), "rm a\\ ");
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn a_second_file_keeps_its_extension() {
+    let d = scratch("unique-file");
+    assert_eq!(unique_file(&d, "foo.zip"), d.join("foo.zip"));
+    fs::write(d.join("foo.zip"), "").unwrap();
+    assert_eq!(unique_file(&d, "foo.zip"), d.join("foo 2.zip"));
+    std::os::unix::fs::symlink("/no/such/target", d.join("foo 2.zip")).unwrap();
+    assert_eq!(unique_file(&d, "foo.zip"), d.join("foo 3.zip"));
+    fs::create_dir(d.join("v1.2")).unwrap();
+    assert_eq!(unique_child(&d, "v1.2"), d.join("v1.2 2"));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn paste_moves_only_the_items_that_were_cut() {
+    let (a, b) = (PathBuf::from("/a"), PathBuf::from("/b"));
+    assert!(is_cut_paste(Some(&[a.clone(), b.clone()]), &[b.clone(), a.clone()]));
+    assert!(!is_cut_paste(Some(&[a.clone()]), &[a.clone(), b.clone()]));
+    assert!(!is_cut_paste(None, &[a]));
+}
+
+#[test]
+fn archive_preview_reads_the_named_file_not_a_pattern() {
+    let d = scratch("zip-brackets");
+    for (zip, file) in [("report[1].zip", "réal.txt"), ("report1.zip", "other.txt")] {
+        fs::write(d.join(file), "x").unwrap();
+        assert!(Command::new("zip").current_dir(&d).args(["-q", zip, file]).status().unwrap().success());
+    }
+    match build_preview_content(&d.join("report[1].zip"), false) {
+        PreviewContent::Listing { items, archive: true, .. } => {
+            assert_eq!(items.len(), 1);
+            assert!(items[0].0.ends_with("al.txt") && !items[0].0.contains('\\'), "{:?}", items[0]);
+        }
+        _ => panic!("expected archive listing"),
+    }
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn text_preview_skips_a_fifo_instead_of_waiting() {
+    let d = scratch("fifo");
+    let p = d.join("a.txt");
+    assert!(Command::new("mkfifo").arg(&p).status().unwrap().success());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let q = p.clone();
+    std::thread::spawn(move || tx.send(read_text_prefix(&q).is_none()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(5)), Ok(true));
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn an_unreadable_folder_says_why() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("unreadable");
+    assert_eq!(unreadable_reason(&d), None);
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = unreadable_reason(&d);
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(denied.unwrap(), "You don\u{2019}t have permission to see what\u{2019}s in this folder.");
+    assert!(unreadable_reason(&d.join("gone")).unwrap().starts_with("This folder can\u{2019}t be found"));
+    let on_disk = Path::new("/Volumes/No Such Disk 7f3a/Photos");
+    assert_eq!(disconnected_volume(on_disk).as_deref(), Some("No Such Disk 7f3a"));
+    assert_eq!(unreadable_reason(on_disk).unwrap(), "The disk \u{201c}No Such Disk 7f3a\u{201d} isn\u{2019}t connected.");
+    assert_eq!(disconnected_volume(&d), None);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn quitting_names_the_work_it_would_cut_off() {
+    assert_eq!(unfinished_work_text(&[], &[]), None);
+    assert!(unfinished_work_text(&["Copying 3 items to USB"], &[]).unwrap().contains("Copying 3 items to USB."));
+    let both = unfinished_work_text(&["Copying a", "Moving b"], &["conf.yml".to_string()]).unwrap();
+    assert!(both.contains("and 1 more") && both.contains("conf.yml"));
+}
+
+#[test]
+fn size_search_looks_past_the_first_names() {
+    let d = scratch("size-search");
+    let names: Vec<String> = (0..3000).map(|i| format!("a{i:04}.bin")).chain(["z-big.bin".to_string()]).collect();
+    for n in &names {
+        fs::write(d.join(n), if n.starts_with('z') { vec![0u8; 5000] } else { Vec::new() }).unwrap();
+    }
+    let paths: Vec<String> = names.iter().map(|n| d.join(n).to_string_lossy().into_owned()).collect();
+    let index = test_index(&paths.iter().map(|p| (p.as_str(), false)).collect::<Vec<_>>());
+    let fq = FilterQuery::parse("size:>4kb");
+    let found = palette_operator_search(&fq, Some(&index), &d, 40, &|| true);
+    assert_eq!(found.iter().map(|i| i.title.as_str()).collect::<Vec<_>>(), ["z-big.bin"]);
+    // An outdated query stops early.
+    assert!(palette_operator_search(&fq, Some(&index), &d, 40, &|| false).is_empty());
+    fs::remove_dir_all(d).unwrap();
+}

@@ -281,10 +281,12 @@ pub(crate) fn column_entries(dir: &Path, cx: &Context<Shuffle>) -> Vec<Entry> {
     });
     if stale && COL_PENDING.with(|p| p.borrow_mut().insert(dir.to_path_buf())) {
         let dir = dir.to_path_buf();
+        let detailed = hit.as_ref().is_some_and(|v| v.iter().any(|e| e.loaded));
         cx.spawn(async move |this, cx| {
             let d = dir.clone();
-            // Columns only show name + icon, so the cheap (no-stat) read is enough.
-            let v = cx.background_spawn(async move { read_entries_fast(&d) }).await;
+            // Columns only show name + icon, so the cheap (no-stat) read is
+            // enough, unless a filter asked for sizes and dates.
+            let v = cx.background_spawn(async move { if detailed { read_entries(&d) } else { read_entries_fast(&d) } }).await;
             COL_PENDING.with(|p| p.borrow_mut().remove(&dir));
             let opened = dir.clone();
             let stale = COL_REDIRTY.with(|r| r.borrow_mut().remove(&dir));
@@ -297,6 +299,25 @@ pub(crate) fn column_entries(dir: &Path, cx: &Context<Shuffle>) -> Vec<Entry> {
         .detach();
     }
     hit.unwrap_or_default()
+}
+
+/// The cached listing of a column's folder (empty until it has been shown).
+pub(crate) fn cached_column(dir: &Path) -> Vec<Entry> {
+    COL_ENTRIES.with(|c| c.borrow().get(dir).map(|(v, _)| v.clone()).unwrap_or_default())
+}
+
+/// Fill in the sizes and dates of a column's cached listing, in the background.
+pub(crate) fn load_column_details(dir: PathBuf, cx: &Context<Shuffle>) {
+    if cached_column(&dir).iter().all(|e| e.loaded) {
+        return;
+    }
+    cx.spawn(async move |this, cx| {
+        let d = dir.clone();
+        let v = cx.background_spawn(async move { read_entries(&d) }).await;
+        store_column_listing(dir, v, false);
+        let _ = this.update(cx, |_, cx| cx.notify());
+    })
+    .detach();
 }
 
 fn store_column_listing(dir: PathBuf, v: Vec<Entry>, stale: bool) {

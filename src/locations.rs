@@ -535,8 +535,11 @@ fn nobrowse_mounts() -> HashSet<PathBuf> {
 /// providers + mounted volumes). These are dynamic, so their icons are keyed by
 /// the path string and (re)built by [`ensure_dynamic_sidebar_icons`].
 fn dynamic_sidebar_paths() -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = cloud_locations().into_iter().map(|(_, p)| p).collect();
-    v.extend(mounted_volumes().into_iter().map(|(_, p)| p));
+    // From the sidebar's background scan: looking at the volumes here would make
+    // the main thread wait for a network share that stopped answering.
+    let found = sidebar_locations();
+    let mut v: Vec<PathBuf> =
+        found.cloud.into_iter().chain(found.devices).chain(found.shares).map(|(_, p)| p).collect();
     // The standard Favorites have their icons from `ensure_sidebar_icons`.
     v.extend(sidebar_favorites().into_iter().filter(|f| f.icon_key() == f.id).map(|f| f.path));
     v

@@ -52,7 +52,9 @@ use folder_access::*;
 mod finder_favorites;
 use finder_favorites::*;
 mod storage;
+mod terminal;
 use storage::*;
+use terminal::*;
 mod cloud;
 use cloud::*;
 mod icons;
@@ -905,6 +907,9 @@ struct Tab {
     /// The directory's signature as of the last load; the watcher reloads the
     /// tab when the folder changes underneath us (new download, deletion, …).
     dir_sig: Option<DirSig>,
+    /// Why the folder's contents can't be shown (no access, disk gone), when
+    /// they can't: an empty list alone would read as an empty folder.
+    list_error: Option<String>,
     /// Same, for the deeper Column-view folders (`col_chain`), so a column
     /// showing e.g. Downloads picks up new files too.
     col_sigs: HashMap<PathBuf, DirSig>,
@@ -960,6 +965,7 @@ impl Tab {
             last_scroll: Instant::now(),
             scroll_epoch: 0,
             dir_sig: None,
+            list_error: None,
             col_sigs: HashMap::new(),
             remote: None,
             search: None,
@@ -974,6 +980,11 @@ impl Tab {
 
     /// Whether `path` is a folder: from the listing in a phone or server tab
     /// (the Mac can't stat remote paths), from the disk otherwise.
+    /// The Column-view column the keyboard is in (0 = the tab's folder).
+    fn active_column(&self) -> usize {
+        self.col_active.min(self.col_chain.len())
+    }
+
     fn is_folder(&self, path: &Path) -> bool {
         if self.remote.is_none() {
             return path.is_dir();
@@ -1278,6 +1289,12 @@ struct Shuffle {
     /// The palette's ⌘K actions panel: selected action index (None = closed).
     palette_actions: Option<usize>,
     search_gen: u64,
+    /// `search_gen`, readable by a running search so an outdated one can stop.
+    search_live: Arc<AtomicU64>,
+    /// Results for the palette's current query are still on their way.
+    palette_waiting: bool,
+    /// Enter was pressed before they landed (`true` = ⌘↩).
+    palette_enter: Option<bool>,
     palette_scroll: ScrollHandle,
     /// In-memory fuzzy index of ~/ (None until the background build finishes).
     index: Option<Arc<FileIndex>>,
@@ -1632,7 +1649,7 @@ impl Shuffle {
                                 return None;
                             }
                             let chain = if t.view == ViewMode::Columns { t.col_chain.clone() } else { Vec::new() };
-                            Some((t.current_dir.clone(), chain))
+                            Some((t.current_dir.clone(), chain, t.list_error.is_some()))
                         })
                         .collect::<Vec<_>>()
                 }) {
@@ -1648,13 +1665,19 @@ impl Shuffle {
                         let sig = |d: &PathBuf| if cov.contains(d) { None } else { dir_sig(d) };
                         sampled
                             .iter()
-                            .map(|d| d.as_ref().map(|(root, chain)| (sig(root), chain.iter().map(sig).collect::<Vec<_>>())))
+                            .map(|d| {
+                                d.as_ref().map(|(root, chain, broken)| {
+                                    // A missing folder can't be watched: keep looking for it.
+                                    let root_sig = if *broken { dir_sig(root) } else { sig(root) };
+                                    (root_sig, chain.iter().map(sig).collect::<Vec<_>>())
+                                })
+                            })
                             .collect::<Vec<_>>()
                     })
                     .await;
                 let alive = this.update(cx, |this, cx| {
                     for (pane, (d, sig)) in dirs.into_iter().zip(sigs).enumerate() {
-                        let (Some((dir, chain)), Some((root_sig, chain_sigs))) = (d, sig) else {
+                        let (Some((dir, chain, _)), Some((root_sig, chain_sigs))) = (d, sig) else {
                             continue;
                         };
                         // Skip if the pane went away or navigated meanwhile, or
@@ -1667,7 +1690,15 @@ impl Shuffle {
                                 forget_column_listing(&dir);
                                 this.reload_pane(pane, cx);
                             }
-                            (None, Some(now)) => this.tab_mut(pane).dir_sig = Some(now),
+                            (None, Some(now)) => {
+                                this.tab_mut(pane).dir_sig = Some(now);
+                                // A folder that wasn't there is back (its disk
+                                // was connected): list it.
+                                if this.tab(pane).list_error.is_some() {
+                                    forget_column_listing(&dir);
+                                    this.reload_pane(pane, cx);
+                                }
+                            }
                             _ => {}
                         }
                         // Column view: re-list any deeper column that changed.
@@ -1769,7 +1800,7 @@ impl Shuffle {
             split_epoch: 0,
             collapse_anim: None,
             fade_ticker: false,
-            recents: read_path_list("recents.txt"),
+            recents: read_path_list("recents.txt").into_iter().filter(|p| p.exists()).collect(),
             saved_searches: load_saved_searches(),
             bookmarks: read_path_list("bookmarks.txt"),
             groups: load_groups(),
@@ -1790,6 +1821,9 @@ impl Shuffle {
             selected: 0,
             palette_actions: None,
             search_gen: 0,
+            search_live: Arc::default(),
+            palette_waiting: false,
+            palette_enter: None,
             palette_scroll: ScrollHandle::new(),
             index: None,
             index_building: false,
@@ -2104,6 +2138,9 @@ impl Shuffle {
             tab.load_gen = gen;
             tab.loading = true;
             tab.reload_queued = false;
+            if !same_dir {
+                tab.list_error = None;
+            }
         }
 
         let slot: Arc<(Mutex<Option<Listing>>, Condvar)> = Arc::default();
@@ -2158,14 +2195,19 @@ impl Shuffle {
             }
             // Fill full metadata in the background, then swap it in if still current.
             let d = dir.clone();
-            let full = cx
-                .background_spawn(async move { if flat { read_entries_flat(&d, FLAT_CAP).0 } else { read_entries(&d) } })
+            let (full, problem) = cx
+                .background_spawn(async move {
+                    let full = if flat { read_entries_flat(&d, FLAT_CAP).0 } else { read_entries(&d) };
+                    let problem = if full.is_empty() { unreadable_reason(&d) } else { None };
+                    (full, problem)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if !this.load_is_current(pane, gen, &dir) {
                     return;
                 }
                 this.apply_listing(pane, full, true, cx);
+                this.tab_mut(pane).list_error = problem;
                 this.tab_mut(pane).loading = false;
                 if std::mem::take(&mut this.tab_mut(pane).reload_queued) {
                     this.reload_pane(pane, cx);
@@ -3003,6 +3045,31 @@ impl Shuffle {
         (id, prog)
     }
 
+    /// Whether a copy, move, delete or transfer is running (a failed one
+    /// waiting for Retry isn't).
+    fn has_running_jobs(&self) -> bool {
+        self.jobs.iter().any(|j| j.error.is_none())
+    }
+
+    fn cancel_all_jobs(&self) {
+        for j in &self.jobs {
+            j.prog.cancel.store(true, Ordering::Relaxed);
+            j.prog.paused.store(false, Ordering::Relaxed);
+        }
+    }
+
+    /// What quitting now would cut off, in words; `None` when nothing.
+    fn unfinished_work(&self) -> Option<String> {
+        let running: Vec<&str> = self.jobs.iter().filter(|j| j.error.is_none()).map(|j| j.label.as_str()).collect();
+        let unsent: Vec<String> = self
+            .remote_edits
+            .iter()
+            .filter(|e| e.uploading || file_mtime(&e.local).is_some_and(|m| Some(m) != e.synced))
+            .map(|e| path_label(&e.local))
+            .collect();
+        unfinished_work_text(&running, &unsent)
+    }
+
     /// Redraw the progress panel while any job is running (failed jobs
     /// waiting for Retry don't need it).
     fn start_job_ticker(&mut self, cx: &mut Context<Self>) {
@@ -3348,7 +3415,7 @@ impl Shuffle {
     }
 
     /// Reopen the tabs and split from the last run. Folders that no longer
-    /// exist are dropped; returns false (leaving the default single tab) if
+    /// exist are dropped, but not ones on a disk that isn't connected now; returns false (leaving the default single tab) if
     /// nothing usable was saved.
     fn restore_session(&mut self) -> bool {
         let Some(text) = config_file("session.txt").and_then(|p| fs::read_to_string(p).ok()) else {
@@ -3379,7 +3446,7 @@ impl Shuffle {
                 ["tab", view, sort, asc, path] => {
                     let dir = PathBuf::from(path);
                     let Some(p) = panes.last_mut() else { continue };
-                    if !dir.is_dir() {
+                    if !dir.is_dir() && disconnected_volume(&dir).is_none() {
                         continue;
                     }
                     let mut t = Tab::new(dir);
@@ -4627,7 +4694,8 @@ impl Shuffle {
     /// Duplicate a file/folder as "name copy" (Finder-style), recursively.
     fn duplicate_entry(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(parent) = path.parent() else { return };
-        let dest = unique_child(parent, &copy_base_name(&path));
+        let name = copy_base_name(&path);
+        let dest = if path.is_dir() { unique_child(parent, &name) } else { unique_file(parent, &name) };
         let _ = pane;
         let label = format!("Duplicating {}", path_label(&path));
         let job = TransferJob::uniform(vec![(path, dest)], ConflictPolicy::KeepBoth);
@@ -4675,7 +4743,9 @@ impl Shuffle {
             let (Some(parent), Some(name)) = (t.parent(), t.file_name()) else { continue };
             let name = name.to_string_lossy();
             let link = match &dest {
-                Some(d) if d.as_path() != parent => unique_child(d, &name),
+                Some(d) if d.as_path() != parent => {
+                    if t.is_dir() { unique_child(d, &name) } else { unique_file(d, &name) }
+                }
                 _ => unique_child(parent, &format!("{name} symlink")),
             };
             match std::os::unix::fs::symlink(t, &link) {
@@ -4700,7 +4770,7 @@ impl Shuffle {
     fn compress_entry(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         let Some(parent) = path.parent() else { return };
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let dest = unique_child(parent, &format!("{stem}.zip"));
+        let dest = unique_file(parent, &format!("{stem}.zip"));
         cx.spawn(async move |this, cx| {
             let src = path.clone();
             let ok = cx
@@ -4833,7 +4903,7 @@ impl Shuffle {
     fn convert_image(&mut self, pane: usize, path: PathBuf, fmt: &str, ext: &str, cx: &mut Context<Self>) {
         if let Some(parent) = path.parent() {
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-            let dest = unique_child(parent, &format!("{stem}.{ext}"));
+            let dest = unique_file(parent, &format!("{stem}.{ext}"));
             let _ = Command::new("sips")
                 .args(["-s", "format", fmt])
                 .arg(&path)
@@ -4852,7 +4922,7 @@ impl Shuffle {
         let Some(tool) = removebg_path() else { return };
         let Some(parent) = path.parent() else { return };
         let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let dest = unique_child(parent, &format!("{stem} (no background).png"));
+        let dest = unique_file(parent, &format!("{stem} (no background).png"));
         cx.spawn(async move |this, cx| {
             let ok = cx
                 .background_spawn(async move {
@@ -4865,7 +4935,12 @@ impl Shuffle {
                 })
                 .await;
             if ok {
-                let _ = this.update(cx, |this, cx| this.refresh_pane(pane, cx));
+                let _ = this.update(cx, |this, cx| {
+                    // The pane may have been closed meanwhile.
+                    if pane < this.panes.len() {
+                        this.refresh_pane(pane, cx);
+                    }
+                });
             }
         })
         .detach();
@@ -4997,7 +5072,7 @@ impl Shuffle {
                     });
                 }
                 // Re-read the folder so freshly-materialized files lose the badge.
-                if this.tab(pane).current_dir == dir {
+                if pane < this.panes.len() && this.tab(pane).current_dir == dir {
                     this.refresh_pane(pane, cx);
                 } else {
                     cx.notify();
@@ -5098,7 +5173,9 @@ impl Shuffle {
                 let timed_out = started.elapsed() >= CAP;
                 let _ = this.update(cx, |this, cx| {
                     if settled || idle || timed_out {
-                        this.refresh_pane(pane, cx);
+                        if pane < this.panes.len() {
+                            this.refresh_pane(pane, cx);
+                        }
                         let msg = if timed_out && (busy > 0 || !settled) {
                             format!("{name} is still syncing in the background — folder reloaded with what's arrived so far.")
                         } else if changes == 0 {
@@ -5208,7 +5285,7 @@ impl Shuffle {
                 if let Some(e) = err.filter(|e| !e.is_empty()) {
                     this.remote_error = Some(e);
                 }
-                if this.tab(pane).current_dir == dir {
+                if pane < this.panes.len() && this.tab(pane).current_dir == dir {
                     this.refresh_pane(pane, cx);
                 } else {
                     cx.notify();
@@ -5974,7 +6051,19 @@ impl Shuffle {
         if srcs.is_empty() {
             return;
         }
-        self.copy_items(dir, srcs, cx);
+        self.paste_mac_items(dir, srcs, false, cx);
+    }
+
+    /// Paste Mac files into the Mac folder `dest`. After ⌘X (the same items
+    /// still on the pasteboard), or with `force_move` (⌥⌘V), they move;
+    /// otherwise they're copied.
+    fn paste_mac_items(&mut self, dest: PathBuf, srcs: Vec<PathBuf>, force_move: bool, cx: &mut Context<Self>) {
+        if force_move || is_cut_paste(self.clipboard_cut.as_deref(), &srcs) {
+            self.clipboard_cut = None;
+            self.move_items(dest, srcs, cx);
+        } else {
+            self.copy_items(dest, srcs, cx);
+        }
     }
 
     /// Compress one entry (ditto, like before) or several into one Archive.zip.
@@ -5986,7 +6075,7 @@ impl Shuffle {
         let Some(parent) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else {
             return;
         };
-        let dest = unique_child(&parent, "Archive.zip");
+        let dest = unique_file(&parent, "Archive.zip");
         cx.spawn(async move |this, cx| {
             let srcs = paths.clone();
             let ok = cx
@@ -7589,6 +7678,10 @@ impl Shuffle {
                 .await;
             match prepared {
                 Ok((bundle, ready)) => {
+                    // Installing restarts the app: let running jobs finish first.
+                    while this.update(cx, |this, _| this.has_running_jobs()).unwrap_or(false) {
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                    }
                     if let Err(e) = launch_swap_and_relaunch(&bundle, &ready) {
                         ready.detach(); // unmount the dmg we couldn't hand off
                         this.update(cx, |this, cx| {
@@ -7792,6 +7885,10 @@ impl Shuffle {
 
     fn close_palette(&mut self, cx: &mut Context<Self>) {
         self.palette_open = false;
+        self.palette_enter = None;
+        self.palette_waiting = false;
+        self.search_gen = self.search_gen.wrapping_add(1); // drop in-flight results
+        self.search_live.store(self.search_gen, Ordering::Relaxed);
         self.palette_actions = None;
         cx.notify();
     }
@@ -7816,6 +7913,9 @@ impl Shuffle {
         self.palette_hist_pos = None;
         self.selected = 0;
         self.search_gen = self.search_gen.wrapping_add(1); // drop in-flight results
+        self.search_live.store(self.search_gen, Ordering::Relaxed);
+        self.palette_enter = None;
+        self.palette_waiting = false;
         self.palette_scroll.set_offset(point(px(0.0), px(0.0)));
         self.palette_items = vec![PaletteItem {
             title: path_label(&path),
@@ -7847,6 +7947,9 @@ impl Shuffle {
     fn refresh_palette(&mut self, cx: &mut Context<Self>) {
         self.search_gen = self.search_gen.wrapping_add(1);
         let gen = self.search_gen;
+        self.search_live.store(gen, Ordering::Relaxed);
+        self.palette_enter = None;
+        self.palette_waiting = false;
         self.selected = 0;
         self.palette_actions = None;
         self.palette_scroll.set_offset(point(px(0.0), px(0.0)));
@@ -7929,8 +8032,10 @@ impl Shuffle {
         let fq = FilterQuery::parse(&q);
         if fq.content.is_some() || fq.has_local_filters() {
             self.palette_items = Vec::new();
+            self.palette_waiting = true;
             self.selected = 0;
             cx.notify();
+            let live = self.search_live.clone();
             let index = self.index.clone();
             let home = home_dir();
             cx.spawn(async move |this, cx| {
@@ -7942,7 +8047,7 @@ impl Shuffle {
                 }
                 let results = cx
                     .background_spawn(async move {
-                        palette_operator_search(&fq, index.as_deref(), &home)
+                        palette_operator_search(&fq, index.as_deref(), &home, 40, &|| live.load(Ordering::Relaxed) == gen)
                     })
                     .await;
                 this.update(cx, |this, cx| {
@@ -7951,6 +8056,7 @@ impl Shuffle {
                     }
                     this.palette_items = results;
                     this.selected = 0;
+                    this.palette_results_landed(cx);
                     cx.notify();
                 })
                 .ok();
@@ -7965,6 +8071,7 @@ impl Shuffle {
         // Built-in commands (e.g. Settings) show instantly, ahead of the
         // async file results, so typing "settings" surfaces it immediately.
         self.palette_items = command_matches(&q);
+        self.palette_waiting = true;
         self.selected = 0;
         cx.notify();
         let index = self.index.clone();
@@ -8002,6 +8109,7 @@ impl Shuffle {
                 }));
                 this.palette_items = items;
                 this.selected = 0;
+                this.palette_results_landed(cx);
                 cx.notify();
             })
             .ok();
@@ -8024,6 +8132,19 @@ impl Shuffle {
     /// Read-only scroll indicator for the palette results list.
     fn palette_scrollbar_thumb(&self) -> Option<AnyElement> {
         static_scrollbar_thumb(&self.palette_scroll)
+    }
+
+    /// The current query's results arrived: carry out an Enter that was
+    /// pressed before them.
+    fn palette_results_landed(&mut self, cx: &mut Context<Self>) {
+        self.palette_waiting = false;
+        if let Some(reveal) = self.palette_enter.take() {
+            if reveal && self.palette_selection_is_file() {
+                self.run_palette_action(PaletteAction::RevealShuffle, cx);
+            } else {
+                self.activate_selection(cx);
+            }
+        }
     }
 
     fn activate_selection(&mut self, cx: &mut Context<Self>) {
@@ -8162,10 +8283,8 @@ impl Shuffle {
     /// pane's folder.
     fn paste_destination(&self, pane: usize) -> PathBuf {
         let tab = self.tab(pane);
-        if tab.view == ViewMode::Columns && tab.col_active > 0 {
-            if let Some(d) = tab.col_chain.get(tab.col_active - 1) {
-                return d.clone();
-            }
+        if tab.view == ViewMode::Columns && tab.active_column() > 0 {
+            return tab.col_chain[tab.active_column() - 1].clone();
         }
         tab.current_dir.clone()
     }
@@ -8251,6 +8370,10 @@ impl Shuffle {
         if self.tab(p).editing_path.is_some() {
             return Some(TextField::Path(p));
         }
+        // An open palette is on top of the terminal bar and the filter.
+        if self.palette_open && self.context_menu.is_none() {
+            return Some(TextField::Palette);
+        }
         // The terminal before the filter: an open filter stays applied while
         // you type in the terminal; clicking back into the pane refocuses it.
         if self.term_focused && prefs().terminal {
@@ -8259,10 +8382,7 @@ impl Shuffle {
         if self.tab(p).find_query.is_some() {
             return Some(TextField::Find(p));
         }
-        if self.context_menu.is_some() {
-            return None;
-        }
-        self.palette_open.then_some(TextField::Palette)
+        None
     }
 
     /// A field's text and cursor (char index).
@@ -8442,17 +8562,24 @@ impl Shuffle {
                 }
             }
             KeyAction::CopyPath => {
-                if let Some(p) = anchor {
-                    cx.write_to_clipboard(ClipboardItem::new_string(p.to_string_lossy().into_owned()));
+                let targets = self.action_targets(pane);
+                if !targets.is_empty() {
+                    let lines: Vec<String> = targets.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+                    cx.write_to_clipboard(ClipboardItem::new_string(lines.join("\n")));
                 }
             }
+            // These work on files on the Mac: a phone's or server's paths mean
+            // nothing here (or, worse, name some other local file).
+            KeyAction::Duplicate | KeyAction::MakeAlias | KeyAction::Compress if self.tab(pane).remote.is_some() => {
+                self.set_notice("That works on the Mac only — copy the items to a Mac folder first".into(), cx);
+            }
             KeyAction::Duplicate => {
-                if let Some(p) = anchor {
+                for p in self.action_targets(pane) {
                     self.duplicate_entry(pane, p, cx);
                 }
             }
             KeyAction::MakeAlias => {
-                if let Some(p) = anchor {
+                for p in self.action_targets(pane) {
                     self.make_alias(pane, p, cx);
                 }
             }
@@ -8461,8 +8588,9 @@ impl Shuffle {
                 self.make_symlinks(pane, targets, cx);
             }
             KeyAction::Compress => {
-                if let Some(p) = anchor {
-                    self.compress_entry(pane, p, cx);
+                let targets = self.action_targets(pane);
+                if !targets.is_empty() {
+                    self.compress_targets(pane, targets, cx);
                 }
             }
             KeyAction::MoveToTrash => self.request_delete(pane, cx),
@@ -8472,7 +8600,13 @@ impl Shuffle {
                 }
             }
             KeyAction::Open => {
-                if let Some(p) = anchor {
+                let targets = self.action_targets(pane);
+                if targets.len() > 1 && self.tab(pane).remote.is_none() {
+                    // Several at once go through LaunchServices, like the menu.
+                    for p in &targets {
+                        let _ = Command::new("open").arg(p).spawn();
+                    }
+                } else if let Some(p) = anchor {
                     let is_dir = self.tab(pane).is_folder(&p);
                     self.open_path(pane, p, is_dir, cx);
                 }
@@ -8555,21 +8689,7 @@ impl Shuffle {
                     }
                     PasteSource::Nothing => return self.set_notice("Nothing to paste".into(), cx),
                 };
-                // A paste after ⌘X (same items still on the pasteboard), or
-                // ⌥⌘V, moves; otherwise it copies.
-                let was_cut = self.clipboard_cut.as_ref().is_some_and(|c| {
-                    let mut a = c.clone();
-                    let mut b = srcs.clone();
-                    a.sort();
-                    b.sort();
-                    a == b
-                });
-                if action == KeyAction::PasteMove || was_cut {
-                    self.clipboard_cut = None;
-                    self.move_items(dest, srcs, cx);
-                } else {
-                    self.copy_items(dest, srcs, cx);
-                }
+                self.paste_mac_items(dest, srcs, action == KeyAction::PasteMove, cx);
             }
             KeyAction::GoParent => self.go_parent(pane, cx),
             KeyAction::OpenNewTab => {
@@ -8746,18 +8866,23 @@ impl Shuffle {
             return;
         }
 
-        // While the terminal input is focused, keys feed it (except Cmd+P, which
-        // still opens the palette). Checked before the filter so a click on the
-        // terminal takes typing away from an open filter box.
-        if self.term_focused && prefs().terminal && !(cmd && key == "p") {
-            self.handle_term_key(ev, cx);
-            return;
-        }
-
-        // While the in-directory find bar is open, keys feed the filter.
-        if self.active_tab().find_query.is_some() {
-            self.handle_find_key(ev, cx);
-            return;
+        // With the palette closed, a focused terminal bar or an open filter
+        // takes the keys, except the shortcuts that open the palette. The
+        // terminal comes first, so a click on it takes typing away from an
+        // open filter box.
+        let opens_palette = matches!(
+            keymap().action_for(&canon_keystroke(ks)),
+            Some(KeyAction::CommandPalette | KeyAction::Search)
+        );
+        if !self.palette_open && !opens_palette {
+            if self.term_focused && prefs().terminal {
+                self.handle_term_key(ev, cx);
+                return;
+            }
+            if self.active_tab().find_query.is_some() {
+                self.handle_find_key(ev, cx);
+                return;
+            }
         }
 
         // An open context menu is modal: arrows navigate, → / ← open and close
@@ -8999,6 +9124,10 @@ impl Shuffle {
             "escape" => self.close_palette(cx),
             // ⌘↩ on a file goes to its folder instead of opening it (on a
             // folder it goes in, like ↩).
+            // Enter pressed before this query's results are in: do it when they land.
+            "enter" if !ks.modifiers.shift && self.palette_waiting && self.palette_items.is_empty() => {
+                self.palette_enter = Some(cmd);
+            }
             "enter" if cmd && self.palette_selection_is_file() => {
                 self.run_palette_action(PaletteAction::RevealShuffle, cx);
             }
@@ -9634,6 +9763,7 @@ impl Shuffle {
         // Local dirs are validated with a stat; remote dirs come from a listing
         // (we can't stat them locally), so trust the caller.
         if self.tab(pane).remote.is_none() && !dir.is_dir() {
+            self.set_notice(format!("\u{201c}{}\u{201d}: {}", path_label(&dir), missing_folder_reason(&dir)), cx);
             return;
         }
         self.active_pane = pane;
@@ -9974,7 +10104,7 @@ impl Shuffle {
     /// Select the filter's best match (shown in the preview), so Enter's
     /// target is visible as you type. No-op when nothing matches.
     fn select_top_match(&mut self, pane: usize, cx: &mut Context<Self>) {
-        if self.tab(pane).find_results.is_empty() {
+        if self.display_paths(pane).is_empty() {
             return;
         }
         self.kb_pivot = None;
@@ -9986,25 +10116,32 @@ impl Shuffle {
     /// Open the highlighted filter result (the anchor, if it's still among
     /// the results), else the best match; then close the filter.
     fn open_find_selection(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let tab = self.tab(pane);
-        let dir = tab.current_dir.clone();
-        let pick = tab
-            .anchor
-            .as_ref()
-            .and_then(|a| tab.find_results.iter().copied().find(|&i| dir.join(&tab.entries[i].name) == *a))
-            .or_else(|| tab.find_results.first().copied());
-        let Some(i) = pick else {
+        let shown = self.display_paths(pane);
+        let anchor = self.tab(pane).anchor.clone().filter(|a| shown.contains(a));
+        let Some(target) = anchor.or_else(|| shown.into_iter().next()) else {
             cx.notify();
             return;
         };
-        let entry = &tab.entries[i];
-        let target = dir.join(&entry.name);
-        let is_dir = entry.is_dir;
-        let t = self.tab_mut(pane);
-        t.find_query = None;
-        t.find_in_results = false;
-        t.find_results.clear();
+        let tab = self.tab(pane);
+        let listed = |entries: &[Entry], dir: &Path| entries.iter().any(|e| e.is_dir && dir.join(&e.name) == target);
+        let is_dir = if tab.view == ViewMode::Columns && tab.remote.is_none() {
+            let dir = self.paste_destination(pane);
+            listed(&cached_column(&dir), &dir)
+        } else {
+            listed(&tab.entries, &tab.current_dir)
+        };
+        self.close_find(pane);
         self.open_path(pane, target, is_dir, cx);
+    }
+
+    /// Close the filter: the whole folder shows again.
+    fn close_find(&mut self, pane: usize) {
+        let tab = self.tab_mut(pane);
+        tab.find_query = None;
+        tab.find_in_results = false;
+        tab.find_results.clear();
+        tab.content_hits = None;
+        tab.content_for = None;
     }
 
     /// Whether the filter result under the anchor is on the first row
@@ -10098,6 +10235,34 @@ impl Shuffle {
         }
     }
 
+    /// The rows column `k` shows out of its folder's `entries`: the filter, when
+    /// open, applies to the active column.
+    fn column_rows(&self, pane: usize, k: usize, entries: Vec<Entry>) -> Vec<Entry> {
+        let tab = self.tab(pane);
+        let Some(q) = tab.find_query.as_deref().map(str::trim) else { return entries };
+        if q.is_empty() || k != tab.active_column() {
+            return entries;
+        }
+        let dir = self.paste_destination(pane);
+        let fq = FilterQuery::parse(q);
+        let hits = tab.content_hits.as_ref().filter(|_| tab.content_for == fq.content);
+        let kept: Vec<(usize, &Entry)> = entries
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                let path = dir.join(&e.name);
+                fq.matches_entry(&e.name, e.is_dir, e.size, e.modified)
+                    && (fq.content.is_none() || hits.is_some_and(|h| h.contains(&path)))
+            })
+            .collect();
+        let keep: Vec<usize> = if fq.text.is_empty() {
+            kept.iter().map(|(i, _)| *i).collect()
+        } else {
+            score_names(&fq.text, kept.iter().map(|(i, e)| (*i, e.name.as_str()))).into_iter().map(|(_, i)| i).collect()
+        };
+        keep.into_iter().map(|i| entries[i].clone()).collect()
+    }
+
     /// Recompute a pane's `find_results`. Empty query shows every entry;
     /// otherwise filters + ranks by similarity (typo-tolerant when no name
     /// contains the text; see `score_names`).
@@ -10170,12 +10335,14 @@ impl Shuffle {
     /// Called whenever the filter text changes. Runs `mdfind` scoped to the
     /// folder off-thread, then recomputes the filtered list.
     fn update_content_search(&mut self, pane: usize, cx: &mut Context<Self>) {
-        let term = self
-            .tab(pane)
-            .find_query
-            .as_deref()
-            .map(|q| FilterQuery::parse(q).content)
-            .unwrap_or(None);
+        let fq = self.tab(pane).find_query.as_deref().map(FilterQuery::parse);
+        // Columns are listed by name only: a size or date filter needs the rest.
+        if self.tab(pane).view == ViewMode::Columns
+            && fq.as_ref().is_some_and(|f| f.size.is_some() || f.after.is_some() || f.before.is_some())
+        {
+            load_column_details(self.paste_destination(pane), cx);
+        }
+        let term = fq.and_then(|f| f.content);
 
         let Some(term) = term else {
             // No content: operator — drop any stale hits.
@@ -10299,13 +10466,9 @@ impl Shuffle {
             "enter" => self.open_find_selection(pane, cx),
             // ↓ / Tab move focus from the box into the results.
             "down" | "tab" if !cmd && !shift => {
-                if !self.tab(pane).find_results.is_empty() {
-                    let tab = self.tab(pane);
-                    let dir = tab.current_dir.clone();
-                    let anchored = tab.anchor.as_ref().is_some_and(|a| {
-                        tab.find_results.iter().any(|&i| dir.join(&tab.entries[i].name) == *a)
-                    });
-                    if !anchored {
+                let shown = self.display_paths(pane);
+                if !shown.is_empty() {
+                    if !self.tab(pane).anchor.as_ref().is_some_and(|a| shown.contains(a)) {
                         self.select_top_match(pane, cx);
                     }
                     self.tab_mut(pane).find_in_results = true;
@@ -10732,9 +10895,15 @@ impl Shuffle {
     // ----- selection -----
 
     /// The paths shown in `pane`, in display order (respecting the find filter).
+    /// In Column view that's the active column.
     fn display_paths(&self, pane: usize) -> Vec<PathBuf> {
         let tab = self.tab(pane);
         let dir = &tab.current_dir;
+        if tab.view == ViewMode::Columns && tab.remote.is_none() {
+            let dir = self.paste_destination(pane);
+            let k = tab.active_column();
+            return self.column_rows(pane, k, cached_column(&dir)).iter().map(|e| dir.join(&e.name)).collect();
+        }
         if tab.find_query.is_some() {
             tab.find_results
                 .iter()
@@ -10854,7 +11023,8 @@ impl Shuffle {
                 None => return,
             }
         };
-        let paths: Vec<PathBuf> = column_entries(&dir, cx)
+        let paths: Vec<PathBuf> = self
+            .column_rows(pane, col_index, column_entries(&dir, cx))
             .iter()
             .map(|e| dir.join(&e.name))
             .collect();
@@ -11343,6 +11513,14 @@ impl Shuffle {
     ) {
         self.active_pane = pane;
         self.term_focused = false;
+        // The clicked column is the one ⌘A, ⌘V and the filter work on; a filter
+        // open on another column ends.
+        if self.tab(pane).active_column() != col_index {
+            self.close_find(pane);
+        }
+        let tab = self.tab_mut(pane);
+        tab.col_active = col_index;
+        tab.find_in_results = tab.find_query.is_some();
         let mods = ev.modifiers();
         // Cmd-click: toggle this item in a multi-selection without navigating or
         // collapsing the columns to its right (Finder-style non-contiguous pick).
@@ -11432,6 +11610,12 @@ impl Shuffle {
             Some(i) => (i as i32 + delta).clamp(0, paths.len() as i32 - 1),
             None => 0,
         };
+        if self.tab(pane).view == ViewMode::Columns {
+            let mut dirs = vec![self.tab(pane).current_dir.clone()];
+            dirs.extend(self.tab(pane).col_chain.iter().cloned());
+            let k = self.tab(pane).active_column();
+            return self.column_set(pane, k, &dirs, ni as usize, cx);
+        }
         let target = paths[ni as usize].clone();
         {
             let tab = self.tab_mut(pane);
@@ -11470,6 +11654,7 @@ impl Shuffle {
         if dx < 0 {
             // Move focus to the parent column.
             if k > 0 {
+                self.close_find(pane); // the filter was for this column
                 self.tab_mut(pane).col_active = k - 1;
                 cx.notify();
             }
@@ -11478,6 +11663,7 @@ impl Shuffle {
         if dx > 0 {
             // Move into the selected folder's column, if any.
             if k + 1 < dirs.len() {
+                self.close_find(pane);
                 self.tab_mut(pane).col_active = k + 1;
                 k += 1;
                 // Select the first entry of the new column.
@@ -11488,7 +11674,7 @@ impl Shuffle {
 
         // Up / down within column k.
         let dir = dirs[k].clone();
-        let entries = column_entries(&dir, cx);
+        let entries = self.column_rows(pane, k, column_entries(&dir, cx));
         if entries.is_empty() {
             return;
         }
@@ -11508,7 +11694,7 @@ impl Shuffle {
     /// Select entry `idx` in column `k` of the Column view (keyboard-driven).
     fn column_set(&mut self, pane: usize, k: usize, dirs: &[PathBuf], idx: usize, cx: &mut Context<Self>) {
         let dir = dirs[k].clone();
-        let entries = column_entries(&dir, cx);
+        let entries = self.column_rows(pane, k, column_entries(&dir, cx));
         let Some(e) = entries.get(idx) else { return };
         let target = dir.join(&e.name);
         let is_dir = e.is_dir;
@@ -12378,6 +12564,33 @@ impl Shuffle {
 
     /// The floating "why this name won't work" pill shown over `pane` while an
     /// in-progress rename there has an invalid name.
+    /// Over the empty list of a folder that can't be read: why.
+    fn unreadable_message(&self, pane: usize) -> Option<AnyElement> {
+        let tab = self.tab(pane);
+        if tab.remote.is_some() || !tab.entries.is_empty() {
+            return None;
+        }
+        let t = theme();
+        Some(
+            div()
+                .absolute()
+                .top(px(120.0))
+                .left_0()
+                .right_0()
+                .flex()
+                .justify_center()
+                .px_5()
+                .child(
+                    div()
+                        .max_w(px(420.0))
+                        .text_center()
+                        .text_color(rgb(t.text_muted))
+                        .child(tab.list_error.clone()?),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn rename_error_pill(&self, pane: usize) -> Option<AnyElement> {
         let r = self.rename.as_ref()?;
         if r.pane != pane {
@@ -12564,7 +12777,7 @@ impl Shuffle {
     fn run_term_command(&mut self, cx: &mut Context<Self>) {
         let pane = self.active_pane;
         let cwd = self.tab(pane).current_dir.clone();
-        let cmd = self.term_input.trim().to_string();
+        let cmd = trim_command(&self.term_input).to_string();
         self.term_input.clear();
         if cmd.is_empty() {
             return;
@@ -12577,10 +12790,18 @@ impl Shuffle {
             return;
         }
 
+        // The bar's shell runs on the Mac. A server's or phone's folder isn't
+        // here, and the same path may exist locally: never run anything there.
+        if let Some(why) = self.term_unavailable(pane) {
+            self.term_push(why);
+            cx.notify();
+            return;
+        }
+
         // `cd` navigates the explorer instead of spawning a shell.
         if cmd == "cd" || cmd.starts_with("cd ") {
             let arg = cmd[2..].trim();
-            let target = resolve_dir(&cwd, arg);
+            let target = term_cd_target(&cwd, arg);
             if target.is_dir() {
                 self.navigate_in(pane, target, cx);
             } else {
@@ -12613,55 +12834,33 @@ impl Shuffle {
         cx.notify();
     }
 
-    /// Tab-completion for the terminal input: completes the last token against
-    /// directory entries (and built-in commands for the first token).
-    fn term_autocomplete(&mut self, cx: &mut Context<Self>) {
-        let cwd = self.tab(self.active_pane).current_dir.clone();
-        let input = self.term_input.clone();
-        let (prefix, last) = match input.rfind(' ') {
-            Some(i) => (input[..=i].to_string(), input[i + 1..].to_string()),
-            None => (String::new(), input.clone()),
-        };
-        let is_command = prefix.is_empty();
-
-        // Split the last token into a base directory and a partial name.
-        let (base, partial) = match last.rfind('/') {
-            Some(i) => (resolve_dir(&cwd, &last[..=i]), last[i + 1..].to_string()),
-            None => (cwd.clone(), last.clone()),
-        };
-
-        let mut cands: Vec<(String, bool)> = list_dir_names(&base)
-            .into_iter()
-            .filter(|(n, _)| n.to_lowercase().starts_with(&partial.to_lowercase()))
-            .collect();
-        if is_command && last.rfind('/').is_none() {
-            for c in ["cd", "ls", "clear", "mkdir", "rm", "cp", "mv", "open", "cat", "grep", "git"] {
-                if c.starts_with(&partial) {
-                    cands.push((c.to_string(), false));
-                }
-            }
+    /// Why the terminal bar can't run commands in `pane`'s tab, if it can't.
+    fn term_unavailable(&self, pane: usize) -> Option<&'static str> {
+        let tab = self.tab(pane);
+        match &tab.remote {
+            Some(Remote::Mtp(_)) => Some("This bar runs commands on the Mac, so it's off in phone tabs."),
+            Some(_) => Some(
+                "This bar runs commands on the Mac, not on the server. Right-click the folder and choose Open in Terminal to run them there.",
+            ),
+            None if tab.search.is_some() => Some("Search results aren't a folder — open one to run commands in it."),
+            None => None,
         }
-        if cands.is_empty() {
+    }
+
+    /// Tab-completion for the terminal input: completes the last word against
+    /// directory entries (and built-in commands for the first word). Names go
+    /// in escaped, so a space, `;` or `$( )` in one stays part of the name.
+    fn term_autocomplete(&mut self, cx: &mut Context<Self>) {
+        if self.term_unavailable(self.active_pane).is_some() {
             return;
         }
-
-        // Complete to the longest common prefix of the candidates.
-        let common = longest_common_prefix(cands.iter().map(|(n, _)| n.as_str()));
-        let base_str = match last.rfind('/') {
-            Some(i) => last[..=i].to_string(),
-            None => String::new(),
-        };
-        if cands.len() == 1 {
-            let (name, is_dir) = &cands[0];
-            let suffix = if *is_dir { "/" } else { "" };
-            self.term_input = format!("{prefix}{base_str}{name}{suffix}");
-        } else {
-            if common.len() > partial.len() {
-                self.term_input = format!("{prefix}{base_str}{common}");
-            }
-            // Show the options.
-            let names: Vec<String> = cands.iter().map(|(n, _)| n.clone()).take(40).collect();
-            self.term_push(names.join("    "));
+        let cwd = self.tab(self.active_pane).current_dir.clone();
+        let Some(done) = complete_command(&self.term_input, &cwd) else { return };
+        if let Some(input) = done.input {
+            self.term_input = input;
+        }
+        if !done.options.is_empty() {
+            self.term_push(done.options.join("    "));
         }
         cx.notify();
     }
@@ -12785,7 +12984,7 @@ impl Shuffle {
     fn render_find_box(&self, pane: usize, query: &str, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
         let tab = self.tab(pane);
-        let count = tab.find_results.len();
+        let count = if tab.view == ViewMode::Columns { self.display_paths(pane).len() } else { tab.find_results.len() };
         // Operator awareness: colour the label when filters are active, and show
         // a "searching…" state while a content: query resolves via Spotlight.
         let fq = FilterQuery::parse(query);
@@ -14992,6 +15191,7 @@ impl Shuffle {
                         this.track_swipe(pane, ev, window, cx);
                     }))
                     .child(body)
+                    .children(self.unreadable_message(pane))
                     .children(self.rename_error_pill(pane))
                     .child(self.render_filter_box(pane, cx)),
             )
@@ -15447,7 +15647,7 @@ impl Shuffle {
 
         let mut cols: Vec<AnyElement> = Vec::new();
         for (i, dir) in dirs.iter().enumerate() {
-            let entries = column_entries(dir, cx);
+            let entries = self.column_rows(pane, i, column_entries(dir, cx));
             let next_dir = dirs.get(i + 1).cloned();
             let mut rows: Vec<AnyElement> = Vec::new();
             for e in &entries {
@@ -17200,11 +17400,86 @@ fn app_names(arr: &objc2_foundation::NSArray<NSURL>) -> Vec<(String, PathBuf)> {
 fn unique_child(dir: &Path, base: &str) -> PathBuf {
     let mut path = dir.join(base);
     let mut n = 2;
-    while path.exists() {
+    while path_taken(&path) {
         path = dir.join(format!("{base} {n}"));
         n += 1;
     }
     path
+}
+
+/// Like `unique_child` for a file: the number goes before the extension
+/// ("foo.zip", "foo 2.zip"), so the result still opens as what it is.
+fn unique_file(dir: &Path, base: &str) -> PathBuf {
+    let mut path = dir.join(base);
+    let mut k = 1;
+    while path_taken(&path) {
+        path = dir.join(keep_both_name(base, k));
+        k += 1;
+    }
+    path
+}
+
+/// Whether something (even a broken link) already has this name.
+fn path_taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// The quit question's detail: the running jobs and the server files whose
+/// changes haven't been sent. `None` when there are neither.
+fn unfinished_work_text(running: &[&str], unsent: &[String]) -> Option<String> {
+    let mut lines = Vec::new();
+    match running {
+        [] => {}
+        [one] => lines.push(format!("Still running: {one}. Quitting stops it part-way.")),
+        [first, rest @ ..] => {
+            lines.push(format!("Still running: {first} and {} more. Quitting stops them part-way.", rest.len()))
+        }
+    }
+    match unsent {
+        [] => {}
+        [one] => lines.push(format!("Your changes to \u{201c}{one}\u{201d} haven\u{2019}t been sent to the server yet.")),
+        many => lines.push(format!("Your changes to {} server files haven\u{2019}t been sent yet.", many.len())),
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The name of the disk `path` is on, when that disk isn't connected.
+fn disconnected_volume(path: &Path) -> Option<String> {
+    let name = path.strip_prefix("/Volumes").ok()?.components().next()?.as_os_str();
+    (!path_taken(&Path::new("/Volumes").join(name))).then(|| name.to_string_lossy().into_owned())
+}
+
+/// Why a folder that isn't there isn't there.
+fn missing_folder_reason(dir: &Path) -> String {
+    match disconnected_volume(dir) {
+        Some(disk) => format!("the disk \u{201c}{disk}\u{201d} isn\u{2019}t connected."),
+        None => "this folder can\u{2019}t be found. It may have been moved or deleted.".into(),
+    }
+}
+
+/// Why `dir`'s contents can't be read, or `None` if they can (it's just empty).
+fn unreadable_reason(dir: &Path) -> Option<String> {
+    let err = fs::read_dir(dir).err()?;
+    let msg = match err.raw_os_error() {
+        Some(libc::ENOENT) => missing_folder_reason(dir),
+        // macOS privacy protection answers EPERM; plain file permissions EACCES.
+        Some(libc::EPERM) => "macOS isn\u{2019}t letting Shuffle open this folder. Allow it in System Settings \u{203a} Privacy & Security \u{203a} Files & Folders, then reopen Shuffle.".into(),
+        Some(libc::EACCES) => "you don\u{2019}t have permission to see what\u{2019}s in this folder.".into(),
+        _ => format!("this folder can\u{2019}t be read: {err}"),
+    };
+    let mut c = msg.chars();
+    let first = c.next()?;
+    Some(if msg.starts_with("macOS") { msg } else { first.to_uppercase().chain(c).collect() })
+}
+
+/// Whether pasting `srcs` completes a ⌘X of exactly those items.
+fn is_cut_paste(cut: Option<&[PathBuf]>, srcs: &[PathBuf]) -> bool {
+    cut.is_some_and(|c| {
+        let (mut a, mut b) = (c.to_vec(), srcs.to_vec());
+        a.sort();
+        b.sort();
+        a == b
+    })
 }
 
 /// Move a path to the macOS Trash (recoverable). Returns whether it succeeded.
@@ -19223,7 +19498,7 @@ fn main() {
                 ],
             },
         ]);
-        cx.on_action(|_: &Quit, cx: &mut App| cx.quit());
+        cx.on_action(|_: &Quit, cx: &mut App| request_quit(cx));
         cx.on_action(|_: &About, _: &mut App| show_about_panel());
         cx.on_action(|_: &OpenSettings, cx: &mut App| open_settings(cx));
 
@@ -19252,6 +19527,43 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
         return None;
     }
     Some(PathBuf::from(u.path()?.to_string()))
+}
+
+/// ⌘Q: quit, but ask first while a copy, upload or unsent server edit would be
+/// cut off. Quitting then cancels the jobs and lets them clean up.
+fn request_quit(cx: &mut App) {
+    let view = MAIN_VIEW.with(|v| v.borrow().as_ref().and_then(|w| w.upgrade()));
+    let Some((view, busy)) = view.and_then(|v| v.read(cx).unfinished_work().map(|busy| (v, busy))) else {
+        return cx.quit();
+    };
+    let window = cx.windows().into_iter().find(|w| w.downcast::<Shuffle>().is_some());
+    let asked = window.and_then(|w| {
+        w.update(cx, |_, window, cx| {
+            window.activate_window();
+            window.prompt(gpui::PromptLevel::Warning, "Quit Shuffle?", Some(&busy), &["Keep Working", "Quit Anyway"], cx)
+        })
+        .ok()
+    });
+    // No window left to ask in: the work goes on; ask once there is one.
+    let Some(answer) = asked else {
+        return open_main_window(cx);
+    };
+    let view = view.downgrade();
+    cx.spawn(async move |cx| {
+        if answer.await != Ok(1) {
+            return;
+        }
+        let _ = view.update(cx, |this, _| this.cancel_all_jobs());
+        // Give the jobs a moment to stop and remove their partial files.
+        for _ in 0..100 {
+            if !view.update(cx, |this, _| this.has_running_jobs()).unwrap_or(false) {
+                break;
+            }
+            cx.background_executor().timer(Duration::from_millis(100)).await;
+        }
+        let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
 }
 
 /// Show folders macOS asked us to open: each in a new tab of the main window

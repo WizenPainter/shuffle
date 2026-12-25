@@ -43,7 +43,9 @@ pub(crate) fn save_last_dir(dir: &Path) {
     }
 }
 
-/// Read a newline-separated list of paths, keeping only ones that still exist.
+/// Read a newline-separated list of paths. Ones that don't exist right now
+/// are kept: their disk may only be disconnected, and the next save would
+/// otherwise forget them for good.
 pub(crate) fn read_path_list(name: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     if let Some(file) = config_file(name) {
@@ -53,11 +55,7 @@ pub(crate) fn read_path_list(name: &str) -> Vec<PathBuf> {
                 if line.is_empty() {
                     continue;
                 }
-                let path = PathBuf::from(line);
-                // Keep files too (bookmarks can be files); drop only stale paths.
-                if path.exists() {
-                    paths.push(path);
-                }
+                paths.push(PathBuf::from(line));
             }
         }
     }
