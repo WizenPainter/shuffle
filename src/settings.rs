@@ -30,14 +30,28 @@ pub(crate) struct Settings {
     opacity_edit: Option<String>,
     /// Why making Shuffle the default folder app failed (shown under its toggle).
     folder_app_error: Option<String>,
+    /// The floating settings search, while open: (query, highlighted result).
+    pub(crate) search: Option<(String, usize)>,
+    /// The setting a search result jumped to, highlighted briefly.
+    pub(crate) flash: Option<SettingsFlash>,
+    /// Bumped per jump, so an older jump's timer doesn't clear a newer flash.
+    pub(crate) flash_seq: u64,
+}
+
+/// A search jump in flight: which row to highlight, and whether it still has
+/// to be scrolled into view (done once, from the row's own measured position).
+pub(crate) struct SettingsFlash {
+    pub(crate) anchor: String,
+    pub(crate) scroll_pending: Rc<Cell<bool>>,
 }
 
 /// Section names shown as nested rail items for a settings tab (and the order
 /// they appear in the content pane, after the page header at child index 0).
-fn tab_sections(tab: usize) -> &'static [&'static str] {
+pub(crate) fn tab_sections(tab: usize) -> &'static [&'static str] {
     match tab {
         0 => &[
             "Explorer",
+            "Window",
             "Inspector",
             "Command Palette",
             "Sidebar",
@@ -151,7 +165,210 @@ impl Settings {
             color_edit: None,
             opacity_edit: None,
             folder_app_error: None,
+            search: None,
+            flash: None,
+            flash_seq: 0,
         }
+    }
+
+    /// Go to a search result: switch tab, scroll to the row, highlight it.
+    pub(crate) fn jump_to_setting(&mut self, item: &SettingsSearchItem, cx: &mut Context<Self>) {
+        self.search = None;
+        self.recording = None;
+        self.color_edit = None;
+        self.opacity_edit = None;
+        if self.tab != item.tab {
+            self.tab = item.tab;
+            self.content_scroll.set_offset(point(px(0.0), px(0.0)));
+        }
+        if let Some(i) = tab_sections(item.tab).iter().position(|s| *s == item.section) {
+            self.section = i;
+        }
+        self.flash_seq += 1;
+        let seq = self.flash_seq;
+        self.flash = Some(SettingsFlash {
+            anchor: item.anchor.clone(),
+            scroll_pending: Rc::new(Cell::new(true)),
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(SETTINGS_FLASH_MS + 100)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.flash_seq == seq {
+                    this.flash = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Keys while the settings search is open: type to search, ↑/↓ pick,
+    /// Enter jumps, Esc closes.
+    pub(crate) fn handle_search_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
+        let ks = &ev.keystroke;
+        let m = &ks.modifiers;
+        let Some((query, sel)) = self.search.as_mut() else {
+            return;
+        };
+        match ks.key.as_str() {
+            "escape" => self.search = None,
+            "backspace" if m.platform => query.clear(),
+            "backspace" if m.alt => {
+                let cut = prev_word_boundary(query, query.chars().count());
+                query.truncate(char_byte(query, cut));
+            }
+            "backspace" => {
+                query.pop();
+            }
+            "up" => *sel = sel.saturating_sub(1),
+            "down" => *sel += 1,
+            "enter" => {
+                let results = search_settings(query);
+                if let Some(item) = results.get((*sel).min(results.len().saturating_sub(1))).cloned() {
+                    self.jump_to_setting(&item, cx);
+                }
+            }
+            "f" if m.platform => {}
+            _ => {
+                if !(m.platform || m.control) {
+                    if let Some(ch) = ks.key_char.as_ref() {
+                        query.push_str(ch);
+                        *sel = 0;
+                    }
+                }
+            }
+        }
+        if let Some((query, sel)) = self.search.as_mut() {
+            let n = search_settings(query).len();
+            *sel = (*sel).min(n.saturating_sub(1));
+        }
+        cx.notify();
+    }
+
+    /// The floating search: a pill when closed; the query box and results
+    /// when open. Sits over the top-right of the settings content.
+    pub(crate) fn render_search(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = theme();
+        let Some((query, sel)) = self.search.as_ref() else {
+            return div()
+                .id("settings-search-pill")
+                .absolute()
+                .top(px(12.0))
+                .right(px(20.0))
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_3()
+                .h(px(28.0))
+                .rounded_full()
+                .cursor_pointer()
+                .bg(Theme::alpha(t.surface, 0xf2))
+                .border_1()
+                .border_color(rgb(t.border))
+                .shadow_md()
+                .text_xs()
+                .text_color(rgb(t.text_muted))
+                .hover(|s| s.bg(rgb(t.hover)))
+                .child("\u{1f50d}")
+                .child("Search settings")
+                .child(div().text_color(rgb(t.text_dim)).child("\u{2318}F"))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.search = Some((String::new(), 0));
+                    window.focus(&this.focus);
+                    cx.notify();
+                }))
+                .into_any_element();
+        };
+        let results = search_settings(query);
+        let sel = (*sel).min(results.len().saturating_sub(1));
+        let tabs = SETTINGS_TAB_NAMES;
+        let rows: Vec<AnyElement> = results
+            .iter()
+            .enumerate()
+            .map(|(i, item)| {
+                let on = i == sel;
+                let target = item.clone();
+                div()
+                    .id(("settings-hit", i))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_3()
+                    .py(px(6.0))
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(on, |d| d.bg(rgb(t.selected)))
+                    .when(!on, |d| d.hover(|s| s.bg(rgb(t.hover))))
+                    .child(div().min_w_0().truncate().text_color(rgb(t.text)).child(item.title.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_xs()
+                            .text_color(rgb(t.text_dim))
+                            .child(format!("{} \u{203a} {}", tabs[item.tab], item.section)),
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.jump_to_setting(&target, cx);
+                    }))
+                    .into_any_element()
+            })
+            .collect();
+        let field = if query.is_empty() {
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+                .child(div().pl_1().text_color(rgb(t.text_dim)).child("Search settings\u{2026}"))
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .text_color(rgb(t.text))
+                .child(query.clone())
+                .child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
+        };
+        div()
+            .id("settings-search")
+            .absolute()
+            .top(px(12.0))
+            .right(px(20.0))
+            .w(px(380.0))
+            .flex()
+            .flex_col()
+            .rounded_lg()
+            .bg(Theme::alpha(t.surface, 0xf7))
+            .border_1()
+            .border_color(rgb(t.accent))
+            .shadow_lg()
+            .occlude()
+            // Presses inside the search don't reach the page's close handler.
+            .on_any_mouse_down(|_, _, cx: &mut App| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .h(px(34.0))
+                    .child(div().flex_none().text_color(rgb(t.text_dim)).child("\u{1f50d}"))
+                    .child(div().flex_1().min_w_0().child(field)),
+            )
+            .when(!query.trim().is_empty(), |d| {
+                d.child(div().h(px(1.0)).bg(rgb(t.border))).child(if rows.is_empty() {
+                    div()
+                        .px_3()
+                        .py_2()
+                        .text_xs()
+                        .text_color(rgb(t.text_dim))
+                        .child("No matching settings")
+                        .into_any_element()
+                } else {
+                    div().flex().flex_col().p_1().children(rows).into_any_element()
+                })
+            })
+            .into_any_element()
     }
 
     /// Kick off a GitHub check from the Settings "Updates" row.
@@ -184,10 +401,20 @@ impl Settings {
             self.handle_hex_key(ev, cx);
         } else if self.recording.is_some() {
             self.handle_keybind_key(ev, cx);
+        } else if self.search.is_some() {
+            self.handle_search_key(ev, cx);
         } else {
             let ks = &ev.keystroke;
             let m = &ks.modifiers;
             let bare = !(m.platform || m.control || m.alt || m.shift || m.function);
+            let cmd_only = m.platform && !(m.control || m.alt || m.shift || m.function);
+            // ⌘F or / opens the floating settings search.
+            if (ks.key == "f" && cmd_only) || (ks.key == "/" && bare) {
+                self.search = Some((String::new(), 0));
+                cx.notify();
+                cx.stop_propagation();
+                return;
+            }
             let own_window = window.root::<Settings>().flatten().is_some();
             if ks.key == "escape" && bare && own_window {
                 window.remove_window();
@@ -446,11 +673,22 @@ impl Render for Settings {
             )
             .children(tab_items);
 
+        // Rows built below check this to draw the search highlight.
+        SETTINGS_FLASH.with(|f| {
+            *f.borrow_mut() = self.flash.as_ref().map(|fl| FlashTarget {
+                anchor: fl.anchor.clone(),
+                scroll_pending: fl.scroll_pending.clone(),
+                scroll: self.content_scroll.clone(),
+                seq: self.flash_seq,
+            });
+        });
         let children = match self.tab {
             0 => self.render_general(cx),
             1 => self.render_keybinds(cx),
             _ => self.render_customization(cx),
         };
+        SETTINGS_FLASH.with(|f| *f.borrow_mut() = None);
+        let search = self.render_search(cx);
 
         div()
             .flex()
@@ -461,6 +699,12 @@ impl Render for Settings {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 this.handle_settings_key(ev, window, cx);
+            }))
+            // A press anywhere outside the open search closes it.
+            .on_any_mouse_down(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                if this.search.take().is_some() {
+                    cx.notify();
+                }
             }))
             .child(rail)
             .child(
@@ -485,7 +729,8 @@ impl Render for Settings {
                             .p_5()
                             .children(children),
                     )
-                    .children(static_scrollbar_thumb(&self.content_scroll)),
+                    .children(static_scrollbar_thumb(&self.content_scroll))
+                    .child(search),
             )
     }
 }
@@ -1340,7 +1585,7 @@ impl Settings {
                 }
             };
             rows.push(
-                div()
+                settings_anchor(&format!("kb:{}", action.key()), div()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -1382,7 +1627,7 @@ impl Settings {
                                 window.focus(&this.focus);
                                 cx.notify();
                             })),
-                    )
+                    ))
                     .into_any_element(),
             );
         }
@@ -1516,7 +1761,7 @@ impl Settings {
                            hex: AnyElement| {
             let t = theme();
             let _ = (target, current);
-            div()
+            settings_anchor(&format!("color:{title}"), div()
                 .flex()
                 .flex_col()
                 .gap_2()
@@ -1543,7 +1788,7 @@ impl Settings {
                         )
                         .child(hex),
                 )
-                .child(spectrum)
+                .child(spectrum))
                 .into_any_element()
         };
 
@@ -2128,6 +2373,233 @@ fn settings_divider() -> impl IntoElement {
 /// A settings "card": a titled, bordered container grouping related rows, each
 /// row padded and separated by a hairline. This is the core of the settings
 /// look — related controls read as one unit instead of a flat list.
+// ----- settings search -------------------------------------------------------
+
+/// Settings tab names, by tab index.
+pub(crate) const SETTINGS_TAB_NAMES: [&str; 3] = ["General", "Keybinds", "Customization"];
+/// How long a jumped-to setting stays highlighted (it fades over the second half).
+pub(crate) const SETTINGS_FLASH_MS: u64 = 1800;
+
+/// One searchable setting: where it lives, what it's called, the row it
+/// scrolls to (`anchor`: a row id, `color:<title>`, `kb:<action>` or
+/// `sec:<section>`), and extra words people might search for it by.
+pub(crate) struct SettingEntry {
+    pub(crate) tab: usize,
+    pub(crate) section: &'static str,
+    pub(crate) title: &'static str,
+    pub(crate) anchor: &'static str,
+    pub(crate) aliases: &'static str,
+}
+
+pub(crate) const fn se(tab: usize, section: &'static str, title: &'static str, anchor: &'static str, aliases: &'static str) -> SettingEntry {
+    SettingEntry { tab, section, title, anchor, aliases }
+}
+
+/// Every fixed setting. Shortcuts (one per keybind action) and the sidebar
+/// Favorites toggles are added in `settings_search_items`.
+pub(crate) const SETTINGS_INDEX: &[SettingEntry] = &[
+    // General › Explorer
+    se(0, "Explorer", "Open Settings in a tab", "tg-settings-tab", "preferences window inline embedded"),
+    se(0, "Explorer", "Show \u{201c}..\u{201d} (up one level)", "tg-show-parent", "parent folder dot dot .. up directory back row"),
+    se(0, "Explorer", "Double-click to open folders", "tg-double-click-folders", "single click open navigate mouse"),
+    se(0, "Explorer", "Return opens items", "tg-enter-opens", "enter key open launch rename"),
+    se(0, "Explorer", "Open folders in Shuffle", "tg-default-folder-app", "default app finder replace handler open . system"),
+    se(0, "Explorer", "Filter button", "tg-filter-button", "search find filter pill slash"),
+    se(0, "Explorer", "Terminal mode", "tg-terminal", "command line shell cli prompt console bottom bar input"),
+    se(0, "Explorer", "Terminal history", "tg-term-history", "scrollback output log previous commands"),
+    // General › Window
+    se(0, "Window", "Remember window size", "tg-window-remember", "launch size restore dimensions startup"),
+    se(0, "Window", "Width", "st-window-w", "window launch size dimensions wide"),
+    se(0, "Window", "Height", "st-window-h", "window launch size dimensions tall"),
+    se(0, "Window", "Use current size", "bt-window-current", "window launch size dimensions set now"),
+    // General › Inspector
+    se(0, "Inspector", "Preview", "tg-preview", "quick look thumbnail image pdf document side panel"),
+    se(0, "Inspector", "Preview page controls", "tg-preview-pages", "pdf pages arrows next previous"),
+    se(0, "Inspector", "Information", "tg-info", "details metadata get info size dates dimensions side panel"),
+    // General › Command Palette
+    se(0, "Command Palette", "Command palette history", "tg-palette-history", "cmd+p search recent queries up down"),
+    se(0, "Command Palette", "Search window opacity", "sec:Command Palette", "cmd+p palette transparency translucent see through"),
+    // General › Sidebar
+    se(0, "Sidebar", "Sidebar groups", "tg-groups", "custom groups collections"),
+    se(0, "Sidebar", "Explorer folder tree", "tg-explorer-tree", "tree outline folders hierarchy"),
+    se(0, "Sidebar", "Waterfall folder tree", "tg-waterfall", "tree cascade folders hierarchy"),
+    se(0, "Sidebar", "Recent folders", "st-recents", "recents history visited count"),
+    // General › Connections
+    se(0, "Connections", "Use my ~/.ssh configuration", "tg-ssh-system", "sftp ssh keys agent auth server remote"),
+    se(0, "Connections", "Show ~/.ssh/config hosts in the sidebar", "tg-ssh-config-hosts", "sftp ssh hosts servers remote"),
+    se(0, "Connections", "Built-in SSH engine", "tg-ssh-native", "sftp ssh native client remote"),
+    se(0, "Connections", "Saved servers", "sec:Connections", "sftp ssh remote server remove forget"),
+    // General › Script Actions
+    se(0, "Script Actions", "Run script actions", "tg-script-actions", "shell scripts right-click context menu automation"),
+    se(0, "Script Actions", "Scripts folder", "sec:Script Actions", "shell scripts open folder location"),
+    // General › Software Update
+    se(0, "Software Update", "Check for updates", "sec:Software Update", "update version upgrade release install relaunch"),
+    // General › Developer
+    se(0, "Developer", "Frame rate meter", "tg-show-fps", "fps performance debug diagnostics"),
+    // Customization › Theme
+    se(2, "Theme", "Match macOS appearance", "tg-follow-appearance", "dark light mode system auto appearance"),
+    se(2, "Theme", "Theme presets", "sec:Theme", "palette color scheme preset dark light"),
+    // Customization › Interface Size
+    se(2, "Interface Size", "Interface size", "sec:Interface Size", "zoom scale text size bigger smaller font"),
+    // Customization › Colors
+    se(2, "Colors", "Background", "color:Background", "color colour window list hex"),
+    se(2, "Colors", "Text", "color:Text", "color colour font foreground hex"),
+    se(2, "Colors", "Mouseover", "color:Mouseover", "color colour hover highlight hex"),
+    // Customization › Menu
+    se(2, "Menu", "Menu color", "color:Menu color", "right-click context dropdown background colour hex"),
+    se(2, "Menu", "Letter color", "color:Letter color", "right-click context dropdown text colour hex"),
+    se(2, "Menu", "Opacity", "st-menu-opacity", "menu right-click transparency translucent"),
+    se(2, "Menu", "Text size", "st-menu-size", "menu right-click font size"),
+    // Customization › App Icon / Icon Pack
+    se(2, "App Icon", "App icon", "sec:App Icon", "dock finder icon background image upload color"),
+    se(2, "Icon Pack", "Icon pack", "sec:Icon Pack", "file icons custom image set macos icons"),
+];
+
+/// A search result: an owned copy of an entry plus its lowercase search text.
+#[derive(Clone, Debug)]
+pub(crate) struct SettingsSearchItem {
+    pub(crate) tab: usize,
+    pub(crate) section: String,
+    pub(crate) title: String,
+    pub(crate) anchor: String,
+    pub(crate) haystack: String,
+}
+
+pub(crate) fn settings_search_items() -> Vec<SettingsSearchItem> {
+    let item = |tab: usize, section: &str, title: &str, anchor: String, aliases: &str| SettingsSearchItem {
+        tab,
+        section: section.to_string(),
+        title: title.to_string(),
+        anchor,
+        haystack: format!("{title} {section} {} {aliases}", SETTINGS_TAB_NAMES[tab]).to_lowercase(),
+    };
+    let mut v: Vec<SettingsSearchItem> =
+        SETTINGS_INDEX.iter().map(|e| item(e.tab, e.section, e.title, e.anchor.to_string(), e.aliases)).collect();
+    for fav in sidebar_favorites() {
+        v.push(item(
+            0,
+            "Sidebar",
+            &format!("Show {} in Favorites", fav.label),
+            "sec:Sidebar".to_string(),
+            "favorites sidebar hide show",
+        ));
+    }
+    for a in KeyAction::ALL {
+        let words = a.key().replace('_', " ");
+        v.push(item(
+            1,
+            "Shortcuts",
+            a.label(),
+            format!("kb:{}", a.key()),
+            &format!("shortcut keybind keybinding hotkey keyboard key {words}"),
+        ));
+    }
+    v
+}
+
+/// Settings matching `query`, best first: every word of the query must
+/// appear in the title, section, tab or aliases. Titles that start with the
+/// query rank first, then titles containing it, then title words starting
+/// with its first word, then alias-only matches.
+pub(crate) fn search_settings(query: &str) -> Vec<SettingsSearchItem> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return Vec::new();
+    }
+    let words: Vec<&str> = q.split_whitespace().collect();
+    let mut hits: Vec<(u8, usize, SettingsSearchItem)> = settings_search_items()
+        .into_iter()
+        .enumerate()
+        .filter(|(_, it)| words.iter().all(|w| it.haystack.contains(w)))
+        .map(|(i, it)| {
+            let title = it.title.to_lowercase();
+            let rank = if title.starts_with(&q) {
+                0
+            } else if title.contains(&q) {
+                1
+            } else if title.split_whitespace().any(|tw| tw.starts_with(words[0])) {
+                2
+            } else {
+                3
+            };
+            (rank, i, it)
+        })
+        .collect();
+    hits.sort_by_key(|(rank, i, _)| (*rank, *i));
+    hits.into_iter().take(8).map(|(_, _, it)| it).collect()
+}
+
+/// The jump target while Settings builds its rows (set around the build in
+/// `Settings::render`), so free row helpers can highlight themselves.
+pub(crate) struct FlashTarget {
+    pub(crate) anchor: String,
+    pub(crate) scroll_pending: Rc<Cell<bool>>,
+    pub(crate) scroll: ScrollHandle,
+    pub(crate) seq: u64,
+}
+
+thread_local! {
+    static SETTINGS_FLASH: RefCell<Option<FlashTarget>> = const { RefCell::new(None) };
+}
+
+/// Mark a settings row as a search target (`key` is its anchor). Inside a
+/// section card the row sits in 16×12 px padding, so the highlight spreads
+/// over that to fill the cell.
+pub(crate) fn settings_anchor(key: &str, el: gpui::Div) -> gpui::Div {
+    settings_anchor_with(key, el, 16.0, 12.0)
+}
+
+pub(crate) fn settings_anchor_with(key: &str, el: gpui::Div, pad_x: f32, pad_y: f32) -> gpui::Div {
+    let hit = SETTINGS_FLASH.with(|f| {
+        f.borrow()
+            .as_ref()
+            .filter(|f| f.anchor == key)
+            .map(|f| (f.scroll_pending.clone(), f.scroll.clone(), f.seq))
+    });
+    let Some((pending, scroll, seq)) = hit else {
+        return el;
+    };
+    let t = theme();
+    // The overlay has no listeners, so clicks still reach the row's controls.
+    let glow = div()
+        .absolute()
+        .top(px(-pad_y))
+        .bottom(px(-pad_y))
+        .left(px(-pad_x))
+        .right(px(-pad_x))
+        .rounded_lg()
+        .bg(Theme::alpha(t.accent, 0x26))
+        .border_1()
+        .border_color(Theme::alpha(t.accent, 0x99))
+        .with_animation(
+            SharedString::from(format!("settings-flash-{seq}")),
+            Animation::new(Duration::from_millis(SETTINGS_FLASH_MS)),
+            // Solid for the first half, then fade out.
+            |el, d| el.opacity(if d < 0.5 { 1.0 } else { 1.0 - (d - 0.5) * 2.0 }),
+        );
+    // Scroll once, from where the row actually landed: bring it to just
+    // below the top of the view unless it's already fully visible.
+    let measure = gpui::canvas(
+        move |bounds, window, _| {
+            if !pending.replace(false) {
+                return;
+            }
+            let view = scroll.bounds();
+            if bounds.top() >= view.top() && bounds.bottom() <= view.bottom() {
+                return;
+            }
+            let off = scroll.offset();
+            let y = (off.y - (bounds.top() - view.top() - px(56.0))).min(px(0.0));
+            scroll.set_offset(point(off.x, y));
+            window.refresh();
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full();
+    el.relative().child(glow).child(measure)
+}
+
 fn settings_section(title: &str, subtitle: Option<&str>, rows: Vec<AnyElement>) -> AnyElement {
     let t = theme();
     let mut header = div()
@@ -2169,7 +2641,7 @@ fn settings_section(title: &str, subtitle: Option<&str>, rows: Vec<AnyElement>) 
         }
         card = card.child(div().px_4().py_3().child(row));
     }
-    card.into_any_element()
+    settings_anchor_with(&format!("sec:{title}"), card, 0.0, 0.0).into_any_element()
 }
 
 /// A "Reset to Default" button (used once per settings tab).
@@ -2358,7 +2830,7 @@ fn toggle_row(
         .child(knob)
         .on_click(on_click);
 
-    div()
+    settings_anchor(id, div()
         .w_full()
         .flex()
         .items_center()
@@ -2379,7 +2851,7 @@ fn toggle_row(
                         .child(desc.to_string()),
                 ),
         )
-        .child(switch)
+        .child(switch))
 }
 
 /// A settings row with a single push button on the right.
@@ -2391,7 +2863,7 @@ fn button_row(
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let t = theme();
-    div()
+    settings_anchor(id, div()
         .w_full()
         .flex()
         .items_center()
@@ -2422,7 +2894,7 @@ fn button_row(
                 .hover(|s| s.bg(rgb(t.hover)))
                 .child(label.to_string())
                 .on_click(on_click),
-        )
+        ))
 }
 
 /// A settings row with a −/+ stepper and a value label (used for numeric prefs).
@@ -2452,7 +2924,7 @@ fn stepper_row(
             .child(glyph.to_string())
     };
 
-    div()
+    settings_anchor(id, div()
         .w_full()
         .flex()
         .items_center()
@@ -2489,5 +2961,5 @@ fn stepper_row(
                         .child(value_label),
                 )
                 .child(button(SharedString::from(format!("{id}-inc")), "+").on_click(on_inc)),
-        )
+        ))
 }
