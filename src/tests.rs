@@ -2206,3 +2206,29 @@ fn settings_search_ranks_and_filters() {
     assert!(titles(first).iter().any(|t| t == first));
     assert!(search_settings("a").len() <= 8);
 }
+
+#[test]
+fn try_each_goes_on_past_failures_and_reports_them_together() {
+    let items = ["/d/a", "/d/b", "/d/c"].map(String::from);
+    let tried = RefCell::new(Vec::new());
+    let run = |bad: &[&str], reachable: bool| {
+        tried.borrow_mut().clear();
+        try_each(
+            &items,
+            |p| remote_name(p),
+            |p| {
+                tried.borrow_mut().push(p.clone());
+                if bad.contains(&p.as_str()) { Err("Permission denied.".into()) } else { Ok(()) }
+            },
+            || reachable,
+        )
+    };
+    assert_eq!(run(&[], true), Ok(()));
+    let e = run(&["/d/b"], true).unwrap_err();
+    assert_eq!(tried.borrow().len(), 3, "the third item was skipped");
+    assert_eq!(e, "1 of 3 items failed: “b”: Permission denied.");
+    // The server went away: no point waiting out a timeout per item.
+    let e = run(&["/d/a"], false).unwrap_err();
+    assert_eq!(tried.borrow().len(), 1);
+    assert!(e.contains("not tried"), "{e}");
+}

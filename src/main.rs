@@ -2407,7 +2407,11 @@ impl Shuffle {
                     Ok(entries) => {
                         this.tab_mut(pane).entries = entries;
                         this.tab_mut(pane).listed = Some(dir.clone());
-                        this.remote_error = None;
+                        // A refresh of the same folder leaves the error of the
+                        // operation it follows up.
+                        if !same_dir {
+                            this.remote_error = None;
+                        }
                         this.sort_tab(pane);
                         if this.tab(pane).find_query.is_some() {
                             this.recompute_find(pane);
@@ -2428,8 +2432,9 @@ impl Shuffle {
         .detach();
     }
 
-    /// Run a remote operation off-thread, then reload the pane (or show the
-    /// error). The closure captures the server + parameters it needs.
+    /// Run a remote operation off-thread, then reload the pane (it may have
+    /// done part of its work even when it failed) and show any error. The
+    /// closure captures the server + parameters it needs.
     fn run_remote<F>(&mut self, pane: usize, op: F, cx: &mut Context<Self>)
     where
         F: FnOnce() -> Result<(), String> + Send + 'static,
@@ -2437,18 +2442,11 @@ impl Shuffle {
         cx.spawn(async move |this, cx| {
             let result = cx.background_spawn(async move { op() }).await;
             let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => {
-                        this.remote_error = None;
-                        if pane < this.panes.len() {
-                            this.reload_pane(pane, cx);
-                        }
-                    }
-                    Err(e) => {
-                        this.remote_error = Some(e);
-                        cx.notify();
-                    }
+                this.remote_error = result.err();
+                if pane < this.panes.len() {
+                    this.reload_pane(pane, cx);
                 }
+                cx.notify();
             });
         })
         .detach();
@@ -2870,10 +2868,7 @@ impl Shuffle {
                 self.run_remote(
                     pane,
                     move || {
-                        for rp in &remote_paths {
-                            remote.delete(rp)?;
-                        }
-                        Ok(())
+                        try_each(&remote_paths, |p| remote_name(p), |p| remote.delete(p), || remote.home().is_ok())
                     },
                     cx,
                 );
@@ -3158,10 +3153,7 @@ impl Shuffle {
                 self.run_remote(
                     pane,
                     move || {
-                        for (from, to) in &moves {
-                            remote.rename(from, to)?;
-                        }
-                        Ok(())
+                        try_each(&moves, |m| remote_name(&m.0), |(from, to)| remote.rename(from, to), || remote.home().is_ok())
                     },
                     cx,
                 );
@@ -18324,6 +18316,42 @@ fn render_pdf_page(path: &Path, page: usize) -> Option<(Arc<RenderImage>, usize)
 
 fn lookup_info(path: &Path) -> Option<FileInfo> {
     INFO_CACHE.with(|c| c.borrow().get(path).cloned())
+}
+
+/// The last name in a remote path.
+fn remote_name(path: &str) -> String {
+    path.trim_end_matches('/').rsplit('/').next().unwrap_or(path).to_string()
+}
+
+/// Run `op` on every item, going on past the ones that fail, and report the
+/// failures together. Stops early only when `reachable` says the far side is
+/// gone (each further item would just wait for the same timeout).
+fn try_each<T>(
+    items: &[T],
+    name: impl Fn(&T) -> String,
+    op: impl Fn(&T) -> Result<(), String>,
+    reachable: impl Fn() -> bool,
+) -> Result<(), String> {
+    let mut failed: Vec<String> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let Err(e) = op(item) else { continue };
+        if items.len() == 1 {
+            return Err(e);
+        }
+        failed.push(format!("“{}”: {e}", name(item)));
+        if i + 1 < items.len() && !reachable() {
+            let rest = items.len() - i - 1;
+            return Err(format!("{} (stopped there, {} not tried)", failed.join("; "), items_label(rest)));
+        }
+    }
+    match failed.len() {
+        0 => Ok(()),
+        n => {
+            let more = if n > 3 { format!("; and {} more", n - 3) } else { String::new() };
+            failed.truncate(3);
+            Err(format!("{n} of {} items failed: {}{more}", items.len(), failed.join("; ")))
+        }
+    }
 }
 
 /// Do a remote transfer job's work on a background thread. With `resume`
