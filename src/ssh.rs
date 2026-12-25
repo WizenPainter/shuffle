@@ -29,7 +29,7 @@ use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use crate::{part_name, remote_sibling, Entry, JobProgress, Part, SftpServer, NAME_TAKEN};
+use crate::{part_name, remote_sibling, Entry, JobProgress, Part, SftpServer, UploadPlan, NAME_TAKEN};
 
 type Fut<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
@@ -989,25 +989,18 @@ async fn download_part(c: &Conn, remote: &str, local: &Path, prog: &JobProgress)
     Ok(())
 }
 
-/// Upload `local` (file or folder) to the remote path `dest`. A reconnect or
-/// retry skips what this job (`prog`) finished and continues what it started;
-/// anything else at `dest` is left alone, or replaced with `replace`.
+/// Upload the file or folder of `plan`. A reconnect or retry skips what this
+/// job (`prog`) finished and continues what it started; anything else at the
+/// destination is left alone, or replaced with `replace`.
 pub fn upload(
     server: &SftpServer,
-    local: &Path,
-    dest: &str,
+    plan: &Arc<UploadPlan>,
     replace: bool,
     prog: &Arc<JobProgress>,
     use_system: bool,
 ) -> Option<Result<(), String>> {
-    // Plan the whole tree first, so the bar knows the total.
-    let mut plan: Vec<(PathBuf, String, Option<u64>)> = Vec::new(); // (local, remote, Some(size) = file)
-    plan_upload(local, dest.to_string(), &mut plan);
-    let total: u64 = plan.iter().filter_map(|p| p.2).sum();
-    let prog = prog.clone();
-    let plan = Arc::new(plan);
+    let (plan, prog) = (plan.clone(), prog.clone());
     let base = prog.done.load(Ordering::Relaxed);
-    prog.add_total(total);
     run(server, use_system, move |c| {
         let (plan, prog) = (plan.clone(), prog.clone());
         Box::pin(async move {
@@ -1032,24 +1025,6 @@ pub fn upload(
             Ok(())
         })
     })
-}
-
-fn plan_upload(local: &Path, remote: String, out: &mut Vec<(PathBuf, String, Option<u64>)>) {
-    let Ok(md) = std::fs::symlink_metadata(local) else { return };
-    if md.is_dir() {
-        out.push((local.to_path_buf(), remote.clone(), None));
-        let mut kids: Vec<PathBuf> = std::fs::read_dir(local).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        kids.sort();
-        for k in kids {
-            if let Some(name) = k.file_name().map(|n| n.to_string_lossy().into_owned()) {
-                plan_upload(&k, join(&remote, &name), out);
-            }
-        }
-    } else if md.is_file() || md.file_type().is_symlink() {
-        // A symlink uploads what it points at (like `sftp put`).
-        let size = std::fs::metadata(local).map(|m| m.len()).unwrap_or(0);
-        out.push((local.to_path_buf(), remote, Some(size)));
-    }
 }
 
 /// Create a folder of the upload, unless this job already did.
@@ -1464,7 +1439,7 @@ mod tests {
             p2.paused.store(false, Relaxed);
             (a, b)
         });
-        upload(&srv, &src, &remote, false, &prog, false).unwrap().unwrap();
+        crate::sftp_upload_job(&srv, &src, &remote, false, &prog, false).unwrap();
         let (a, b) = watcher.join().unwrap();
         assert_eq!(a, b, "progress moved while paused");
         assert_eq!(prog.done.load(Relaxed), data.len() as u64);
@@ -1499,7 +1474,7 @@ mod tests {
                 let _ = Command::new("pkill").arg("-P").arg(&pid).status();
             });
             let remote2 = format!("{dir}/big2.bin");
-            upload(&srv, &src, &remote2, false, &prog, false).unwrap().unwrap();
+            crate::sftp_upload_job(&srv, &src, &remote2, false, &prog, false).unwrap();
             killer.join().unwrap();
             let back2 = tmp.join("back2.bin");
             download(&srv, &remote2, &back2, false, &Arc::new(JobProgress::default()), false).unwrap().unwrap();

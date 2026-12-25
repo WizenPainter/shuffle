@@ -847,7 +847,71 @@ pub(crate) fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system:
 /// Upload a local file/folder to the remote path `dest` (recursive for
 /// folders), replacing a file that is there.
 pub(crate) fn sftp_upload(server: &SftpServer, local: &Path, dest: &str, use_system: bool) -> Result<(), String> {
-    sftp_upload_job(server, local, dest, true, &Arc::new(JobProgress::default()), use_system)
+    let prog = Arc::new(JobProgress::default());
+    sftp_upload_job(server, local, dest, true, &prog, use_system)?;
+    skipped_notice(&prog).map_or(Ok(()), Err)
+}
+
+/// An upload item by item: (local path, remote path, `Some(size)` = a file).
+/// A folder comes before what is in it.
+pub(crate) type UploadPlan = Vec<(PathBuf, String, Option<u64>)>;
+
+/// Plan the upload of `local` to `dest`. What can't be sent from inside a
+/// folder is left out and noted in `skipped`: anything unreadable, broken
+/// links, links to folders (following those could go round in circles, or
+/// send the same tree many times over) and things that aren't files. Links to
+/// files send the file.
+pub(crate) fn plan_upload(local: &Path, dest: &str, skipped: &mut Vec<String>) -> Result<UploadPlan, String> {
+    fn walk(root: &Path, dir: &Path, remote: &str, out: &mut UploadPlan, skipped: &mut Vec<String>) -> std::io::Result<()> {
+        let listed = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        out.push((dir.to_path_buf(), remote.to_string(), None));
+        let mut kids: Vec<PathBuf> = listed.into_iter().map(|e| e.path()).collect();
+        kids.sort();
+        for k in kids {
+            let to = format!("{}/{}", remote.trim_end_matches('/'), path_label(&k));
+            let mut skip = |why: String| {
+                skipped.push(format!("“{}” ({why})", k.strip_prefix(root).unwrap_or(&k).display()));
+            };
+            let link = fs::symlink_metadata(&k).is_ok_and(|m| m.is_symlink());
+            match fs::metadata(&k) {
+                Err(_) if link => skip("a broken link".into()),
+                Err(e) => skip(e.to_string()),
+                Ok(m) if m.is_dir() && link => skip("a link to a folder".into()),
+                Ok(m) if m.is_dir() => {
+                    if let Err(e) = walk(root, &k, &to, out, skipped) {
+                        skipped.push(format!("“{}” ({e})", k.strip_prefix(root).unwrap_or(&k).display()));
+                    }
+                }
+                Ok(m) if m.is_file() => match fs::File::open(&k) {
+                    Ok(_) => out.push((k, to, Some(m.len()))),
+                    Err(e) => skip(e.to_string()),
+                },
+                Ok(_) => skip("not a file".into()),
+            }
+        }
+        Ok(())
+    }
+    let failed = |e: std::io::Error| format!("Couldn't read “{}”: {e}", path_label(local));
+    let md = fs::metadata(local).map_err(failed)?;
+    let mut out = Vec::new();
+    if md.is_dir() {
+        walk(local, local, dest, &mut out, skipped).map_err(failed)?;
+    } else {
+        out.push((local.to_path_buf(), dest.to_string(), Some(md.len())));
+    }
+    Ok(out)
+}
+
+/// What an upload left out, in one sentence.
+pub(crate) fn skipped_notice(prog: &JobProgress) -> Option<String> {
+    let skipped = prog.skipped.lock().ok()?;
+    let more = match skipped.len() {
+        0 => return None,
+        n if n > 5 => format!(" and {} more", n - 5),
+        _ => String::new(),
+    };
+    let shown = &skipped[..skipped.len().min(5)];
+    Some(format!("{} not uploaded: {}{more}", items_label(skipped.len()), shown.join(", ")))
 }
 
 /// `sftp_upload` as part of a job: `prog` carries what it has written across
@@ -860,16 +924,50 @@ pub(crate) fn sftp_upload_job(
     prog: &Arc<JobProgress>,
     use_system: bool,
 ) -> Result<(), String> {
-    if let Some(r) = ssh::upload(server, local, dest, replace, prog, use_system) {
+    // Plan the whole tree first, so the bar knows the total.
+    let mut skipped = Vec::new();
+    let plan = Arc::new(plan_upload(local, dest, &mut skipped)?);
+    let total: u64 = plan.iter().filter_map(|p| p.2).sum();
+    prog.add_total(total);
+    if let Ok(mut s) = prog.skipped.lock() {
+        s.append(&mut skipped);
+    }
+    if let Some(r) = ssh::upload(server, &plan, replace, prog, use_system) {
         return r;
     }
-    if !local.is_dir() {
-        return cli_upload_file(server, local, dest, replace, prog, use_system);
+    if plan[0].2.is_some() {
+        cli_upload_file(server, local, dest, replace, prog, use_system)?;
+    } else {
+        cli_upload_folder(server, &plan, prog, use_system)?;
     }
-    let l = sftp_quote(&local.to_string_lossy())?;
-    let r = sftp_batch(server, &format!("put -r {l} {}", sftp_quote(dest)?), use_system).map(|_| ());
-    prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
-    r
+    prog.done.fetch_add(total, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Upload a planned folder with the `sftp` command. Its own name must be
+/// free; everything below is then this job's, so a retry writes it again.
+fn cli_upload_folder(server: &SftpServer, plan: &UploadPlan, prog: &JobProgress, use_system: bool) -> Result<(), String> {
+    let dest = plan[0].1.as_str();
+    if !prog.part(dest).is_some_and(|p| p.done) {
+        if cli_stat(server, dest, use_system)?.is_some() {
+            return Err(NAME_TAKEN.into());
+        }
+        sftp_batch(server, &format!("mkdir {}", sftp_quote(dest)?), use_system)?;
+        prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
+    }
+    let mut script = String::new();
+    for (local, remote, size) in &plan[1..] {
+        match (sftp_quote(&local.to_string_lossy()), sftp_quote(remote), size) {
+            (Ok(_), Ok(r), None) => script.push_str(&format!("-mkdir {r}\n")),
+            (Ok(l), Ok(r), Some(_)) => script.push_str(&format!("put {l} {r}\n")),
+            (Err(e), ..) | (_, Err(e), _) => {
+                if let Ok(mut s) = prog.skipped.lock() {
+                    s.push(e);
+                }
+            }
+        }
+    }
+    sftp_batch(server, &script, use_system).map(|_| ())
 }
 
 /// One remote item as sftp's `ls -ln` shows it: a symlink as its target.

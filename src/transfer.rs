@@ -142,6 +142,8 @@ pub(crate) struct JobProgress {
     /// Remote transfers only: what this job has written so far, by final path.
     /// Shared with its retries, so they continue that and nothing else.
     pub(crate) parts: Arc<Mutex<HashMap<String, Part>>>,
+    /// Uploads only: what was left out, and why.
+    pub(crate) skipped: Mutex<Vec<String>>,
 }
 
 impl JobProgress {

@@ -2641,6 +2641,76 @@ mod live_sshd {
         }
     }
 
+    /// #97: a folder with links and unreadable parts uploads the rest and says
+    /// what it left out.
+    #[test]
+    #[ignore]
+    fn a_folder_upload_skips_and_reports_what_it_cannot_send() {
+        let s = Sshd::start("folder", "");
+        let top = s.local("proj");
+        fs::create_dir_all(top.join("locked")).unwrap();
+        fs::create_dir_all(top.join("sub [1]")).unwrap();
+        fs::write(top.join("sub [1]/a \"b\".txt"), b"a").unwrap();
+        fs::write(top.join("secret"), b"s").unwrap();
+        fs::write(top.join("z.txt"), b"z").unwrap();
+        std::os::unix::fs::symlink("sub [1]/a \"b\".txt", top.join("to-file")).unwrap();
+        std::os::unix::fs::symlink("..", top.join("to-folder")).unwrap();
+        std::os::unix::fs::symlink("nowhere", top.join("broken")).unwrap();
+        for p in ["locked", "secret"] {
+            fs::set_permissions(top.join(p), fs::Permissions::from_mode(0)).unwrap();
+        }
+        for native in [true, false] {
+            ssh::ENABLED.store(native, Ordering::Relaxed);
+            let dest = s.remote(&format!("proj {native}"));
+            let prog = Arc::new(JobProgress::default());
+            sftp_upload_job(&s.srv, &top, &dest, false, &prog, false).unwrap();
+            let d = Path::new(&dest);
+            assert_eq!(names_in(d), ["sub [1]", "z.txt", "to-file"].map(String::from).into_iter().collect());
+            assert_eq!(fs::read(d.join("sub [1]/a \"b\".txt")).unwrap(), b"a");
+            assert_eq!(fs::read(d.join("to-file")).unwrap(), b"a");
+            assert_eq!(prog.done.load(Ordering::Relaxed), 3);
+            let said = skipped_notice(&prog).unwrap();
+            assert!(said.starts_with("4 items not uploaded"), "{said}");
+            for n in ["“broken” (a broken link)", "“to-folder” (a link to a folder)", "“locked” (Permission", "“secret” (Permission"] {
+                assert!(said.contains(n), "{said}");
+            }
+            // The same job again has nothing left to do; another finds the
+            // name taken.
+            sftp_upload_job(&s.srv, &top, &dest, false, &Arc::new(prog.retry()), false).unwrap();
+            let e = sftp_upload_job(&s.srv, &top, &dest, false, &Arc::default(), false).unwrap_err();
+            assert_eq!(e, NAME_TAKEN);
+        }
+    }
+
+    /// A folder upload cut half way and retried ends up complete.
+    #[test]
+    #[ignore]
+    fn a_folder_upload_survives_lost_connections() {
+        let s = Sshd::start("tree", "");
+        let top = s.local("tree");
+        for i in 0..20 {
+            fs::create_dir_all(top.join(format!("d{i}"))).unwrap();
+            fs::write(top.join(format!("d{i}/f")), noise(700, 40 + i)).unwrap();
+        }
+        for (n, cut) in (0..24_000).step_by(1500).enumerate() {
+            let dest = s.remote(&format!("t{n}"));
+            sftp_home(&s.srv, false).unwrap();
+            let refuse = n % 2 == 0;
+            s.cut_after(cut, i64::MAX, refuse);
+            let prog = Arc::new(JobProgress::default());
+            let r = sftp_upload_job(&s.srv, &top, &dest, false, &prog, false);
+            s.heal();
+            if r.is_err() {
+                assert!(refuse, "{r:?}");
+                sftp_upload_job(&s.srv, &top, &dest, false, &Arc::new(prog.retry()), false).unwrap();
+            }
+            for i in 0..20 {
+                let f = Path::new(&dest).join(format!("d{i}/f"));
+                assert!(fs::read(f).unwrap() == noise(700, 40 + i), "cut={cut}");
+            }
+        }
+    }
+
     /// A cancelled upload or download leaves nothing behind, and the file it
     /// would have replaced untouched.
     #[test]
@@ -2674,4 +2744,25 @@ mod live_sshd {
         assert!(!back.exists());
         assert_eq!(s.leftovers(), Vec::<String>::new());
     }
+}
+
+#[test]
+fn plan_upload_leaves_out_and_notes_what_it_cannot_send() {
+    let d = scratch("plan-upload");
+    let top = d.join("top");
+    fs::create_dir_all(top.join("sub")).unwrap();
+    fs::write(top.join("sub/f"), b"12345").unwrap();
+    std::os::unix::fs::symlink("sub/f", top.join("file-link")).unwrap();
+    std::os::unix::fs::symlink("sub", top.join("dir-link")).unwrap();
+    std::os::unix::fs::symlink("gone", top.join("broken")).unwrap();
+    let mut skipped = Vec::new();
+    let plan = plan_upload(&top, "/srv/top", &mut skipped).unwrap();
+    let got: Vec<(&str, Option<u64>)> = plan.iter().map(|p| (p.1.as_str(), p.2)).collect();
+    assert_eq!(got, [("/srv/top", None), ("/srv/top/file-link", Some(5)), ("/srv/top/sub", None), ("/srv/top/sub/f", Some(5))]);
+    assert_eq!(skipped, ["“broken” (a broken link)", "“dir-link” (a link to a folder)"]);
+    // Asked for by itself, a link to a folder is followed; nothing at all is an error.
+    let plan = plan_upload(&top.join("dir-link"), "/srv/x", &mut skipped).unwrap();
+    assert_eq!(plan.len(), 2);
+    assert!(plan_upload(&top.join("broken"), "/srv/x", &mut skipped).is_err());
+    let _ = fs::remove_dir_all(&d);
 }

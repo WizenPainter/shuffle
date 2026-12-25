@@ -3094,7 +3094,11 @@ impl Shuffle {
                         this.jobs.retain(|j| j.id != id);
                         match &job {
                             RemoteJob::Upload { server, dir, locals, .. } => {
-                                this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx);
+                                match skipped_notice(&prog) {
+                                    // Stays up until dismissed.
+                                    Some(skipped) => this.remote_error = Some(format!("Upload to {} done, but {skipped}", server.name)),
+                                    None => this.set_notice(format!("Uploaded {} to {}", items_label(locals.len()), server.name), cx),
+                                }
                                 this.reload_remote_dir(server, dir, cx);
                             }
                             RemoteJob::Download { local, open_after, .. } => {
