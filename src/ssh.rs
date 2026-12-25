@@ -23,11 +23,13 @@ use std::time::Duration;
 use russh::client;
 use russh::keys::ssh_key::{self, HashAlg, PublicKey};
 use russh::keys::{PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh_sftp::client::error::Error as SftpError;
+use russh_sftp::client::fs::File as SftpFile;
 use russh_sftp::client::SftpSession;
-use russh_sftp::protocol::{OpenFlags, StatusCode};
+use russh_sftp::protocol::{FileAttributes, OpenFlags, StatusCode};
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 
-use crate::{Entry, JobProgress, SftpServer};
+use crate::{part_name, remote_sibling, Entry, JobProgress, Part, SftpServer, NAME_TAKEN};
 
 type Fut<'a, T> = Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
@@ -869,65 +871,132 @@ async fn checkpoint(prog: &JobProgress) -> Result<(), OpErr> {
 }
 
 
-/// Download `remote` (a file) to `local`. With `resume`, a shorter `local`
-/// is continued from where it stopped.
+fn answer(e: &SftpError) -> Option<StatusCode> {
+    match e {
+        SftpError::Status(s) => Some(s.status_code),
+        _ => None,
+    }
+}
+
+/// A read or write of file data failed. russh-sftp reports a refusal (disk
+/// full, quota) and a lost connection alike, so ask whether the server is
+/// still there.
+async fn data_err(c: &Conn, e: std::io::Error) -> OpErr {
+    let gone = || matches!(e.kind(), std::io::ErrorKind::TimedOut | std::io::ErrorKind::BrokenPipe);
+    let lost = !c.alive() || gone() || matches!(&c.sftp.canonicalize(".").await, Err(e) if answer(e).is_none());
+    let why = e.to_string();
+    let msg = match why.trim() {
+        "" | "Failure" => "The server couldn't transfer the file (is its disk full?).".to_string(),
+        why => why.to_string(),
+    };
+    OpErr { msg, lost }
+}
+
+/// What is at `path` itself (a symlink isn't followed); `None` = nothing.
+async fn lstat(c: &Conn, path: &str) -> Result<Option<FileAttributes>, OpErr> {
+    match c.sftp.symlink_metadata(path).await {
+        Ok(md) => Ok(Some(md)),
+        Err(e) if answer(&e) == Some(StatusCode::NoSuchFile) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Follow `path` through symlinks to the file it stands for, and what is
+/// there (`None` = nothing yet).
+async fn follow_links(c: &Conn, path: &str) -> Result<(String, Option<FileAttributes>), OpErr> {
+    let mut path = path.to_string();
+    for _ in 0..32 {
+        let md = lstat(c, &path).await?;
+        if !md.as_ref().is_some_and(|m| m.is_symlink()) {
+            return Ok((path, md));
+        }
+        let to = c.sftp.read_link(path.as_str()).await?.to_string();
+        path = if to.starts_with('/') { to } else { remote_sibling(&path, &to) };
+    }
+    Err(op_err("Too many levels of symbolic links."))
+}
+
+/// Download `remote` (a file) to `local`, under a temporary name until it is
+/// complete. A reconnect or retry continues what this job (`prog`) wrote,
+/// unless the server's file changed. Without `replace`, a taken name is an error.
 pub fn download(
     server: &SftpServer,
     remote: &str,
     local: &Path,
-    resume: bool,
+    replace: bool,
     prog: &Arc<JobProgress>,
     use_system: bool,
 ) -> Option<Result<(), String>> {
-    let (remote, local) = (remote.to_string(), local.to_path_buf());
-    let prog = prog.clone();
-    // Set after the first attempt: a reconnect continues the partial file.
-    let tried = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    run(server, use_system, move |c| {
-        let (remote, local, prog, tried) = (remote.clone(), local.clone(), prog.clone(), tried.clone());
+    let (remote, dest) = (remote.to_string(), local.to_path_buf());
+    let p = prog.clone();
+    let got = run(server, use_system, move |c| {
+        let (remote, local, prog) = (remote.clone(), dest.clone(), p.clone());
         Box::pin(async move {
-            let resume = resume || tried.swap(true, Ordering::Relaxed);
-            let size = c.sftp.metadata(remote.as_str()).await?.len();
-            let have = if resume { std::fs::metadata(&local).map(|m| m.len()).unwrap_or(0) } else { 0 };
-            let start = if have <= size { have } else { 0 };
-            if let Some(parent) = local.parent() {
-                tokio::fs::create_dir_all(parent).await?;
+            let r = download_part(c, &remote, &local, &prog).await;
+            if r.as_ref().is_err_and(|e| !e.lost && c.alive()) {
+                crate::discard_download(&prog, &local);
             }
-            let mut out = tokio::fs::OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(start == 0)
-                .open(&local)
-                .await?;
-            out.seek(std::io::SeekFrom::Start(start)).await?;
-            let mut src = c.sftp.open(remote.as_str()).await?;
-            src.seek(std::io::SeekFrom::Start(start)).await?;
-            prog.total.store(size, Ordering::Relaxed);
-            prog.done.store(start, Ordering::Relaxed);
-            let mut buf = vec![0u8; CHUNK];
-            loop {
-                checkpoint(&prog).await?;
-                let n = src.read(&mut buf).await.map_err(|e| OpErr { msg: e.to_string(), lost: true })?;
-                if n == 0 {
-                    break;
-                }
-                out.write_all(&buf[..n]).await?;
-                prog.done.fetch_add(n as u64, Ordering::Relaxed);
-            }
-            out.flush().await?;
-            Ok(())
+            r
         })
-    })
+    })?;
+    Some(got.and_then(|()| crate::finish_download(prog, local, replace)))
 }
 
-/// Upload `local` (file or folder) to the remote path `dest`. With
-/// `resume`, files already there in full are skipped and shorter ones
-/// continued.
+async fn download_part(c: &Conn, remote: &str, local: &Path, prog: &JobProgress) -> Result<(), OpErr> {
+    let key = local.to_string_lossy();
+    let md = c.sftp.metadata(remote).await?;
+    let size = md.len();
+    let stamp = (size, md.modified().ok());
+    if let Some(parent) = local.parent() {
+        tokio::fs::create_dir_all(parent).await?;
+    }
+    let mut open = tokio::fs::OpenOptions::new();
+    open.write(true);
+    let (temp, start) = match prog.part(&key) {
+        Some(p) => {
+            let have = std::fs::metadata(local.with_file_name(&p.temp)).map(|m| m.len()).unwrap_or(0);
+            let start = if p.stamp == stamp && have <= size { have } else { 0 };
+            open.create(true).truncate(start == 0);
+            (p.temp, start)
+        }
+        None => {
+            open.create_new(true);
+            (part_name("part"), 0)
+        }
+    };
+    let mut out = open.open(local.with_file_name(&temp)).await?;
+    prog.set_part(&key, Some(Part { temp, stamp, ..Default::default() }));
+    out.seek(std::io::SeekFrom::Start(start)).await?;
+    let mut src = c.sftp.open(remote).await?;
+    src.seek(std::io::SeekFrom::Start(start)).await?;
+    prog.total.store(size, Ordering::Relaxed);
+    prog.done.store(start, Ordering::Relaxed);
+    let mut buf = vec![0u8; CHUNK];
+    loop {
+        checkpoint(prog).await?;
+        let n = match src.read(&mut buf).await {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(e) => {
+                out.flush().await?;
+                return Err(data_err(c, e).await);
+            }
+        };
+        out.write_all(&buf[..n]).await?;
+        prog.done.fetch_add(n as u64, Ordering::Relaxed);
+    }
+    out.flush().await?;
+    Ok(())
+}
+
+/// Upload `local` (file or folder) to the remote path `dest`. A reconnect or
+/// retry skips what this job (`prog`) finished and continues what it started;
+/// anything else at `dest` is left alone, or replaced with `replace`.
 pub fn upload(
     server: &SftpServer,
     local: &Path,
     dest: &str,
-    resume: bool,
+    replace: bool,
     prog: &Arc<JobProgress>,
     use_system: bool,
 ) -> Option<Result<(), String>> {
@@ -939,23 +1008,26 @@ pub fn upload(
     let plan = Arc::new(plan);
     let base = prog.done.load(Ordering::Relaxed);
     prog.add_total(total);
-    // Set after the first attempt: a reconnect continues partial files.
-    let tried = Arc::new(std::sync::atomic::AtomicBool::new(false));
     run(server, use_system, move |c| {
-        let (plan, prog, tried) = (plan.clone(), prog.clone(), tried.clone());
+        let (plan, prog) = (plan.clone(), prog.clone());
         Box::pin(async move {
-            let resume = resume || tried.swap(true, Ordering::Relaxed);
             prog.done.store(base, Ordering::Relaxed);
             for (local, remote, size) in plan.iter() {
                 checkpoint(&prog).await?;
-                match size {
-                    None => {
-                        if !(resume && c.sftp.try_exists(remote.as_str()).await.unwrap_or(false)) {
-                            c.sftp.create_dir(remote.as_str()).await?;
-                        }
+                let at = prog.done.load(Ordering::Relaxed);
+                let Some(size) = size else {
+                    make_dir(c, remote, &prog).await?;
+                    continue;
+                };
+                // In a folder this job made, every name is its own.
+                let own = plan[0].2.is_none();
+                if let Err(e) = upload_file(c, local, remote, own, replace, at, &prog).await {
+                    if !e.lost && c.alive() {
+                        let _ = discard_part(c, &prog, remote).await;
                     }
-                    Some(size) => upload_file(c, local, remote, *size, resume, &prog).await?,
+                    return Err(e);
                 }
+                prog.done.store(at + size, Ordering::Relaxed);
             }
             Ok(())
         })
@@ -980,27 +1052,39 @@ fn plan_upload(local: &Path, remote: String, out: &mut Vec<(PathBuf, String, Opt
     }
 }
 
-async fn upload_file(c: &Conn, local: &Path, remote: &str, size: u64, resume: bool, prog: &JobProgress) -> Result<(), OpErr> {
-    let have = if resume {
-        c.sftp.metadata(remote).await.map(|m| m.len()).unwrap_or(0)
-    } else {
-        0
-    };
-    // Writes are pipelined (up to 64 × 32 KiB in flight), so after a drop
-    // the remote size can run ahead of the contiguous data: rewrite the last
-    // few MiB rather than trust it.
-    const REWRITE: u64 = 4 * 1024 * 1024;
-    let start = if have <= size { have.saturating_sub(REWRITE) } else { 0 };
-    prog.done.fetch_add(start, Ordering::Relaxed);
+/// Create a folder of the upload, unless this job already did.
+async fn make_dir(c: &Conn, remote: &str, prog: &JobProgress) -> Result<(), OpErr> {
+    let sent = prog.part(remote);
+    if sent.as_ref().is_some_and(|p| p.done) {
+        return Ok(());
+    }
+    let mut part = Part { temp: remote.into(), target: remote.into(), ..Default::default() };
+    prog.set_part(remote, Some(part.clone()));
+    if let Err(e) = c.sftp.create_dir(remote).await {
+        let e = OpErr::from(e);
+        if e.lost {
+            return Err(e);
+        }
+        let there = lstat(c, remote).await?;
+        // Made by the try whose answer was lost?
+        if sent.is_none() || !there.as_ref().is_some_and(|m| m.is_dir()) {
+            prog.set_part(remote, None);
+            return Err(if there.is_some() { op_err(NAME_TAKEN) } else { e });
+        }
+    }
+    part.done = true;
+    prog.set_part(remote, Some(part));
+    Ok(())
+}
+
+/// Send `local` from `start` on into `out`, and close it.
+async fn send(c: &Conn, local: &Path, mut out: SftpFile, start: u64, at: u64, prog: &JobProgress) -> Result<(), OpErr> {
+    prog.done.store(at + start, Ordering::Relaxed);
     let mut src = tokio::fs::File::open(local).await?;
     src.seek(std::io::SeekFrom::Start(start)).await?;
-    let flags = if start == 0 {
-        OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE
-    } else {
-        OpenFlags::WRITE
-    };
-    let mut out = c.sftp.open_with_flags(remote, flags).await?;
-    out.seek(std::io::SeekFrom::Start(start)).await.map_err(|e| OpErr { msg: e.to_string(), lost: true })?;
+    if let Err(e) = out.seek(std::io::SeekFrom::Start(start)).await {
+        return Err(data_err(c, e).await);
+    }
     let mut buf = vec![0u8; CHUNK];
     loop {
         checkpoint(prog).await?;
@@ -1008,11 +1092,258 @@ async fn upload_file(c: &Conn, local: &Path, remote: &str, size: u64, resume: bo
         if n == 0 {
             break;
         }
-        out.write_all(&buf[..n]).await.map_err(|e| OpErr { msg: e.to_string(), lost: true })?;
+        if let Err(e) = out.write_all(&buf[..n]).await {
+            return Err(data_err(c, e).await);
+        }
         prog.done.fetch_add(n as u64, Ordering::Relaxed);
     }
-    out.shutdown().await.map_err(|e| OpErr { msg: e.to_string(), lost: true })?;
+    match out.shutdown().await {
+        Ok(()) => Ok(()),
+        Err(e) => Err(data_err(c, e).await),
+    }
+}
+
+/// Upload one file. It goes to a temporary name in the same folder and is
+/// swapped in once complete, with the permissions and owner of the file it
+/// replaces. Where that can't be done (the folder isn't writable, the owner
+/// can't be kept) the file is written in place, as `own` files always are.
+/// `at` is the job's byte count when this file starts.
+async fn upload_file(
+    c: &Conn,
+    local: &Path,
+    remote: &str,
+    own: bool,
+    replace: bool,
+    at: u64,
+    prog: &JobProgress,
+) -> Result<(), OpErr> {
+    let md = std::fs::metadata(local)?;
+    let stamp = (md.len(), md.modified().ok());
+    let mut before = prog.part(remote);
+    if before.as_ref().is_some_and(|p| p.done) {
+        return Ok(());
+    }
+    if own || before.as_ref().is_some_and(|p| p.temp == remote) {
+        return write_own(c, local, remote, stamp, at, prog).await;
+    }
+    if let Some(p) = before.as_mut().filter(|p| p.swapping) {
+        if settle_swap(c, p).await? {
+            p.done = true;
+            prog.set_part(remote, before);
+            return Ok(());
+        }
+        (p.swapping, p.aside) = (false, None);
+        prog.set_part(remote, before.clone());
+    }
+    let (target, old) = if replace { follow_links(c, remote).await? } else { (remote.to_string(), lstat(c, remote).await?) };
+    if let Some(old) = &old {
+        if !replace {
+            return Err(op_err(NAME_TAKEN));
+        }
+        if old.is_dir() {
+            return Err(op_err("There's a folder with that name."));
+        }
+        if old.is_character() || old.is_block() || old.is_fifo() {
+            return write_in_place(c, local, &target, at, prog).await;
+        }
+        // A read-only file is refused, even where its folder would let us
+        // replace it.
+        c.sftp.open_with_flags(target.as_str(), OpenFlags::WRITE).await?.close().await?;
+    }
+    if before.as_ref().is_some_and(|p| p.target != target) {
+        discard_part(c, prog, remote).await?;
+        before = None;
+    }
+    // Continue what this job wrote, if it is of this same version.
+    let mut start = 0;
+    if let Some(p) = before.as_ref().filter(|p| p.stamp == stamp) {
+        start = resume_from(lstat(c, &p.temp).await?, stamp.0);
+    }
+    let flags = match (&before, start) {
+        (None, _) => OpenFlags::CREATE | OpenFlags::EXCLUDE | OpenFlags::WRITE,
+        (_, 0) => OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE,
+        _ => OpenFlags::WRITE,
+    };
+    let mut attrs = FileAttributes::empty();
+    // Never more readable, while it is written, than the file it replaces.
+    attrs.permissions = old.as_ref().and_then(|o| o.permissions).map(|m| (m & 0o700) | 0o600);
+    let temp = before.map_or_else(|| remote_sibling(&target, &part_name("part")), |p| p.temp);
+    let mut part = Part { temp: temp.clone(), target: target.clone(), stamp, ..Default::default() };
+    prog.set_part(remote, Some(part.clone()));
+    let out = match c.sftp.open_with_flags_and_attributes(temp.as_str(), flags, attrs).await {
+        Ok(f) => f,
+        Err(e) if old.is_some() && answer(&e) == Some(StatusCode::PermissionDenied) => {
+            prog.set_part(remote, None);
+            return write_in_place(c, local, &target, at, prog).await;
+        }
+        Err(e) => return Err(e.into()),
+    };
+    if let Some(old) = &old {
+        let new = out.metadata().await?;
+        if (new.uid, new.gid) != (old.uid, old.gid) {
+            let mut owner = FileAttributes::empty();
+            (owner.uid, owner.gid) = (old.uid, old.gid);
+            match out.set_metadata(owner).await {
+                Err(e) if answer(&e).is_some() => {
+                    let _ = out.close().await;
+                    discard_part(c, prog, remote).await?;
+                    return write_in_place(c, local, &target, at, prog).await;
+                }
+                r => r?,
+            }
+        }
+    }
+    send(c, local, out, start, at, prog).await?;
+    if let Some(mode) = old.as_ref().and_then(|o| o.permissions) {
+        let mut perms = FileAttributes::empty();
+        perms.permissions = Some(mode & 0o7777);
+        match c.sftp.set_metadata(temp.as_str(), perms).await {
+            Err(e) if answer(&e).is_some() => {
+                discard_part(c, prog, remote).await?;
+                return write_in_place(c, local, &target, at, prog).await;
+            }
+            r => r?,
+        }
+    }
+    part.swapping = true;
+    prog.set_part(remote, Some(part.clone()));
+    if old.is_some() {
+        match c.sftp.posix_rename(temp.as_str(), target.as_str()).await {
+            Ok(true) => {}
+            Ok(false) => swap_in_two_steps(c, remote, &mut part, prog).await?,
+            Err(e) if answer(&e) == Some(StatusCode::OpUnsupported) => swap_in_two_steps(c, remote, &mut part, prog).await?,
+            Err(e) => return Err(e.into()),
+        }
+    } else if let Err(e) = c.sftp.rename(temp.as_str(), target.as_str()).await {
+        // A plain rename refuses a name that was taken meanwhile.
+        match answer(&e) {
+            Some(_) if lstat(c, &target).await?.is_some() => return Err(op_err(NAME_TAKEN)),
+            // A drop box that lets files in but not renamed.
+            Some(StatusCode::PermissionDenied | StatusCode::OpUnsupported) if target == remote => {
+                discard_part(c, prog, remote).await?;
+                return write_own(c, local, remote, stamp, at, prog).await;
+            }
+            _ => return Err(e.into()),
+        }
+    }
+    (part.done, part.aside) = (true, None);
+    prog.set_part(remote, Some(part));
     Ok(())
+}
+
+/// Writes are pipelined (up to 64 × 32 KiB in flight), so after a drop the
+/// remote size can run ahead of the contiguous data: rewrite the last few MiB
+/// rather than trust it.
+fn resume_from(there: Option<FileAttributes>, size: u64) -> u64 {
+    const REWRITE: u64 = 4 * 1024 * 1024;
+    let have = there.map_or(0, |m| m.len());
+    if have <= size { have.saturating_sub(REWRITE) } else { 0 }
+}
+
+/// Write a new file under its final name, continuing it only if this job
+/// started it.
+async fn write_own(
+    c: &Conn,
+    local: &Path,
+    remote: &str,
+    stamp: (u64, Option<std::time::SystemTime>),
+    at: u64,
+    prog: &JobProgress,
+) -> Result<(), OpErr> {
+    let start = match prog.part(remote) {
+        Some(p) if p.stamp == stamp => resume_from(lstat(c, remote).await?, stamp.0),
+        _ => 0,
+    };
+    let flags = if start == 0 { OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE } else { OpenFlags::WRITE };
+    let out = c.sftp.open_with_flags(remote, flags).await?;
+    let mut part = Part { temp: remote.into(), target: remote.into(), stamp, ..Default::default() };
+    prog.set_part(remote, Some(part.clone()));
+    send(c, local, out, start, at, prog).await?;
+    part.done = true;
+    prog.set_part(remote, Some(part));
+    Ok(())
+}
+
+/// Overwrite an existing file where it is, always from the start.
+async fn write_in_place(c: &Conn, local: &Path, target: &str, at: u64, prog: &JobProgress) -> Result<(), OpErr> {
+    let out = c.sftp.open_with_flags(target, OpenFlags::TRUNCATE | OpenFlags::WRITE).await?;
+    send(c, local, out, 0, at, prog).await
+}
+
+/// Replace `part.target` on a server without an atomic replace: the old file
+/// moves aside, the new one in, and the old one back if that fails.
+async fn swap_in_two_steps(c: &Conn, key: &str, part: &mut Part, prog: &JobProgress) -> Result<(), OpErr> {
+    let aside = remote_sibling(&part.target, &part_name("old"));
+    part.aside = Some(aside.clone());
+    prog.set_part(key, Some(part.clone()));
+    c.sftp.rename(part.target.as_str(), aside.as_str()).await?;
+    if let Err(e) = c.sftp.rename(part.temp.as_str(), part.target.as_str()).await {
+        let mut e = OpErr::from(e);
+        // (Lost: the next try finds both and puts things right.)
+        if !e.lost && c.sftp.rename(aside.as_str(), part.target.as_str()).await.is_err() {
+            e.msg.push_str(&format!(" The previous version is on the server as “{aside}”."));
+        }
+        return Err(e);
+    }
+    remove_aside(c, &aside).await
+}
+
+/// Remove the replaced version. A lost connection is an error, so that the
+/// next try comes back for it.
+async fn remove_aside(c: &Conn, aside: &str) -> Result<(), OpErr> {
+    match c.sftp.remove_file(aside).await {
+        Err(e) if answer(&e).is_none() => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// After a swap whose answer never came: true if the new file is in place.
+/// Otherwise the old one is, put back from aside if need be.
+async fn settle_swap(c: &Conn, p: &Part) -> Result<bool, OpErr> {
+    let temp = lstat(c, &p.temp).await?;
+    let now = lstat(c, &p.target).await?;
+    let Some(aside) = &p.aside else {
+        return Ok(temp.is_none() && now.is_some_and(|m| m.len() == p.stamp.0));
+    };
+    let old = lstat(c, aside).await?;
+    if now.is_none() && old.is_some() {
+        c.sftp.rename(aside.as_str(), p.target.as_str()).await?;
+        return Ok(false);
+    }
+    let swapped = temp.is_none() && now.is_some();
+    if swapped && old.is_some() {
+        remove_aside(c, aside).await?;
+    }
+    Ok(swapped)
+}
+
+/// Drop an unfinished part: the previous version back in place, the
+/// temporary file removed.
+async fn discard_part(c: &Conn, prog: &JobProgress, key: &str) -> Result<(), OpErr> {
+    let Some(p) = prog.part(key).filter(|p| !p.done) else { return Ok(()) };
+    if !(p.swapping && settle_swap(c, &p).await?) && lstat(c, &p.temp).await?.is_some_and(|m| !m.is_dir()) {
+        c.sftp.remove_file(p.temp.as_str()).await?;
+    }
+    prog.set_part(key, None);
+    Ok(())
+}
+
+/// Remove the temporary files an abandoned upload left behind.
+pub fn discard_upload(server: &SftpServer, prog: &Arc<JobProgress>, use_system: bool) -> Option<Result<(), String>> {
+    let keys: Vec<String> = prog.parts.lock().ok()?.iter().filter(|(_, p)| !p.done).map(|(k, _)| k.clone()).collect();
+    if keys.is_empty() {
+        return Some(Ok(()));
+    }
+    let prog = prog.clone();
+    run(server, use_system, move |c| {
+        let (keys, prog) = (keys.clone(), prog.clone());
+        Box::pin(async move {
+            for key in &keys {
+                discard_part(c, &prog, key).await?;
+            }
+            Ok(())
+        })
+    })
 }
 
 #[cfg(test)]
@@ -1092,7 +1423,7 @@ mod tests {
         }
     }
 
-    /// Big transfers report progress, pause, cancel, resume after a cancel,
+    /// Big transfers report progress, pause, cancel,
     /// and survive the connection being killed mid-way. Needs the test server
     /// (see unknown_host_live) plus SHUFFLE_SSH_KNOWN_HOSTS, SHUFFLE_TEST_SFTP_DIR
     /// and SHUFFLE_TEST_SSHD_PID (to kill its session processes).
@@ -1139,7 +1470,7 @@ mod tests {
         assert_eq!(prog.done.load(Relaxed), data.len() as u64);
         assert_eq!(prog.total.load(Relaxed), data.len() as u64);
 
-        // Download, cancelled half way: an error, a partial file.
+        // Download, cancelled half way: an error, and nothing left behind.
         let dst = tmp.join("back.bin");
         let prog = Arc::new(JobProgress::default());
         let p2 = prog.clone();
@@ -1152,13 +1483,9 @@ mod tests {
         let err = download(&srv, &remote, &dst, false, &prog, false).unwrap().unwrap_err();
         canceller.join().unwrap();
         assert_eq!(err, "cancelled");
-        let partial = std::fs::metadata(&dst).unwrap().len();
-        assert!(partial > 0 && partial < data.len() as u64, "{partial}");
-
-        // Resume: continues from the partial file and matches exactly.
-        let prog = Arc::new(JobProgress::default());
-        download(&srv, &remote, &dst, true, &prog, false).unwrap().unwrap();
-        assert_eq!(std::fs::read(&dst).unwrap(), data, "resumed download differs");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 1, "only the source is left");
+        download(&srv, &remote, &dst, false, &Arc::new(JobProgress::default()), false).unwrap().unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), data, "download differs");
 
         // Kill the server side of the connection mid-upload: the transfer
         // reconnects by itself and still lands intact.

@@ -139,9 +139,31 @@ pub(crate) struct JobProgress {
     pub(crate) cancel: AtomicBool,
     /// Remote transfers only: hold at the next chunk until cleared.
     pub(crate) paused: AtomicBool,
+    /// Remote transfers only: what this job has written so far, by final path.
+    /// Shared with its retries, so they continue that and nothing else.
+    pub(crate) parts: Arc<Mutex<HashMap<String, Part>>>,
 }
 
 impl JobProgress {
+    /// Fresh progress for another try at the same job.
+    pub(crate) fn retry(&self) -> Self {
+        JobProgress { parts: self.parts.clone(), ..Default::default() }
+    }
+
+    pub(crate) fn part(&self, path: &str) -> Option<Part> {
+        self.parts.lock().ok()?.get(path).cloned()
+    }
+
+    /// Record (or, with `None`, forget) what this job wrote for `path`.
+    pub(crate) fn set_part(&self, path: &str, part: Option<Part>) {
+        if let Ok(mut m) = self.parts.lock() {
+            match part {
+                Some(p) => m.insert(path.to_string(), p),
+                None => m.remove(path),
+            };
+        }
+    }
+
     pub(crate) fn add_total(&self, n: u64) {
         self.total.fetch_add(n, Ordering::Relaxed);
     }

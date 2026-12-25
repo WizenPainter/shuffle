@@ -2793,7 +2793,7 @@ impl Shuffle {
             .unwrap_or_else(|| "download".into());
         let dest_dir = dest_dir.unwrap_or_else(|| home_dir().join("Downloads"));
         // Finder-style "name 2.ext" when the name is taken, like uploads.
-        let taken = names_in(&dest_dir);
+        let taken = self.taken_in(&dest_dir);
         let local = dest_dir.join(unique_name_among(&name, false, &taken));
         if let Remote::Sftp(server) = remote.clone() {
             let remote = remote_path.to_string_lossy().into_owned();
@@ -2827,6 +2827,19 @@ impl Shuffle {
         .detach();
     }
 
+    /// The names in `dir`, and those server downloads still on their way will
+    /// have there.
+    fn taken_in(&self, dir: &Path) -> HashSet<String> {
+        let mut taken = names_in(dir);
+        taken.extend(self.jobs.iter().filter_map(|j| match &j.remote {
+            Some(RemoteJob::Download { local, .. }) if local.parent() == Some(dir) => {
+                local.file_name().map(|n| n.to_string_lossy().into_owned())
+            }
+            _ => None,
+        }));
+        taken
+    }
+
     /// Copy items on `remote` (files or, from a phone, whole folders) into
     /// the local folder `dest`, keeping both when a name is taken there. The
     /// folder watcher refreshes whichever pane shows `dest`.
@@ -2836,7 +2849,7 @@ impl Shuffle {
         }
         // Servers: one transfer per file, with progress, pause and resume.
         if let Remote::Sftp(server) = &remote {
-            let mut taken = names_in(&dest);
+            let mut taken = self.taken_in(&dest);
             for p in paths {
                 let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let unique = unique_name_among(&name, false, &taken);
@@ -3049,12 +3062,11 @@ impl Shuffle {
     /// Start (or, with `retry_id`, resume) a server transfer in the progress
     /// panel: bytes, pause/resume, cancel, and Retry if the connection drops.
     fn start_remote_job(&mut self, job: RemoteJob, label: String, retry_id: Option<u64>, cx: &mut Context<Self>) {
-        let resume = retry_id.is_some();
         let (id, prog) = match retry_id.and_then(|rid| self.jobs.iter_mut().find(|j| j.id == rid)) {
             Some(_) => {
                 let ticking = self.jobs.iter().any(|j| j.error.is_none());
                 let j = self.jobs.iter_mut().find(|j| Some(j.id) == retry_id).expect("found above");
-                j.prog = Arc::new(JobProgress::default());
+                j.prog = Arc::new(j.prog.retry());
                 j.error = None;
                 j.started = Instant::now() - Duration::from_secs(1);
                 let out = (j.id, j.prog.clone());
@@ -3075,7 +3087,7 @@ impl Shuffle {
         let work = job.clone();
         cx.spawn(async move |this, cx| {
             let p = prog.clone();
-            let result = cx.background_spawn(async move { run_remote_job(&work, resume, &p, use_system) }).await;
+            let result = cx.background_spawn(async move { run_remote_job(&work, &p, use_system) }).await;
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok(()) => {
@@ -3096,18 +3108,22 @@ impl Shuffle {
                     }
                     Err(e) if e == "cancelled" => {
                         this.jobs.retain(|j| j.id != id);
-                        // Remove what the cancelled job had started writing
-                        // (always new names, so nothing that existed before).
+                        // Remove what the cancelled job had written (and
+                        // nothing it hadn't).
                         let use_system = prefs().ssh_use_system;
                         match &job {
                             RemoteJob::Upload { server, dir, plan, .. } => {
                                 let planned = plan.lock().ok().and_then(|p| p.clone()).unwrap_or_default();
                                 let (server, dir) = (server.clone(), dir.clone());
+                                let prog = prog.clone();
                                 cx.spawn(async move |this, cx| {
                                     let s = server.clone();
                                     cx.background_spawn(async move {
+                                        discard_upload(&s, &prog, use_system);
                                         for (_, remote) in planned {
-                                            let _ = sftp_delete(&s, &remote, use_system);
+                                            if prog.part(&remote).is_some_and(|p| p.done) {
+                                                let _ = sftp_delete(&s, &remote, use_system);
+                                            }
                                         }
                                     })
                                     .await;
@@ -3115,9 +3131,7 @@ impl Shuffle {
                                 })
                                 .detach();
                             }
-                            RemoteJob::Download { local, .. } => {
-                                let _ = fs::remove_file(local);
-                            }
+                            RemoteJob::Download { local, .. } => discard_download(&prog, local),
                         }
                         this.set_notice("Transfer cancelled".into(), cx);
                     }
@@ -4264,7 +4278,7 @@ impl Shuffle {
                     ))
                     .child(icon_button(("job-dismiss", id as usize), "✕", "Dismiss").on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.jobs.retain(|j| j.id != id);
+                            this.dismiss_remote_job(id, cx);
                             cx.notify();
                         },
                     )));
@@ -4335,6 +4349,20 @@ impl Shuffle {
             return;
         };
         self.start_remote_job(job, label, Some(id), cx);
+    }
+
+    /// Give up on a failed server transfer: remove its unfinished files.
+    fn dismiss_remote_job(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(ix) = self.jobs.iter().position(|j| j.id == id) else { return };
+        let job = self.jobs.remove(ix);
+        let use_system = prefs().ssh_use_system;
+        match job.remote {
+            Some(RemoteJob::Upload { server, .. }) => {
+                cx.background_spawn(async move { discard_upload(&server, &job.prog, use_system) }).detach();
+            }
+            Some(RemoteJob::Download { local, .. }) => discard_download(&job.prog, &local),
+            None => {}
+        }
     }
 
     /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
@@ -18402,21 +18430,11 @@ fn try_each<T>(
     }
 }
 
-/// Do a remote transfer job's work on a background thread. With `resume`
-/// (a Retry), finished files are skipped and partial ones continued.
-fn run_remote_job(job: &RemoteJob, resume: bool, prog: &Arc<JobProgress>, use_system: bool) -> Result<(), String> {
+/// Do a remote transfer job's work on a background thread. On a Retry, the
+/// files `prog` has on record are skipped or continued.
+fn run_remote_job(job: &RemoteJob, prog: &Arc<JobProgress>, use_system: bool) -> Result<(), String> {
     match job {
-        RemoteJob::Download { server, remote, local, .. } => {
-            if let Some(r) = ssh::download(server, remote, local, resume, prog, use_system) {
-                return r;
-            }
-            // The ssh-command path has no byte progress: report it whole.
-            sftp_get(server, remote, local, use_system)?;
-            let n = fs::metadata(local).map(|m| m.len()).unwrap_or(0);
-            prog.add_total(n);
-            prog.done.fetch_add(n, Ordering::Relaxed);
-            Ok(())
-        }
+        RemoteJob::Download { server, remote, local, .. } => sftp_get_job(server, remote, local, false, prog, use_system),
         RemoteJob::Upload { server, dir, locals, plan } => {
             // Pick names once (never overwriting: a taken name gets " 2").
             let planned = match plan.lock().ok().and_then(|p| p.clone()) {
@@ -18443,10 +18461,7 @@ fn run_remote_job(job: &RemoteJob, resume: bool, prog: &Arc<JobProgress>, use_sy
                 if prog.cancel.load(Ordering::Relaxed) {
                     return Err("cancelled".into());
                 }
-                match ssh::upload(server, local, dest, resume, prog, use_system) {
-                    Some(r) => r?,
-                    None => sftp_upload(server, local, dest, use_system)?,
-                }
+                sftp_upload_job(server, local, dest, false, prog, use_system)?;
             }
             Ok(())
         }
