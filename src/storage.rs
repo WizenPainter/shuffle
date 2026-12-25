@@ -87,6 +87,40 @@ pub(crate) fn write_string_list(name: &str, items: &[String]) {
     }
 }
 
+/// The addresses typed in Connect to Server, most recent first. Passwords are
+/// never kept; ones saved by earlier versions are removed from the file here.
+pub(crate) fn load_server_history(file: &Path) -> Vec<String> {
+    let Ok(text) = fs::read_to_string(file) else { return Vec::new() };
+    let saved: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
+    let mut kept: Vec<String> = Vec::new();
+    for url in saved.iter().filter_map(|l| without_password(l)) {
+        if !kept.contains(&url) {
+            kept.push(url);
+        }
+    }
+    if kept != saved {
+        save_server_history(file, &kept);
+    } else {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(file, fs::Permissions::from_mode(0o600));
+    }
+    kept
+}
+
+/// Save the addresses in a file only this user can read.
+pub(crate) fn save_server_history(file: &Path, urls: &[String]) {
+    use std::io::Write;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    if let Some(parent) = file.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let opened = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(file);
+    if let Ok(mut f) = opened {
+        let _ = f.set_permissions(fs::Permissions::from_mode(0o600)); // one that existed keeps its mode
+        let _ = f.write_all(urls.join("\n").as_bytes());
+    }
+}
+
 /// Read a single-line config value (trimmed), or `None` if absent/empty.
 pub(crate) fn config_string(name: &str) -> Option<String> {
     let file = config_file(name)?;

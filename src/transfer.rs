@@ -556,6 +556,28 @@ pub(crate) fn rename_excl(from: &Path, to: &Path) -> std::io::Result<()> {
     Err(e)
 }
 
+/// Mark a file that came from another machine the way browsers do, so macOS
+/// checks it (Gatekeeper) before it runs anything from it. A mark that is
+/// already there stays. Best effort: some disks can't hold one.
+pub(crate) fn set_quarantine(file: &fs::File) {
+    use std::os::fd::AsRawFd;
+    let now = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // flags;when (hex seconds);which app;event id. The flags are those Chrome's
+    // downloads get.
+    let value = format!("0081;{now:08x};Shuffle;");
+    // SAFETY: an open descriptor, a NUL-terminated name and a live buffer.
+    unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            c"com.apple.quarantine".as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+            libc::XATTR_CREATE,
+        );
+    }
+}
+
 /// Rename without clobbering; a case-only change ("a" → "A", which "exists"
 /// on case-insensitive APFS) goes via a hidden temporary name.
 pub(crate) fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {

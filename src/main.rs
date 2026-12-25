@@ -1873,7 +1873,7 @@ impl Shuffle {
             remote_copied: None,
             server_dialog: None,
             ssh_ask: false,
-            server_history: read_string_list("servers.txt"),
+            server_history: config_file("servers.txt").map(|f| load_server_history(&f)).unwrap_or_default(),
             term_input: String::new(),
             term_output: Vec::new(),
             term_focused: false,
@@ -6930,13 +6930,25 @@ impl Shuffle {
             .strip_prefix("sftp://")
             .or_else(|| url.strip_prefix("ssh://"))
         {
+            if without_password(&url).is_none() {
+                self.remote_error = Some("The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab.".into());
+                cx.notify();
+                return;
+            }
             if let Some(mut server) = parse_sftp_url(rest) {
+                // A password typed in the address goes where the other tab
+                // puts it: the Keychain.
+                if let Some(pw) = sftp_url_password(rest) {
+                    keychain_set_password(&server, &pw);
+                    server.use_password = true;
+                }
                 // Carry the dialog's "reconnect on launch" toggle onto the server.
                 server.auto_reopen =
                     self.server_dialog.as_ref().map(|f| f.auto_reopen).unwrap_or(false);
                 let mut list = sftp_servers();
                 if let Some(existing) = list.iter_mut().find(|s| s.display() == server.display()) {
                     existing.auto_reopen = server.auto_reopen;
+                    existing.use_password |= server.use_password;
                 } else {
                     list.push(server.clone());
                 }
@@ -6967,11 +6979,15 @@ impl Shuffle {
             let _ = Command::new("open").arg(&url).spawn();
         }
 
-        // Most-recent-first, de-duplicated, capped.
-        self.server_history.retain(|u| u != &url);
-        self.server_history.insert(0, url);
-        self.server_history.truncate(10);
-        write_string_list("servers.txt", &self.server_history);
+        // Most-recent-first, de-duplicated, capped; never with a password.
+        if let Some(url) = without_password(&url) {
+            self.server_history.retain(|u| u != &url);
+            self.server_history.insert(0, url);
+            self.server_history.truncate(10);
+            if let Some(file) = config_file("servers.txt") {
+                save_server_history(&file, &self.server_history);
+            }
+        }
 
         self.server_dialog = None;
         cx.notify();
