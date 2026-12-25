@@ -2682,6 +2682,42 @@ mod live_sshd {
         }
     }
 
+    /// #94: renaming, or making a file, never replaces what has the name.
+    #[test]
+    #[ignore]
+    fn a_rename_or_new_file_never_replaces() {
+        for args in ["", "-P posix-rename"] {
+            let s = Sshd::start("rename", args);
+            for native in [true, false] {
+                ssh::ENABLED.store(native, Ordering::Relaxed);
+                let at = format!("args={args:?} native={native}");
+                let (draft, last) = (s.remote("draft [1].txt"), s.remote("final \"2\".txt"));
+                fs::write(&draft, b"draft").unwrap();
+                fs::write(&last, b"a colleague's").unwrap();
+                assert_eq!(sftp_rename(&s.srv, &draft, &last, false).unwrap_err(), NAME_TAKEN, "{at}");
+                assert!(sftp_touch(&s.srv, &last, false).is_err(), "{at}");
+                assert_eq!((fs::read(&draft).unwrap(), fs::read(&last).unwrap()), (b"draft".to_vec(), b"a colleague's".to_vec()));
+                fs::remove_file(&last).unwrap();
+                sftp_rename(&s.srv, &draft, &last, false).unwrap();
+                assert_eq!(fs::read(&last).unwrap(), b"draft", "{at}");
+                fs::remove_file(&last).unwrap();
+                sftp_touch(&s.srv, &last, false).unwrap();
+                assert_eq!(fs::read(&last).unwrap(), b"", "{at}");
+                // Folders too.
+                let (d1, d2) = (s.remote("dir a"), s.remote("dir b"));
+                for d in [&d1, &d2] {
+                    let _ = fs::remove_dir_all(d);
+                    fs::create_dir(d).unwrap();
+                }
+                assert_eq!(sftp_rename(&s.srv, &d1, &d2, false).unwrap_err(), NAME_TAKEN, "{at}");
+                fs::remove_dir(&d2).unwrap();
+                sftp_rename(&s.srv, &d1, &d2, false).unwrap();
+                assert!(Path::new(&d2).is_dir() && !Path::new(&d1).exists(), "{at}");
+                assert_eq!(s.leftovers(), Vec::<String>::new(), "{at}");
+            }
+        }
+    }
+
     /// A folder upload cut half way and retried ends up complete.
     #[test]
     #[ignore]

@@ -840,8 +840,16 @@ pub(crate) fn sftp_rename(server: &SftpServer, from: &str, to: &str, use_system:
     if let Some(r) = ssh::rename(server, from, to, use_system) {
         return r;
     }
-    sftp_batch(server, &format!("rename {} {}", sftp_quote(from)?, sftp_quote(to)?), use_system)
+    let script = format!("rename -l {} {}", sftp_quote(from)?, sftp_quote(to)?);
+    let taken = || cli_stat(server, to, use_system).map(|s| s.is_some());
+    if taken()? {
+        return Err(NAME_TAKEN.into());
+    }
+    // `-l`: the plain rename. By default sftp asks for the POSIX one, which
+    // replaces what is there (say, a file created since the check above).
+    sftp_batch(server, &script, use_system)
         .map(|_| ())
+        .map_err(|e| if taken() == Ok(true) { NAME_TAKEN.into() } else { e })
 }
 
 /// Upload a local file/folder to the remote path `dest` (recursive for
@@ -1213,7 +1221,7 @@ pub(crate) fn sftp_touch(server: &SftpServer, path: &str, use_system: bool) -> R
     }
     let empty = std::env::temp_dir().join(format!("shuffle-empty-{}", std::process::id()));
     fs::write(&empty, b"").map_err(|e| e.to_string())?;
-    let r = sftp_upload(server, &empty, path, use_system);
+    let r = sftp_upload_job(server, &empty, path, false, &Arc::new(JobProgress::default()), use_system);
     let _ = fs::remove_file(&empty);
     r
 }
