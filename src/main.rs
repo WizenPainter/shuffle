@@ -19602,7 +19602,8 @@ fn main() {
                 ],
             },
         ]);
-        cx.on_action(|_: &Quit, cx: &mut App| request_quit(cx));
+        // Deferred: a window can't show the question while it's still handling ⌘Q.
+        cx.on_action(|_: &Quit, cx: &mut App| cx.defer(request_quit));
         cx.on_action(|_: &About, _: &mut App| show_about_panel());
         cx.on_action(|_: &OpenSettings, cx: &mut App| open_settings(cx));
 
@@ -19636,6 +19637,10 @@ fn file_url_path(url: &str) -> Option<PathBuf> {
 /// ⌘Q: quit, but ask first while a copy, upload or unsent server edit would be
 /// cut off. Quitting then cancels the jobs and lets them clean up.
 fn request_quit(cx: &mut App) {
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.load(Ordering::Relaxed) {
+        return;
+    }
     let view = MAIN_VIEW.with(|v| v.borrow().as_ref().and_then(|w| w.upgrade()));
     let Some((view, busy)) = view.and_then(|v| v.read(cx).unfinished_work().map(|busy| (v, busy))) else {
         return cx.quit();
@@ -19652,9 +19657,12 @@ fn request_quit(cx: &mut App) {
     let Some(answer) = asked else {
         return open_main_window(cx);
     };
+    ASKING.store(true, Ordering::Relaxed);
     let view = view.downgrade();
     cx.spawn(async move |cx| {
-        if answer.await != Ok(1) {
+        let answer = answer.await;
+        ASKING.store(false, Ordering::Relaxed);
+        if answer != Ok(1) {
             return;
         }
         let _ = view.update(cx, |this, _| this.cancel_all_jobs());
