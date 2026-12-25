@@ -527,6 +527,9 @@ fn mi_check(
     }
 }
 
+const CLOUD_DOWNLOAD_FOLDER: &str = "Download Contents";
+const CLOUD_EVICT_FOLDER: &str = "Free Up Space in Folder";
+
 struct ContextMenu {
     x: f32,
     y: f32,
@@ -1953,6 +1956,10 @@ impl Shuffle {
         } else {
             self.menu_nodes_root(pane, target.clone())
         };
+        let cloud_folder = nodes.iter().any(|n| matches!(n, MenuNode::Disabled(l) if l == CLOUD_DOWNLOAD_FOLDER));
+        if let (true, Some((folder, _))) = (cloud_folder, &target) {
+            self.check_cloud_folder(pane, folder.clone(), cx);
+        }
         self.context_menu = Some(ContextMenu {
             x,
             y,
@@ -1963,6 +1970,39 @@ impl Shuffle {
             sel_sub: None,
         });
         cx.notify();
+    }
+
+    /// Look through a cloud folder in the background and enable the open
+    /// menu's download / free-up-space rows if they have something to do.
+    fn check_cloud_folder(&self, pane: usize, folder: PathBuf, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let dir = folder.clone();
+            let (online, local) = cx
+                .background_spawn(async move {
+                    let any = |dataless| !collect_cloud_files(&dir, dataless, 1).is_empty();
+                    (any(true), any(false))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let same_pane = this.active_pane == pane;
+                let Some(menu) = this.context_menu.as_mut().filter(|m| {
+                    same_pane && m.target.as_ref().is_some_and(|(p, _)| *p == folder)
+                }) else {
+                    return;
+                };
+                for node in &mut menu.nodes {
+                    let MenuNode::Disabled(label) = &*node else { continue };
+                    let p = folder.clone();
+                    if online && label == CLOUD_DOWNLOAD_FOLDER {
+                        *node = mi(CLOUD_DOWNLOAD_FOLDER, move |this, _, cx| this.cloud_download(pane, p.clone(), cx));
+                    } else if local && label == CLOUD_EVICT_FOLDER {
+                        *node = mi(CLOUD_EVICT_FOLDER, move |this, _, cx| this.cloud_evict(pane, p.clone(), cx));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn close_context_menu(&mut self, cx: &mut Context<Self>) {
@@ -2921,19 +2961,25 @@ impl Shuffle {
                 );
             } else if std::mem::take(&mut self.delete_permanent) {
                 // ⌥⌘⌫: gone for good (the dialog said so) — no Trash, no undo.
-                let mut failed = 0;
-                for p in &paths {
-                    let r = if fs::symlink_metadata(p).is_ok_and(|m| m.is_dir()) {
-                        fs::remove_dir_all(p)
-                    } else {
-                        fs::remove_file(p)
-                    };
-                    failed += usize::from(r.is_err());
-                }
-                if failed > 0 {
-                    self.remote_error = Some(format!("Couldn't delete {}", items_label(failed)));
-                }
-                self.refresh_pane(pane, cx);
+                let (id, prog) = self.begin_file_job(format!("Deleting {}", items_label(paths.len())), cx);
+                cx.spawn(async move |this, cx| {
+                    let p = prog.clone();
+                    let failed = cx.background_spawn(async move { delete_all(&paths, &p) }).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.jobs.retain(|j| j.id != id);
+                        if !failed.is_empty() {
+                            this.remote_error = Some(format!("Couldn't delete {}", items_label(failed.len())));
+                        }
+                        if prog.cancel.load(Ordering::Relaxed) {
+                            this.set_notice("Stopped deleting; what was already deleted is gone".into(), cx);
+                        }
+                        if pane < this.panes.len() {
+                            this.refresh_pane(pane, cx);
+                        }
+                        cx.notify();
+                    });
+                })
+                .detach();
             } else {
                 self.trash_items(pane, &paths, cx);
             }
@@ -2941,28 +2987,28 @@ impl Shuffle {
         cx.notify();
     }
 
-    /// Move local items to the Trash, remembering where each went so ⌘Z can
-    /// put them back.
+    /// Move local items to the Trash as a background job, remembering where
+    /// each went so ⌘Z can put them back.
     fn trash_items(&mut self, pane: usize, paths: &[PathBuf], cx: &mut Context<Self>) {
-        let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
-        let mut failed: Vec<PathBuf> = Vec::new();
-        for p in paths {
-            match trash_path(p) {
-                Some(t) => moved.push((p.clone(), t)),
-                None => failed.push(p.clone()),
-            }
-        }
-        if !failed.is_empty() {
-            self.remote_error = Some(failed_notice("move", &failed, " to the Trash"));
-            cx.notify();
-        }
-        if moved.is_empty() {
-            return;
-        }
-        if moved.iter().all(|(_, t)| !t.as_os_str().is_empty()) {
-            self.push_undo(UndoOp::Trashed(moved));
-        }
-        self.refresh_pane(pane, cx);
+        let paths = paths.to_vec();
+        let (id, prog) = self.begin_file_job(format!("Moving {} to the Trash", items_label(paths.len())), cx);
+        cx.spawn(async move |this, cx| {
+            let (moved, failed) = cx.background_spawn(async move { trash_all(&paths, &prog) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.jobs.retain(|j| j.id != id);
+                if !failed.is_empty() {
+                    this.remote_error = Some(failed_notice("move", &failed, " to the Trash"));
+                }
+                if !moved.is_empty() && moved.iter().all(|(_, t)| !t.as_os_str().is_empty()) {
+                    this.push_undo(UndoOp::Trashed(moved));
+                }
+                if pane < this.panes.len() {
+                    this.refresh_pane(pane, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Re-read every pane's directory (after a move that may affect two panes).
@@ -2973,8 +3019,7 @@ impl Shuffle {
         }
     }
 
-    /// Move `srcs` into `dest_dir` (drag-and-drop between folders/panes, or
-    /// "Move to Other Pane") as one undoable background job. Skips items
+    /// Move `srcs` into `dest_dir` (a paste after ⌘X, or "Move to Other Pane") as one undoable background job. Skips items
     /// already there and a folder into itself/its own descendant; a taken
     /// name asks Replace / Keep Both / Skip.
     fn move_items(&mut self, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -3898,22 +3943,10 @@ impl Shuffle {
             .map(|(from, to, _)| (from, to))
             .collect();
         self.batch_rename = None;
-        // Two passes via temporary names, so swaps/cycles ("a"→"b", "b"→"a")
-        // can't trip over each other.
-        let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-        for (i, (from, to)) in moves.iter().enumerate() {
-            let tmp = from.with_file_name(format!(".shuffle-rename-{}-{i}", std::process::id()));
-            if rename_excl(from, &tmp).is_ok() {
-                staged.push((from.clone(), tmp, to.clone()));
-            }
-        }
-        let mut done = Vec::new();
-        for (from, tmp, to) in staged {
-            if rename_excl(&tmp, &to).is_ok() {
-                done.push((from, to));
-            } else {
-                let _ = rename_excl(&tmp, &from);
-            }
+        let (done, failed) = rename_batch(&moves);
+        if let Some((_, e)) = failed.first() {
+            let paths: Vec<PathBuf> = failed.iter().map(|(p, _)| p.clone()).collect();
+            self.remote_error = Some(failed_notice("rename", &paths, &format!(": {e}")));
         }
         if !done.is_empty() {
             let tab = self.tab_mut(pane);
@@ -4330,7 +4363,9 @@ impl Shuffle {
             let detail = if let Some(err) = &j.error {
                 div().text_color(rgb(0xef4444)).child(err.clone())
             } else {
-                let mut text = if total > 0 {
+                let mut text = if total > 0 && j.prog.items.load(Ordering::Relaxed) {
+                    format!("{done} of {}", items_label(total as usize))
+                } else if total > 0 {
                     format!("{} of {}", format_size(false, done), format_size(false, total))
                 } else {
                     "Preparing…".to_string()
@@ -4378,7 +4413,7 @@ impl Shuffle {
     }
 
     /// Handle files dropped onto `dest_dir` in `pane`: upload to the server when
-    /// the pane is remote, otherwise move locally. Dropped `ExternalPaths` are
+    /// the pane is remote, otherwise move or copy (`drop_kind`). Dropped `ExternalPaths` are
     /// always local (from Finder or another pane), so remote = upload.
     fn drop_files(&mut self, pane: usize, dest_dir: PathBuf, srcs: Vec<PathBuf>, cx: &mut Context<Self>) {
         // A drop on a results tab's background has no folder to land in (a
@@ -4392,8 +4427,20 @@ impl Shuffle {
             if !locals.is_empty() {
                 self.upload_to_remote(pane, dest_dir, locals, cx);
             }
-        } else {
-            self.move_items(dest_dir, srcs, cx);
+        } else if dest_dir.is_dir() {
+            use objc2_app_kit::{NSEvent, NSEventModifierFlags};
+            // gpui reports no modifiers with a file drop.
+            let keys = NSEvent::modifierFlags_class();
+            let option = keys.contains(NSEventModifierFlags::Option);
+            let command = keys.contains(NSEventModifierFlags::Command);
+            let one_volume = srcs.iter().all(|p| same_volume(p, &dest_dir));
+            let kind = drop_kind(own_drag_active(), one_volume, option, command);
+            // Dropped where they already are: only ⌥ makes copies there.
+            let srcs = srcs
+                .into_iter()
+                .filter(|p| option || !p.parent().is_some_and(|dir| same_folder(dir, &dest_dir)))
+                .collect();
+            self.paste_items(kind, dest_dir, srcs, cx);
         }
     }
 
@@ -5025,16 +5072,14 @@ impl Shuffle {
         let Some(tool) = cloudctl_path() else { return };
         // Gather the online-only files to fetch (the file itself, or a folder's
         // dataless descendants — capped so a giant tree can't spawn thousands).
-        let targets = collect_cloud_files(&path, /* want_dataless */ true, 2000);
-        if targets.is_empty() {
-            return;
-        }
-        for t in &targets {
-            self.cloud_busy.insert(t.clone());
-        }
-        cx.notify();
         let dir = self.tab(pane).current_dir.clone();
         cx.spawn(async move |this, cx| {
+            let targets =
+                cx.background_spawn(async move { collect_cloud_files(&path, /* want_dataless */ true, 2000) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.cloud_busy.extend(targets.iter().cloned());
+                cx.notify();
+            });
             let mut failed: Vec<(PathBuf, String)> = Vec::new();
             for f in targets {
                 // The helper bounds itself (300 s for a third-party download);
@@ -5253,16 +5298,14 @@ impl Shuffle {
     fn cloud_evict(&mut self, pane: usize, path: PathBuf, cx: &mut Context<Self>) {
         self.close_context_menu(cx);
         let Some(tool) = cloudctl_path() else { return };
-        let targets = collect_cloud_files(&path, /* want_dataless */ false, 5000);
-        if targets.is_empty() {
-            return;
-        }
-        for t in &targets {
-            self.cloud_busy.insert(t.clone());
-        }
-        cx.notify();
         let dir = self.tab(pane).current_dir.clone();
         cx.spawn(async move |this, cx| {
+            let targets =
+                cx.background_spawn(async move { collect_cloud_files(&path, /* want_dataless */ false, 5000) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.cloud_busy.extend(targets.iter().cloned());
+                cx.notify();
+            });
             let all = targets.clone();
             let err = cx
                 .background_spawn(async move {
@@ -5384,20 +5427,22 @@ impl Shuffle {
                             this.cloud_sync(pane, p.clone(), cx);
                         }));
                     }
-                    let has_online = collect_cloud_files(&path, true, 1).len() == 1;
-                    let has_local = collect_cloud_files(&path, false, 1).len() == 1;
-                    if has_online {
-                        let label = if is_dir { "Download Contents" } else { "Download Now" };
+                    // Eviction is iCloud-only here (third-party is provider-driven).
+                    let can_evict = kind == CloudKind::ICloud;
+                    if is_dir {
+                        // Dim until `check_cloud_folder` has looked inside.
+                        nodes.push(MenuNode::Disabled(CLOUD_DOWNLOAD_FOLDER.into()));
+                        if can_evict {
+                            nodes.push(MenuNode::Disabled(CLOUD_EVICT_FOLDER.into()));
+                        }
+                    } else if is_dataless(&path) {
                         let p = path.clone();
-                        nodes.push(mi(label, move |this, _, cx| {
+                        nodes.push(mi("Download Now", move |this, _, cx| {
                             this.cloud_download(pane, p.clone(), cx);
                         }));
-                    }
-                    // Eviction is iCloud-only here (third-party is provider-driven).
-                    if has_local && kind == CloudKind::ICloud {
-                        let label = if is_dir { "Free Up Space in Folder" } else { "Free Up Space" };
+                    } else if can_evict {
                         let p = path.clone();
-                        nodes.push(mi(label, move |this, _, cx| {
+                        nodes.push(mi("Free Up Space", move |this, _, cx| {
                             this.cloud_evict(pane, p.clone(), cx);
                         }));
                     }
@@ -6075,22 +6120,23 @@ impl Shuffle {
         let Some(parent) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else {
             return;
         };
+        let scattered = paths.iter().any(|p| p.parent() != Some(parent.as_path()));
         let dest = unique_file(&parent, "Archive.zip");
         cx.spawn(async move |this, cx| {
             let srcs = paths.clone();
-            let ok = cx
-                .background_spawn(async move {
-                    let names: Vec<String> = paths
-                        .iter()
-                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                        .collect();
-                    // ditto can't zip several roots into one archive; zip can.
-                    ran_ok(&mut zip_command(&parent, &dest, &names))
-                })
-                .await;
+            let made = cx.background_spawn(async move { zip_items(&paths, &dest) }).await;
             let _ = this.update(cx, |this, cx| {
-                if !ok {
-                    this.remote_error = Some(failed_notice("compress", &srcs, ""));
+                match made {
+                    // Items of several folders: say where the archive went.
+                    Ok((at, true)) if scattered => {
+                        this.set_notice(format!("Compressed to “{}” in “{}”", path_label(&at), path_label(&parent)), cx)
+                    }
+                    Ok((_, true)) => {}
+                    Ok((at, false)) => {
+                        this.remote_error =
+                            Some(format!("“{}” is missing files that couldn\u{2019}t be read", path_label(&at)))
+                    }
+                    Err(_) => this.remote_error = Some(failed_notice("compress", &srcs, "")),
                 }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
@@ -17668,6 +17714,64 @@ fn zip_command(parent: &Path, dest: &Path, names: &[String]) -> Command {
     let mut command = Command::new("zip");
     command.current_dir(parent).args(["-r", "-q", "-y"]).arg(dest).arg("--").args(names);
     command
+}
+
+/// Zip `paths`, from any folders, as the top-level items of one archive at
+/// `dest` (or the next free name). Items of one name are numbered: "a.pdf",
+/// "a 2.pdf". A missing item leaves no archive. Returns where the archive is
+/// and whether it has everything (zip skips files it can't read).
+fn zip_items(paths: &[PathBuf], dest: &Path) -> std::io::Result<(PathBuf, bool)> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let (dir, file) = (dest.parent().ok_or_else(invalid)?, dest.file_name().ok_or_else(invalid)?);
+    // Built out of sight, so a failure never leaves half an archive.
+    let work = staged_path(dir, file);
+    fs::create_dir(&work)?;
+    let made = (|| {
+        let mut taken: HashSet<String> = paths.iter().map(|p| path_label(p).to_lowercase()).collect();
+        let mut used = HashSet::new();
+        let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let mut add = |folder: &Path, name: String| match folders.iter_mut().find(|(f, _)| f == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder.to_path_buf(), vec![name])),
+        };
+        let copies = work.join("copies");
+        for p in paths {
+            let name = p.file_name().ok_or_else(invalid)?.to_string_lossy().into_owned();
+            if used.insert(name.to_lowercase()) {
+                add(p.parent().ok_or_else(invalid)?, name);
+                continue;
+            }
+            // zip can't store an item under another name: give it a copy
+            // that has it (a clone, on APFS).
+            let is_dir = fs::symlink_metadata(p)?.is_dir();
+            let other = (1..)
+                .map(|k| if is_dir { format!("{name} {}", k + 1) } else { keep_both_name(&name, k) })
+                .find(|n| taken.insert(n.to_lowercase()))
+                .expect("endless names");
+            fs::create_dir_all(&copies)?;
+            let prog = JobProgress::default();
+            copy_item(p, &copies.join(&other), &CopyCtx { prog: &prog, clone: true, durable: false }, None)?;
+            add(&copies, other);
+        }
+        let zip = work.join("Archive.zip");
+        let mut complete = true;
+        for (folder, names) in &folders {
+            // Many names go in several runs, each adding to the archive.
+            for names in names.chunks(1000) {
+                // zip leaves out a name it can't find and still succeeds.
+                names.iter().try_for_each(|n| fs::symlink_metadata(folder.join(n)).map(drop))?;
+                match zip_command(folder, &zip, names).status()?.code() {
+                    Some(0) => {}
+                    // Some (18) or all (12) of these couldn't be read.
+                    Some(12 | 18) => complete = false,
+                    _ => return Err(std::io::Error::other("zip failed")),
+                }
+            }
+        }
+        place(dest, ConflictPolicy::KeepBoth, |d| rename_excl(&zip, d)).map(|at| (at, complete))
+    })();
+    remove_staged(&work);
+    made
 }
 
 fn validate_copy_destination(src: &Path, dir: &Path) -> std::io::Result<()> {

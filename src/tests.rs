@@ -2343,3 +2343,486 @@ fn size_search_looks_past_the_first_names() {
     assert!(palette_operator_search(&fq, Some(&index), &d, 40, &|| false).is_empty());
     fs::remove_dir_all(d).unwrap();
 }
+
+/// A small throwaway APFS volume, detached by its own device id on drop.
+struct SmallDisk {
+    dev: String,
+    mount: PathBuf,
+}
+
+impl SmallDisk {
+    fn new(dir: &Path, name: &str, mb: u32) -> SmallDisk {
+        let (image, mount) = (dir.join(format!("{name}.dmg")), dir.join(name));
+        fs::create_dir_all(&mount).unwrap();
+        let made = Command::new("hdiutil")
+            .args(["create", "-quiet", "-size", &format!("{mb}m"), "-fs", "APFS", "-volname", name])
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let out = Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-owners", "on", "-mountpoint"])
+            .arg(&mount)
+            .arg(&image)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // The first line names the whole disk ("/dev/disk9  GUID_partition_scheme").
+        let dev = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string();
+        assert!(dev.starts_with("/dev/disk"), "{dev}");
+        SmallDisk { dev, mount }
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force", &self.dev]).status();
+    }
+}
+
+fn partials_in(dir: &Path) -> usize {
+    fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(STAGE_PREFIX)).count()
+}
+
+/// Run with `--ignored`: mounts a disk image.
+#[test]
+#[ignore]
+fn copying_to_a_full_disk_stops_with_the_reason() {
+    let d = scratch("full-disk");
+    let disk = SmallDisk::new(&d, "SMALL", 20);
+    let folder = d.join("folder");
+    fs::create_dir(&folder).unwrap();
+    let noise: Vec<u8> = (0..24u32 << 18).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    fs::write(folder.join("big.bin"), &noise).unwrap();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        for src in [folder.join("big.bin"), folder.clone()] {
+            let dest = disk.mount.join(src.file_name().unwrap());
+            let out = run_transfer(&[(src, dest.clone())], kind, ConflictPolicy::Skip, &JobProgress::default());
+            assert!(out.placed.is_empty());
+            assert!(out.err.as_ref().is_some_and(|e| e.contains("No space left")), "{:?}", out.err);
+            assert!(!dest.exists());
+            assert_eq!(partials_in(&disk.mount), 0);
+            assert!(fs::read(folder.join("big.bin")).unwrap() == noise, "source untouched");
+        }
+    }
+    drop(disk);
+    fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn locked_and_delete_protected_items_copy_with_their_locks() {
+    use std::os::macos::fs::MetadataExt;
+    let d = scratch("locked");
+    let (dst, trash) = (d.join("dst"), d.join("trash"));
+    let (file, inner) = (d.join("file"), d.join("folder").join("inner"));
+    for dir in [&dst, &trash, &d.join("folder")] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(&file, "locked").unwrap();
+    fs::write(&inner, "inner").unwrap();
+    let run = |cmd: &str, args: &[&str], p: &Path| {
+        assert!(Command::new(cmd).args(args).arg(p).status().unwrap().success());
+    };
+    let protected = |p: &Path| {
+        let out = Command::new("ls").arg("-lde").arg(p).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("deny delete")
+    };
+    let locked = |p: &Path| fs::symlink_metadata(p).unwrap().st_flags() & libc::UF_IMMUTABLE != 0;
+    run("chmod", &["+a", "everyone deny delete"], &file);
+    run("chmod", &["+a", "everyone deny delete"], &d.join("folder"));
+    for p in [&file, &inner] {
+        run("chflags", &["uchg"], p);
+    }
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.clone()));
+    for (i, no_clone) in [false, true].into_iter().enumerate() {
+        TEST_NO_CLONE.set(no_clone);
+        let (f, dir) = (dst.join(format!("file{i}")), dst.join(format!("folder{i}")));
+        let pairs = [(file.clone(), f.clone()), (d.join("folder"), dir.clone())];
+        let out = run_transfer(&pairs, TransferKind::Copy, ConflictPolicy::Skip, &JobProgress::default());
+        assert_eq!((out.err, out.placed.len()), (None, 2));
+        assert_eq!(fs::read_to_string(&f).unwrap(), "locked");
+        assert!(locked(&f) && protected(&f) && locked(&dir.join("inner")));
+        // clonefile leaves a folder's access list out.
+        assert!(protected(&dir) || !no_clone);
+        // Undo still takes the copies away.
+        let UndoOp::Placed(items) = transfer_undo_op(TransferKind::Copy, out.placed, false) else { panic!() };
+        let (trashed, left) = trash_unchanged(items);
+        assert_eq!((trashed.len(), left.len()), (2, 0));
+        for (_, t) in trashed {
+            remove_staged(&t);
+            assert!(!t.exists());
+        }
+    }
+    TEST_NO_CLONE.set(false);
+
+    // A name taken meanwhile: the locked partial goes too.
+    fs::write(dst.join("taken"), "old").unwrap();
+    let staged = dst.join(format!("{STAGE_PREFIX}1-1-x"));
+    copy_item(&d.join("folder"), &staged, &CopyCtx { prog: &JobProgress::default(), clone: false, durable: false }, None).unwrap();
+    assert!(protected(&staged));
+    remove_staged(&staged);
+    assert_eq!(partials_in(&dst), 0);
+
+    // A locked original can't be deleted, so a move to another disk is refused.
+    TEST_FORCE_EXDEV.set(true);
+    let out = run_transfer(&[(file.clone(), dst.join("moved"))], TransferKind::Move, ConflictPolicy::Skip, &JobProgress::default());
+    TEST_FORCE_EXDEV.set(false);
+    assert!(out.placed.is_empty() && out.err.unwrap().contains("locked"));
+    assert!(file.exists() && !dst.join("moved").exists());
+    TEST_TRASH.with(|t| *t.borrow_mut() = None);
+    remove_staged(&d);
+    assert!(!d.exists());
+}
+
+/// `src` and `dst` folders with the same `names` ("new" and "old") and a
+/// stand-in Trash.
+fn replace_setup(test: &str, names: &[&str]) -> (PathBuf, PathBuf, PathBuf, TransferJob) {
+    let d = scratch(test);
+    let (src, dst, trash) = (d.join("src"), d.join("dst"), d.join("trash"));
+    for dir in [&src, &dst, &trash] {
+        fs::create_dir(dir).unwrap();
+    }
+    for name in names {
+        fs::write(src.join(name), "new").unwrap();
+        fs::write(dst.join(name), "old").unwrap();
+    }
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash));
+    let job = TransferJob { replace: names.iter().map(|n| (src.join(n), dst.join(n))).collect(), ..Default::default() };
+    (d, src, dst, job)
+}
+
+fn replace_cleanup(d: &Path) {
+    TEST_TRASH.with(|t| *t.borrow_mut() = None);
+    TEST_FORCE_EXDEV.set(false);
+    TEST_NO_CLONE.set(false);
+    remove_staged(d);
+}
+
+fn read(p: PathBuf) -> String {
+    fs::read_to_string(p).unwrap()
+}
+
+#[test]
+fn a_replace_that_fails_or_is_cancelled_keeps_the_old_items() {
+    // A source that can't be read, one that is gone, and a good one.
+    let (d, src, dst, job) = replace_setup("replace-fails", &["bad", "gone", "good"]);
+    fs::set_permissions(src.join("bad"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    fs::remove_file(src.join("gone")).unwrap();
+    TEST_NO_CLONE.set(true);
+    let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+    assert!(out.err.is_some());
+    assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+    let kept = ["bad", "gone", "good"].map(|n| read(dst.join(n)));
+    assert_eq!(kept, ["old", "old", "new"]);
+    assert_eq!(partials_in(&dst), 0);
+    replace_cleanup(&d);
+
+    // Cancelled after some: what wasn't reached still has its old item.
+    let names: Vec<String> = (0..200).map(|i| format!("f{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let (d, _, dst, job) = replace_setup("replace-cancel", &names);
+        TEST_FORCE_EXDEV.set(true);
+        let prog = Arc::new(JobProgress::default());
+        let (p, watched) = (prog.clone(), d.join("trash"));
+        let stopper = std::thread::spawn(move || {
+            while fs::read_dir(&watched).unwrap().count() < 5 {
+                std::thread::yield_now();
+            }
+            p.cancel.store(true, Ordering::Relaxed);
+        });
+        let out = run_transfer_job(&job, kind, &prog);
+        stopper.join().unwrap();
+        assert_eq!(out.placed.len(), out.replaced.len());
+        assert!(out.placed.len() >= 5);
+        let new = names.iter().filter(|n| read(dst.join(n)) == "new").count();
+        assert_eq!(new, out.placed.len(), "every other name still has its old item");
+        let UndoOp::Steps(steps) = paste_undo_op(kind, out.placed, out.replaced) else { panic!() };
+        assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+        assert!(names.iter().all(|n| read(dst.join(n)) == "old" && read(d.join("src").join(n)) == "new"));
+        replace_cleanup(&d);
+    }
+}
+
+#[test]
+fn a_replace_whose_last_rename_fails_puts_the_old_item_back() {
+    let (d, src, dst, _) = replace_setup("replace-last", &["a"]);
+    let trash = d.join("trash");
+    let (dest, mut replaced) = (dst.join("a"), Vec::new());
+    let mut calls = 0;
+    let e = publish(&dest, ConflictPolicy::Replace, &mut replaced, |to| {
+        calls += 1;
+        if calls == 1 { rename_excl(&src.join("a"), to) } else { Err(std::io::Error::from_raw_os_error(libc::EIO)) }
+    })
+    .unwrap_err();
+    assert_eq!((calls, e.raw_os_error(), replaced.len()), (2, Some(libc::EIO), 0));
+    assert_eq!((read(dest.clone()), read(src.join("a"))), ("old".into(), "new".into()));
+
+    // Someone took the name meanwhile: said so, and undo knows where it is.
+    let e = publish(&dest, ConflictPolicy::Replace, &mut replaced, |to| {
+        if !to.exists() {
+            fs::write(to, "newcomer").unwrap();
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("in the Trash"), "{e}");
+    assert_eq!(read(replaced[0].1.clone()), "old");
+    assert_eq!(read(dest.clone()), "newcomer");
+
+    // No Trash: nothing is replaced.
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.join("missing")));
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let job = TransferJob { replace: vec![(src.join("a"), dest.clone())], ..Default::default() };
+        let out = run_transfer_job(&job, kind, &JobProgress::default());
+        assert!(out.placed.is_empty() && out.replaced.is_empty() && out.err.unwrap().contains("left in place"));
+        assert_eq!((read(dest.clone()), read(src.join("a"))), ("newcomer".into(), "new".into()));
+        assert_eq!(partials_in(&dst), 0);
+    }
+    replace_cleanup(&d);
+}
+
+#[test]
+fn replace_by_move_undoes_and_same_named_sources_dont_replace_each_other() {
+    let (d, src, dst, mut job) = replace_setup("replace-move", &["a"]);
+    fs::create_dir(src.join("sub")).unwrap();
+    fs::write(src.join("sub").join("a"), "second").unwrap();
+    job.replace.push((src.join("sub").join("a"), dst.join("a")));
+    let out = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+    assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+    assert!(out.err.unwrap().contains("already exists"));
+    assert_eq!((read(dst.join("a")), read(src.join("sub").join("a"))), ("new".into(), "second".into()));
+    let UndoOp::Steps(steps) = paste_undo_op(TransferKind::Move, out.placed, out.replaced) else { panic!() };
+    assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+    assert_eq!((read(dst.join("a")), read(src.join("a"))), ("old".into(), "new".into()));
+    replace_cleanup(&d);
+}
+
+/// Run with `--ignored`: mounts a disk image.
+#[test]
+#[ignore]
+fn replacing_on_another_disk_keeps_the_old_item_until_the_copy_is_there() {
+    let (d, src, _, _) = replace_setup("replace-disk", &["a"]);
+    let disk = SmallDisk::new(&d, "SMALL", 20);
+    let trash = disk.mount.join("trash");
+    fs::create_dir(&trash).unwrap();
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash));
+    let noise: Vec<u8> = (0..24u32 << 18).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    fs::write(src.join("big"), noise).unwrap();
+    fs::write(disk.mount.join("a"), "old").unwrap();
+    fs::write(disk.mount.join("big"), "old").unwrap();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let replace = ["big", "a"].map(|n| (src.join(n), disk.mount.join(n))).to_vec();
+        let out = run_transfer_job(&TransferJob { replace, ..Default::default() }, kind, &JobProgress::default());
+        assert!(out.err.as_ref().is_some_and(|e| e.contains("No space left")), "{:?}", out.err);
+        assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+        assert_eq!((read(disk.mount.join("big")), read(disk.mount.join("a"))), ("old".into(), "new".into()));
+        assert_eq!((src.join("big").exists(), src.join("a").exists()), (true, kind == TransferKind::Copy));
+        let UndoOp::Steps(steps) = paste_undo_op(kind, out.placed, out.replaced) else { panic!() };
+        assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+        assert_eq!((read(disk.mount.join("a")), read(src.join("a"))), ("old".into(), "new".into()));
+    }
+    drop(disk);
+    replace_cleanup(&d);
+}
+
+#[test]
+fn replace_never_trashes_its_own_source_reached_another_way() {
+    let (d, src, _, _) = replace_setup("replace-alias", &["a"]);
+    let alias = d.join("alias");
+    std::os::unix::fs::symlink(&src, &alias).unwrap();
+    let mut ways = vec![alias.clone()];
+    // Another letter case, where the disk ignores case.
+    ways.extend(Some(d.join("SRC")).filter(|p| p.exists()));
+    let exists = |p: &Path| fs::symlink_metadata(p).is_ok();
+    for (i, way) in ways.iter().enumerate() {
+        // Pasting there is pasting beside the original.
+        let plan = plan_paste(TransferKind::Copy, way, vec![src.join("a")], exists);
+        assert_eq!((plan.beside_original.len(), plan.conflicts.len()), (1, 0));
+        assert_eq!(plan_paste(TransferKind::Move, way, vec![src.join("a")], exists), PastePlan::default());
+        // And a replace that is asked for anyway keeps the source.
+        let job = TransferJob { replace: vec![(src.join("a"), way.join("a"))], ..Default::default() };
+        let moved = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+        assert!(moved.placed.is_empty() && moved.replaced.is_empty());
+        let copied = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert_eq!((copied.placed.len(), copied.replaced.len()), (1, 0));
+        assert_eq!((read(src.join("a")), read(src.join(format!("a {}", i + 2)))), ("new".into(), "new".into()));
+    }
+    // The folder the source is in, reached through the link.
+    fs::create_dir(src.join("x")).unwrap();
+    fs::write(src.join("x").join("x"), "inner").unwrap();
+    let job = TransferJob { replace: vec![(src.join("x").join("x"), alias.join("x"))], ..Default::default() };
+    let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+    assert!(out.replaced.is_empty() && read(src.join("x").join("x")) == "inner");
+
+    // Two hard links are two items: one can replace the other.
+    let dst = d.join("dst");
+    fs::remove_file(dst.join("a")).unwrap();
+    fs::hard_link(src.join("a"), dst.join("a")).unwrap();
+    let job = TransferJob { replace: vec![(src.join("a"), dst.join("a"))], ..Default::default() };
+    let out = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+    assert_eq!((out.err, out.placed.len(), out.replaced.len()), (None, 1, 1));
+    assert!(!src.join("a").exists() && read(dst.join("a")) == "new");
+    replace_cleanup(&d);
+}
+
+#[test]
+fn batch_rename_orders_chains_swaps_cycles_and_reports_failures() {
+    let d = scratch("rename-batch");
+    let p = |n: &str| d.join(n);
+    for n in ["1", "2", "3", "s", "t", "x", "y", "z", "low"] {
+        fs::write(p(n), n).unwrap();
+    }
+    let pairs: Vec<_> = [("1", "2"), ("2", "3"), ("3", "4"), ("s", "t"), ("t", "s"), ("x", "y"), ("y", "z"), ("z", "x"), ("low", "LOW"), ("gone", "new")]
+        .map(|(a, b)| (p(a), p(b)))
+        .to_vec();
+    let (done, failed) = rename_batch(&pairs);
+    assert_eq!((done.len(), failed.len()), (9, 1));
+    assert_eq!(failed[0].0, p("gone"));
+    let now = ["2", "3", "4", "s", "t", "x", "y", "z", "LOW"].map(|n| read(p(n)));
+    assert_eq!(now, ["1", "2", "3", "t", "s", "z", "x", "y", "low"]);
+    let inverse: Vec<_> = revert_renames(&done).into_iter().map(|(from, to)| (to, from)).collect();
+    assert_eq!(inverse.len(), 9);
+    for n in ["1", "2", "3", "s", "t", "x", "y", "z", "low"] {
+        assert_eq!(read(p(n)), n);
+    }
+    assert_eq!(revert_renames(&inverse).len(), 9, "redo");
+    assert_eq!(read(p("4")), "3");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_cycle_that_cant_finish_goes_back_and_nothing_stays_hidden() {
+    let d = scratch("rename-cycle");
+    let p = |n: &str| d.join(n);
+    for n in ["a", "b", "c"] {
+        fs::write(p(n), n).unwrap();
+    }
+    // The locked "b" can't be renamed, so neither can the others.
+    let lock = |flag: &str| assert!(Command::new("chflags").arg(flag).arg(p("b")).status().unwrap().success());
+    lock("uchg");
+    let (done, failed) = rename_batch(&[(p("a"), p("b")), (p("b"), p("c")), (p("c"), p("a"))]);
+    lock("nouchg");
+    assert_eq!((done.len(), failed.len()), (0, 3));
+    assert_eq!(["a", "b", "c"].map(|n| read(p(n))), ["a", "b", "c"]);
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 3);
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn compressing_items_of_several_folders_keeps_them_all() {
+    let d = scratch("zip-folders");
+    let mut paths = Vec::new();
+    for (folder, name) in [("one", "a.pdf"), ("one", "a 2.pdf"), ("two", "A.pdf"), ("three", "-m b [x].pdf"), ("four", "sub/in"), ("five", "sub/in")] {
+        let p = d.join(folder).join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, folder).unwrap();
+        paths.push(if name == "sub/in" { d.join(folder).join("sub") } else { p });
+    }
+    let dest = d.join("one").join("Archive.zip");
+    assert_eq!(zip_items(&paths, &dest).unwrap(), (dest.clone(), true));
+    let out = d.join("out");
+    assert!(Command::new("ditto").args(["-xk"]).arg(&dest).arg(&out).status().unwrap().success());
+    let found = [("a.pdf", "one"), ("a 2.pdf", "one"), ("A 3.pdf", "two"), ("-m b [x].pdf", "three"), ("sub/in", "four"), ("sub 2/in", "five")];
+    for (name, content) in found {
+        assert_eq!(read(out.join(name)), content, "{name}");
+    }
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 6);
+    assert_eq!(partials_in(&d.join("one")), 0);
+
+    // One gone meanwhile: an error, and no archive without it. Neither does
+    // the finished one get touched.
+    fs::remove_file(&paths[3]).unwrap();
+    let size = fs::metadata(&dest).unwrap().len();
+    assert!(zip_items(&paths, &dest).is_err());
+    assert_eq!(fs::metadata(&dest).unwrap().len(), size);
+    assert_eq!(fs::read_dir(d.join("one")).unwrap().count(), 3);
+    // A taken archive name isn't overwritten.
+    assert_eq!(zip_items(&paths[..2], &dest).unwrap(), (d.join("one").join("Archive 2.zip"), true));
+    // An unreadable file is left out, and that is said.
+    fs::set_permissions(&paths[1], std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    assert!(!zip_items(&paths[..3], &dest).unwrap().1);
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_drop_moves_only_within_a_volume_unless_a_key_says_otherwise() {
+    use TransferKind::{Copy, Move};
+    // (own drag, one volume, ⌥, ⌘)
+    assert_eq!(drop_kind(true, true, false, false), Move);
+    assert_eq!(drop_kind(true, false, false, false), Copy);
+    assert_eq!(drop_kind(false, true, false, false), Copy);
+    assert_eq!(drop_kind(false, false, false, false), Copy);
+    for (own, one_volume) in [(true, true), (true, false), (false, true), (false, false)] {
+        assert_eq!(drop_kind(own, one_volume, true, false), Copy);
+        assert_eq!(drop_kind(own, one_volume, false, true), Move);
+        assert_eq!(drop_kind(own, one_volume, true, true), Copy);
+    }
+    let d = scratch("volumes");
+    fs::write(d.join("a"), "a").unwrap();
+    assert!(same_volume(&d.join("a"), &d));
+    assert!(!same_volume(&d.join("a"), Path::new("/dev")));
+    assert!(!same_volume(&d.join("gone"), &d));
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn trash_and_delete_jobs_count_items_stop_on_cancel_and_report_failures() {
+    let (d, src, _, _) = replace_setup("delete-jobs", &["a", "b", "c"]);
+    let load = |p: &JobProgress| (p.done.load(Ordering::Relaxed), p.total.load(Ordering::Relaxed));
+    let paths = ["a", "gone", "b"].map(|n| src.join(n));
+    // Cancelled: nothing more goes.
+    let cancelled = JobProgress::default();
+    cancelled.cancel.store(true, Ordering::Relaxed);
+    assert_eq!(trash_all(&paths, &cancelled), (vec![], vec![]));
+    assert!(delete_all(&paths, &cancelled).is_empty() && src.join("a").exists());
+
+    let prog = JobProgress::default();
+    let (moved, failed) = trash_all(&paths, &prog);
+    assert_eq!((moved.len(), failed.len(), load(&prog)), (2, 0, (3, 3)));
+    assert!(!src.join("a").exists() && src.join("c").exists());
+    let back: Vec<_> = moved.into_iter().map(|(orig, now)| (now, orig)).collect();
+    let out = run_transfer(&back, TransferKind::Move, ConflictPolicy::Skip, &JobProgress::default());
+    assert_eq!((out.placed.len(), read(src.join("a"))), (2, "new".into()));
+
+    // A tree with a link out of it: the link goes, its target stays.
+    let tree = src.join("tree");
+    fs::create_dir_all(tree.join("x").join("y")).unwrap();
+    for i in 0..50 {
+        fs::write(tree.join("x").join(format!("f{i}")), "").unwrap();
+    }
+    std::os::unix::fs::symlink(d.join("dst"), tree.join("link")).unwrap();
+    // A locked file can't be deleted: its item is reported, others go on.
+    let stuck = src.join("stuck");
+    fs::create_dir(&stuck).unwrap();
+    fs::write(stuck.join("f"), "").unwrap();
+    assert!(Command::new("chflags").arg("uchg").arg(stuck.join("f")).status().unwrap().success());
+    // Deeper than a path can name.
+    let deep = src.join("deep");
+    fs::create_dir(&deep).unwrap();
+    let script = "cd \"$0\" && for i in 1 2 3 4 5 6 7 8; do n=$(printf 'd%.0s' $(seq 200)); mkdir $n && cd $n || exit 1; done";
+    assert!(Command::new("sh").args(["-c", script]).arg(&deep).status().unwrap().success());
+    let prog = JobProgress::default();
+    let failed = delete_all(&[stuck.clone(), tree.clone(), tree.join("x"), src.join("c")], &prog);
+    assert_eq!(failed, [stuck.clone()]);
+    assert!(!tree.exists() && !src.join("c").exists() && d.join("dst").join("a").exists());
+    assert!(delete_all(std::slice::from_ref(&deep), &JobProgress::default()).is_empty() && !deep.exists());
+
+    // A cancel midway leaves the rest.
+    fs::create_dir(&tree).unwrap();
+    for i in 0..3000 {
+        fs::write(tree.join(format!("f{i}")), "").unwrap();
+    }
+    let prog = Arc::new(JobProgress::default());
+    let (p, t) = (prog.clone(), tree.clone());
+    let worker = std::thread::spawn(move || delete_all(&[t], &p));
+    while prog.done.load(Ordering::Relaxed) < 10 {
+        std::thread::yield_now();
+    }
+    prog.cancel.store(true, Ordering::Relaxed);
+    assert!(worker.join().unwrap().is_empty(), "stopped, not failed");
+    let left = fs::read_dir(&tree).unwrap().count() as u64;
+    assert_eq!((left + load(&prog).0, load(&prog).1), (3000, 3001));
+    assert!(left > 0);
+    replace_cleanup(&d);
+}

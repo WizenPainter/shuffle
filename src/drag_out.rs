@@ -26,6 +26,13 @@ define_class!(
             NSDragOperation::Copy
         }
 
+        /// Without this, macOS refuses a ⌘-drop of a copy-only drag, even
+        /// back in this window, where ⌘ means move.
+        #[unsafe(method(ignoreModifierKeysForDraggingSession:))]
+        fn ignore_modifier_keys(&self, _session: &NSDraggingSession) -> bool {
+            true
+        }
+
         #[unsafe(method(draggingSession:endedAtPoint:operation:))]
         fn ended(&self, _session: &NSDraggingSession, _point: objc2_foundation::NSPoint, _op: NSDragOperation) {
             end_gpui_drag();
@@ -36,6 +43,11 @@ define_class!(
 thread_local! {
     /// The GPUI view that started the current native drag.
     static DRAG_VIEW: RefCell<Option<objc2::rc::Retained<objc2_app_kit::NSView>>> = const { RefCell::new(None) };
+}
+
+/// Whether the drag going on started in this app.
+pub(crate) fn own_drag_active() -> bool {
+    DRAG_VIEW.with(|v| v.borrow().is_some())
 }
 
 /// The native drag session swallows the mouse-up, so gpui never learns the
