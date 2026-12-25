@@ -2847,3 +2847,64 @@ fn an_edited_server_file_is_sent_however_late_or_however_it_is_saved() {
     assert!(!e.due(saved));
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn saved_server_addresses_never_hold_a_password() {
+    for (typed, kept) in [
+        ("smb://host/share", Some("smb://host/share")),
+        ("smb://alex@host/share", Some("smb://alex@host/share")),
+        ("smb://alex:pw@host/share", Some("smb://alex@host/share")),
+        ("smb://WORK;alex:pw@host/share", Some("smb://WORK;alex@host/share")),
+        ("afp://alex:p%40ss%3Aw%2Frd@host:548/a%20b", Some("afp://alex@host:548/a%20b")),
+        ("ftp://alex:p@ss:w@rd@host", Some("ftp://alex@host")),
+        ("ftp://alex%3apw@host", Some("ftp://alex@host")),
+        ("https://alex:pw@[fe80::1%25en0]:8443/dav", Some("https://alex@[fe80::1%25en0]:8443/dav")),
+        ("smb://[fe80::1]/me@work", Some("smb://[fe80::1]/me@work")),
+        ("smb://host/me@work", Some("smb://host/me@work")),
+        ("smb://:pw@host/share", Some("smb://host/share")),
+        ("sftp://alex:@host", Some("sftp://alex@host")),
+        // Can't be told apart for sure: not kept at all.
+        ("smb://alex:pa/ss@host/share", None),
+        ("smb://alex:p@ss/word@host/share", None),
+        ("smb://alex:pa#ss@host/share", None),
+    ] {
+        assert_eq!(without_password(typed).as_deref(), kept, "{typed}");
+    }
+}
+
+#[test]
+fn an_sftp_address_with_a_password_keeps_it_out_of_the_server() {
+    let s = parse_sftp_url("alex:p@ss%2Fword@host:2200/srv").unwrap();
+    assert_eq!((s.user.as_str(), s.host.as_str(), s.port, s.name.as_str()), ("alex", "host", 2200, "host"));
+    assert_eq!(sftp_url_password("alex:p@ss%2Fword@host:2200/srv").as_deref(), Some("p@ss/word"));
+    assert_eq!(sftp_url_password("alex:100%@host").as_deref(), Some("100%"));
+    assert_eq!(sftp_url_password("alex@host:22"), None);
+    assert_eq!(sftp_url_password("host:22"), None);
+    // As an earlier version saved "alex:p@ss@host".
+    let mut old = SftpServer { name: "ss@host".into(), user: "alex:p".into(), host: "ss@host".into(), ..Default::default() };
+    assert!(drop_saved_password(&mut old));
+    assert_eq!((old.name.as_str(), old.display().as_str()), ("host", "alex@host"));
+    assert!(!drop_saved_password(&mut old));
+}
+
+#[test]
+fn passwords_saved_before_are_scrubbed_and_the_file_is_private() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = scratch("server-history");
+    let file = d.join("servers.txt");
+    let mode = || fs::metadata(&file).unwrap().permissions().mode() & 0o777;
+    fs::write(&file, "smb://alex:hunter2@nas/a\nsmb://alex@nas/a\nftp://x:hunter2/3@h/y\nafp://old/b").unwrap();
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    let want = ["smb://alex@nas/a", "afp://old/b"];
+    assert_eq!(load_server_history(&file), want);
+    assert_eq!(fs::read_to_string(&file).unwrap(), want.join("\n"));
+    assert_eq!(mode(), 0o600);
+    // Nothing to scrub: only the mode is put right.
+    fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+    assert_eq!(load_server_history(&file), want);
+    assert_eq!(mode(), 0o600);
+    fs::remove_file(&file).unwrap();
+    save_server_history(&file, &[want[0].to_string()]);
+    assert_eq!(mode(), 0o600);
+    let _ = fs::remove_dir_all(&d);
+}

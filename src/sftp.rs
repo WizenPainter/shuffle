@@ -387,16 +387,72 @@ fn ensure_master(server: &SftpServer) -> Result<(), String> {
     }
 }
 
+/// Split the `user[:password]` of an address at the colon (a `%3A` counts as
+/// one, to be safe).
+fn split_user_info(info: &str) -> (&str, Option<&str>) {
+    let lower = info.to_ascii_lowercase();
+    match (info.find(':'), lower.find("%3a")) {
+        (Some(i), e) if e.is_none_or(|e| i < e) => (&info[..i], Some(&info[i + 1..])),
+        (_, Some(e)) => (&info[..e], Some(&info[e + 3..])),
+        _ => (info, None),
+    }
+}
+
+/// A server address as it may be saved and shown: without any password in it.
+/// `None` when the password can't be told from the rest for sure (one with a
+/// bare `/`, `?` or `#`), so the address shouldn't be kept at all.
+pub(crate) fn without_password(url: &str) -> Option<String> {
+    let (scheme, rest) = match url.split_once("://") {
+        Some((s, r)) => (format!("{s}://"), r),
+        None => (String::new(), url),
+    };
+    let (server, path) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    let Some((info, host)) = server.rsplit_once('@') else {
+        // "user:pa/ss@host" looks like a host and port with an odd path.
+        let odd = path.contains('@') && server.contains(':') && !server.ends_with(']');
+        return (!odd).then(|| url.to_string());
+    };
+    match split_user_info(info) {
+        (_, None) => Some(url.to_string()),
+        (_, Some(_)) if path.contains('@') => None,
+        ("", _) => Some(format!("{scheme}{host}{path}")),
+        (user, _) => Some(format!("{scheme}{user}@{host}{path}")),
+    }
+}
+
+/// The password in `user:password@host` (the part after `sftp://`), decoded.
+pub(crate) fn sftp_url_password(s: &str) -> Option<String> {
+    let (info, _) = s.split('/').next()?.trim().rsplit_once('@')?;
+    let raw = split_user_info(info).1?.as_bytes();
+    let mut out = Vec::with_capacity(raw.len());
+    let mut i = 0;
+    while i < raw.len() {
+        let hex = raw.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok()).filter(|h| h.chars().all(|c| c.is_ascii_hexdigit()));
+        match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
+            Some(b) if raw[i] == b'%' => {
+                out.push(b);
+                i += 3;
+            }
+            _ => {
+                out.push(raw[i]);
+                i += 1;
+            }
+        }
+    }
+    Some(String::from_utf8_lossy(&out).into_owned()).filter(|p| !p.is_empty())
+}
+
 /// Parse `[user@]host[:port]` (the part after `sftp://`) into a server. The
-/// display name defaults to the host/alias.
+/// display name defaults to the host/alias. A password is dropped: it must
+/// not end up in the server's name or in the saved list.
 pub(crate) fn parse_sftp_url(s: &str) -> Option<SftpServer> {
     // Drop any trailing path.
     let s = s.split('/').next().unwrap_or(s).trim();
     if s.is_empty() {
         return None;
     }
-    let (user, hostport) = match s.split_once('@') {
-        Some((u, h)) => (u.to_string(), h),
+    let (user, hostport) = match s.rsplit_once('@') {
+        Some((u, h)) => (split_user_info(u).0.to_string(), h),
         None => (String::new(), s),
     };
     let (host, port) = match hostport.rsplit_once(':') {
@@ -1343,9 +1399,26 @@ fn save_sftp_servers(list: &[SftpServer]) {
     }
 }
 
+/// Earlier versions took the password of `sftp://user:password@host` for part
+/// of the user name (and, from an `@` in it on, of the host). Remove it; true
+/// if there was one.
+pub(crate) fn drop_saved_password(s: &mut SftpServer) -> bool {
+    let (user, password) = split_user_info(&s.user);
+    if password.is_none() {
+        return false;
+    }
+    let host = s.host.rsplit('@').next().unwrap_or_default().to_string();
+    if s.name == s.host {
+        s.name = host.clone();
+    }
+    (s.user, s.host) = (user.to_string(), host);
+    true
+}
+
 /// Load saved servers.
 pub(crate) fn load_sftp_servers() -> Vec<SftpServer> {
     let mut out = Vec::new();
+    let mut scrubbed = false;
     if let Some(file) = config_file("sftp_servers.txt") {
         if let Ok(s) = fs::read_to_string(&file) {
             for line in s.lines() {
@@ -1362,8 +1435,12 @@ pub(crate) fn load_sftp_servers() -> Vec<SftpServer> {
                     use_password: f.get(5).map(|v| v.trim() == "true").unwrap_or(false),
                     auto_reopen: f.get(6).map(|v| v.trim() == "true").unwrap_or(false),
                 });
+                scrubbed |= out.last_mut().is_some_and(drop_saved_password);
             }
         }
+    }
+    if scrubbed {
+        save_sftp_servers(&out);
     }
     out
 }
