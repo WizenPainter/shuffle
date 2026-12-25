@@ -10020,7 +10020,8 @@ impl Shuffle {
     }
 
     /// Recompute a pane's `find_results`. Empty query shows every entry;
-    /// otherwise filters + ranks by similarity (typo-tolerant).
+    /// otherwise filters + ranks by similarity (typo-tolerant when no name
+    /// contains the text; see `score_names`).
     fn recompute_find(&mut self, pane: usize) {
         let tab = self.tab_mut(pane);
         let Some(q) = tab.find_query.as_deref() else {
@@ -10054,7 +10055,7 @@ impl Shuffle {
         // rank by, keep the list's existing order; otherwise rank by match.
         let keep_order = tab.sort_key != SortKey::None || !has_text;
 
-        let mut scored: Vec<(i32, usize)> = Vec::new();
+        let mut kept: Vec<usize> = Vec::new();
         for (i, e) in tab.entries.iter().enumerate() {
             if !fq.matches_entry(&e.name, e.is_dir, e.size, e.modified) {
                 continue;
@@ -10064,16 +10065,13 @@ impl Shuffle {
                     continue;
                 }
             }
-            let score = if has_text {
-                match find_score(&plain, &e.name) {
-                    Some(s) => s,
-                    None => continue,
-                }
-            } else {
-                0
-            };
-            scored.push((score, i));
+            kept.push(i);
         }
+        let mut scored: Vec<(i32, usize)> = if has_text {
+            score_names(&plain, kept.into_iter().map(|i| (i, tab.entries[i].name.as_str())))
+        } else {
+            kept.into_iter().map(|i| (0, i)).collect()
+        };
 
         if !keep_order {
             // Best score first; ties → dirs first, then alphabetical.
