@@ -2206,3 +2206,68 @@ fn settings_search_ranks_and_filters() {
     assert!(titles(first).iter().any(|t| t == first));
     assert!(search_settings("a").len() <= 8);
 }
+
+/// A small throwaway APFS volume, detached by its own device id on drop.
+struct SmallDisk {
+    dev: String,
+    mount: PathBuf,
+}
+
+impl SmallDisk {
+    fn new(dir: &Path, name: &str, mb: u32) -> SmallDisk {
+        let (image, mount) = (dir.join(format!("{name}.dmg")), dir.join(name));
+        fs::create_dir_all(&mount).unwrap();
+        let made = Command::new("hdiutil")
+            .args(["create", "-quiet", "-size", &format!("{mb}m"), "-fs", "APFS", "-volname", name])
+            .arg(&image)
+            .status()
+            .unwrap();
+        assert!(made.success());
+        let out = Command::new("hdiutil")
+            .args(["attach", "-nobrowse", "-owners", "on", "-mountpoint"])
+            .arg(&mount)
+            .arg(&image)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        // The first line names the whole disk ("/dev/disk9  GUID_partition_scheme").
+        let dev = String::from_utf8_lossy(&out.stdout).split_whitespace().next().unwrap().to_string();
+        assert!(dev.starts_with("/dev/disk"), "{dev}");
+        SmallDisk { dev, mount }
+    }
+}
+
+impl Drop for SmallDisk {
+    fn drop(&mut self) {
+        let _ = Command::new("hdiutil").args(["detach", "-quiet", "-force", &self.dev]).status();
+    }
+}
+
+fn partials_in(dir: &Path) -> usize {
+    fs::read_dir(dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(STAGE_PREFIX)).count()
+}
+
+/// Run with `--ignored`: mounts a disk image.
+#[test]
+#[ignore]
+fn copying_to_a_full_disk_stops_with_the_reason() {
+    let d = scratch("full-disk");
+    let disk = SmallDisk::new(&d, "SMALL", 20);
+    let folder = d.join("folder");
+    fs::create_dir(&folder).unwrap();
+    let noise: Vec<u8> = (0..24u32 << 18).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    fs::write(folder.join("big.bin"), &noise).unwrap();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        for src in [folder.join("big.bin"), folder.clone()] {
+            let dest = disk.mount.join(src.file_name().unwrap());
+            let out = run_transfer(&[(src, dest.clone())], kind, ConflictPolicy::Skip, &JobProgress::default());
+            assert!(out.placed.is_empty());
+            assert!(out.err.as_ref().is_some_and(|e| e.contains("No space left")), "{:?}", out.err);
+            assert!(!dest.exists());
+            assert_eq!(partials_in(&disk.mount), 0);
+            assert!(fs::read(folder.join("big.bin")).unwrap() == noise, "source untouched");
+        }
+    }
+    drop(disk);
+    fs::remove_dir_all(d).unwrap();
+}

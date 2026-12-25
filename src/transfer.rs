@@ -710,6 +710,8 @@ pub(crate) struct CopyStatus<'a> {
     pub(crate) prog: &'a JobProgress,
     /// Bytes of this file already added to `prog.done`.
     counted: u64,
+    /// The error that stopped the data copy.
+    failed: Option<std::io::Error>,
 }
 
 extern "C" fn copy_status_cb(
@@ -720,9 +722,16 @@ extern "C" fn copy_status_cb(
     _dst: *const libc::c_char,
     ctx: *mut libc::c_void,
 ) -> libc::c_int {
+    // Read before any other system call can overwrite it.
+    let err = std::io::Error::last_os_error();
     // SAFETY: ctx is the `CopyStatus` that `copy_file` keeps alive across the call.
     let st = unsafe { &mut *(ctx as *mut CopyStatus) };
     if st.prog.cancel.load(Ordering::Relaxed) {
+        return libc::COPYFILE_QUIT;
+    }
+    // Continuing would retry the same write, forever on a full disk.
+    if what == libc::COPYFILE_COPY_DATA && stage == libc::COPYFILE_ERR {
+        st.failed = Some(err);
         return libc::COPYFILE_QUIT;
     }
     if what == libc::COPYFILE_COPY_DATA && stage == libc::COPYFILE_PROGRESS {
@@ -748,7 +757,7 @@ extern "C" fn copy_status_cb(
 /// stops it within a chunk.
 fn copy_file(src: &Path, dst: &Path, len: u64, cx: &CopyCtx) -> std::io::Result<()> {
     let (s, d) = (c_path(src)?, c_path(dst)?);
-    let mut status = CopyStatus { prog: cx.prog, counted: 0 };
+    let mut status = CopyStatus { prog: cx.prog, counted: 0, failed: None };
     let mut flags = libc::COPYFILE_METADATA | libc::COPYFILE_DATA | libc::COPYFILE_EXCL | libc::COPYFILE_NOFOLLOW_SRC;
     if cx.clone {
         flags |= libc::COPYFILE_CLONE;
@@ -769,7 +778,13 @@ fn copy_file(src: &Path, dst: &Path, len: u64, cx: &CopyCtx) -> std::io::Result<
         (rc, err)
     };
     if rc != 0 {
-        if cx.prog.cancel.load(Ordering::Relaxed) || err.raw_os_error() == Some(libc::ECANCELED) {
+        if cx.prog.cancel.load(Ordering::Relaxed) {
+            return Err(cancelled_error());
+        }
+        if let Some(e) = status.failed {
+            return Err(e);
+        }
+        if err.raw_os_error() == Some(libc::ECANCELED) {
             return Err(cancelled_error());
         }
         return Err(err);
