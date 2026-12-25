@@ -1137,7 +1137,8 @@ fn cli_discard(server: &SftpServer, prog: &JobProgress, key: &str, use_system: b
 
 /// Download a remote file to the local path `local`.
 pub(crate) fn sftp_get(server: &SftpServer, remote: &str, local: &Path, use_system: bool) -> Result<(), String> {
-    sftp_get_job(server, remote, local, true, &Arc::new(JobProgress::default()), use_system)
+    let prog = Arc::new(JobProgress::default());
+    sftp_get_job(server, remote, local, true, &prog, use_system).inspect_err(|_| discard_download(&prog, local))
 }
 
 /// `sftp_get` as part of a job: `prog` carries what it has written across

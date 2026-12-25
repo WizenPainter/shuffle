@@ -2802,3 +2802,48 @@ fn plan_upload_leaves_out_and_notes_what_it_cannot_send() {
     assert!(plan_upload(&top.join("broken"), "/srv/x", &mut skipped).is_err());
     let _ = fs::remove_dir_all(&d);
 }
+
+#[test]
+fn an_edited_server_file_is_sent_however_late_or_however_it_is_saved() {
+    let d = scratch("remote-edit");
+    fs::create_dir_all(d.join("ab12")).unwrap();
+    let local = d.join("ab12/site.conf");
+    let write = |text: &str, secs_ago: u64| {
+        fs::write(&local, text).unwrap();
+        let t = SystemTime::now() - Duration::from_secs(secs_ago);
+        fs::File::options().write(true).open(&local).unwrap().set_modified(t).unwrap();
+        file_mtime(&local)
+    };
+    let got = write("v1", 200_000); // downloaded more than two days ago
+    mark_synced(&local, got);
+    let mut e = RemoteEdit {
+        server: SftpServer::default(),
+        remote: "/etc/site.conf".into(),
+        local: local.clone(),
+        synced: got,
+        opening: false,
+        uploading: false,
+        retry_at: None,
+        prog: Arc::default(),
+    };
+    assert!(!e.due(got) && !has_unsent_edits(&local));
+    // An editor replacing the file: gone for a moment, then back changed.
+    fs::remove_file(&local).unwrap();
+    assert!(!e.due(file_mtime(&local)) && !has_unsent_edits(&local));
+    let saved = write("v2", 5);
+    assert!(e.due(saved));
+    // Not sent yet: another run of the app must not download over it.
+    assert!(has_unsent_edits(&local));
+    e.uploading = true;
+    assert!(!e.due(saved));
+    e.uploading = false;
+    (e.synced, e.retry_at) = (saved, None);
+    mark_synced(&local, saved);
+    assert!(!e.due(saved) && !has_unsent_edits(&local));
+    // A save still in progress waits; so does a copy being downloaded.
+    assert!(!e.due(write("v3", 0)));
+    let saved = write("v3", 5);
+    e.opening = true;
+    assert!(!e.due(saved));
+    let _ = fs::remove_dir_all(&d);
+}

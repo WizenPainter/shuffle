@@ -1389,6 +1389,8 @@ struct Shuffle {
     /// Remote files open for editing: local copies watched for saves, which
     /// are uploaded back to the server.
     remote_edits: Vec<RemoteEdit>,
+    /// The once-a-second check of `remote_edits` is running.
+    watching_edits: bool,
     /// A server whose host key is new: asking whether to trust it.
     host_trust: Option<(SftpServer, ssh::UnknownHost)>,
     /// Android phones (MTP) plugged in over USB, listed under Devices.
@@ -1856,6 +1858,7 @@ impl Shuffle {
             remote_drag: None,
             remote_error: None,
             remote_edits: Vec::new(),
+            watching_edits: false,
             host_trust: None,
             phones: Vec::new(),
             waterfall_expanded: HashSet::new(),
@@ -5745,47 +5748,69 @@ impl Shuffle {
     fn edit_remote(&mut self, pane: usize, remote_path: PathBuf, cx: &mut Context<Self>) {
         let Some(server) = self.tab(pane).remote.as_ref().and_then(Remote::sftp).cloned() else { return };
         let remote = remote_path.to_string_lossy().into_owned();
+        let Some(local) = remote_edit_path(&server, &remote) else { return };
+        let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Already open: just bring it up again.
-        if let Some(e) = self
-            .remote_edits
-            .iter()
-            .find(|e| e.server.display() == server.display() && e.remote == remote)
-        {
-            let _ = Command::new("open").arg(&e.local).spawn();
+        let known = self.remote_edits.iter().position(|e| e.local == local);
+        match known {
+            Some(i) if self.remote_edits[i].opening => return,
+            Some(_) if local.exists() => {
+                let _ = Command::new("open").arg(&local).spawn();
+                return;
+            }
+            Some(i) => self.remote_edits[i].opening = true,
+            None => self.remote_edits.push(RemoteEdit {
+                server: server.clone(),
+                remote: remote.clone(),
+                local: local.clone(),
+                synced: None,
+                opening: true,
+                uploading: false,
+                retry_at: None,
+                prog: Arc::default(),
+            }),
+        }
+        // Changes from an earlier run that never reached the server: show
+        // those rather than download over them.
+        if known.is_none() && has_unsent_edits(&local) {
+            self.start_remote_edit(&local, file_mtime(&local), cx);
+            // (The error bar: it stays up until dismissed.)
+            self.remote_error = Some(format!("“{name}” has changes that never reached the server: save it to upload them"));
+            cx.notify();
             return;
         }
-        let Some(local) = remote_edit_path(&server, &remote) else { return };
         let use_system = prefs().ssh_use_system;
-        let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.set_notice_sticky(format!("Downloading “{name}” for editing…"), cx);
         cx.spawn(async move |this, cx| {
-            let (s, r, l) = (server.clone(), remote.clone(), local.clone());
+            let (s, r, l) = (server, remote, local.clone());
             let got = cx
                 .background_spawn(async move {
-                    sftp_get(&s, &r, &l, use_system)?;
-                    Ok::<_, String>(file_mtime(&l))
+                    // A copy that was missing may be back by now: keep that one.
+                    let prog = Arc::default();
+                    sftp_get_job(&s, &r, &l, known.is_none(), &prog, use_system).inspect_err(|_| discard_download(&prog, &l))?;
+                    let mtime = file_mtime(&l);
+                    mark_synced(&l, mtime);
+                    Ok::<_, String>(mtime)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match got {
                 Ok(mtime) => {
-                    let _ = Command::new("open").arg(&local).spawn();
+                    this.start_remote_edit(&local, mtime, cx);
                     this.set_notice(format!("Editing “{name}”: each save uploads it to the server"), cx);
-                    let start = this.remote_edits.is_empty();
-                    this.remote_edits.push(RemoteEdit {
-                        server,
-                        remote,
-                        local,
-                        synced: mtime,
-                        uploading: false,
-                        retry_at: None,
-                        opened: Instant::now(),
-                    });
-                    if start {
-                        this.watch_remote_edits(cx);
-                    }
                 }
                 Err(e) => {
                     this.notice = None;
+                    let synced = this.remote_edits.iter().find(|e| e.local == local).and_then(|e| e.synced);
+                    if known.is_some() && local.exists() {
+                        this.start_remote_edit(&local, synced, cx);
+                        cx.notify();
+                        return;
+                    }
+                    if known.is_none() {
+                        this.remote_edits.retain(|e| e.local != local);
+                    } else if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
+                        e.opening = false;
+                    }
                     this.remote_error = Some(format!("Couldn't open “{name}” for editing: {e}"));
                     cx.notify();
                 }
@@ -5794,38 +5819,42 @@ impl Shuffle {
         .detach();
     }
 
+    /// The local copy of a server file is ready: open it, and upload it each
+    /// time it differs from `synced`.
+    fn start_remote_edit(&mut self, local: &Path, synced: Option<SystemTime>, cx: &mut Context<Self>) {
+        if let Some(e) = self.remote_edits.iter_mut().find(|e| e.local == local) {
+            e.synced = synced;
+            e.opening = false;
+        }
+        let _ = Command::new("open").arg(local).spawn();
+        if !std::mem::replace(&mut self.watching_edits, true) {
+            self.watch_remote_edits(cx);
+        }
+    }
+
     /// Poll the edited copies once a second and upload each one that changed,
     /// once it has stopped changing (so a save in progress isn't sent half
-    /// written). Stops when nothing is left to watch.
+    /// written). A copy that is missing stays on the list: many editors save
+    /// by replacing the file, and one left open for days may still be saved.
     fn watch_remote_edits(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(1000)).await;
-            let keep = this.update(cx, |this, cx| {
-                // Stop watching copies that were deleted or are a day old.
-                this.remote_edits
-                    .retain(|e| e.local.exists() && e.opened.elapsed() < Duration::from_secs(24 * 3600));
+            let open = this.update(cx, |this, cx| {
                 let use_system = prefs().ssh_use_system;
-                let mut start: Vec<usize> = Vec::new();
-                for (i, e) in this.remote_edits.iter().enumerate() {
-                    let now = file_mtime(&e.local);
-                    let settled = now
-                        .and_then(|m| m.elapsed().ok())
-                        .is_some_and(|age| age >= Duration::from_secs(1));
-                    let waiting = e.retry_at.is_some_and(|t| Instant::now() < t);
-                    if !e.uploading && !waiting && now.is_some() && now != e.synced && settled {
-                        start.push(i);
+                for i in 0..this.remote_edits.len() {
+                    let e = &mut this.remote_edits[i];
+                    let sent = file_mtime(&e.local);
+                    if !e.due(sent) {
+                        continue;
                     }
+                    e.uploading = true;
+                    // Continues what a failed try left on the server.
+                    e.prog = Arc::new(e.prog.retry());
+                    let (server, remote, local, prog) = (e.server.clone(), e.remote.clone(), e.local.clone(), e.prog.clone());
+                    this.upload_remote_edit(server, remote, local, sent, prog, use_system, cx);
                 }
-                for i in start {
-                    this.remote_edits[i].uploading = true;
-                    let e = &this.remote_edits[i];
-                    let (server, remote, local) = (e.server.clone(), e.remote.clone(), e.local.clone());
-                    let sent = file_mtime(&local);
-                    this.upload_remote_edit(server, remote, local, sent, use_system, cx);
-                }
-                !this.remote_edits.is_empty()
             });
-            if !matches!(keep, Ok(true)) {
+            if open.is_err() {
                 break;
             }
         })
@@ -5839,19 +5868,27 @@ impl Shuffle {
         remote: String,
         local: PathBuf,
         sent: Option<SystemTime>,
+        prog: Arc<JobProgress>,
         use_system: bool,
         cx: &mut Context<Self>,
     ) {
         let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let (s, r, l) = (server.clone(), remote.clone(), local.clone());
-            let res = cx.background_spawn(async move { sftp_upload(&s, &l, &r, use_system) }).await;
+            let res = cx
+                .background_spawn(async move {
+                    sftp_upload_job(&s, &l, &r, true, &prog, use_system)?;
+                    mark_synced(&l, sent);
+                    Ok::<(), String>(())
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
                     e.uploading = false;
                     if res.is_ok() {
                         e.synced = sent;
                         e.retry_at = None;
+                        e.prog = Arc::default();
                     } else {
                         e.retry_at = Some(Instant::now() + Duration::from_secs(15));
                     }
@@ -18479,10 +18516,47 @@ struct RemoteEdit {
     local: PathBuf,
     /// The local copy's mtime when it last matched the server.
     synced: Option<SystemTime>,
+    /// Its download is on the way.
+    opening: bool,
     uploading: bool,
     /// After a failed upload: don't retry before this.
     retry_at: Option<Instant>,
-    opened: Instant,
+    /// What the uploads of this version have written so far.
+    prog: Arc<JobProgress>,
+}
+
+impl RemoteEdit {
+    /// Whether to upload the copy, whose date is now `mtime` (`None` = it is
+    /// missing, maybe only while an editor replaces it).
+    fn due(&self, mtime: Option<SystemTime>) -> bool {
+        let settled = mtime.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= Duration::from_secs(1));
+        let waiting = self.retry_at.is_some_and(|t| Instant::now() < t);
+        !self.opening && !self.uploading && !waiting && settled && mtime != self.synced
+    }
+}
+
+/// Where the date of the version last in step with the server is noted, for
+/// the copy at `local`: next to its folder, so it outlives the app.
+fn synced_marker(local: &Path) -> Option<PathBuf> {
+    Some(local.parent()?.with_extension("synced"))
+}
+
+fn mtime_note(mtime: Option<SystemTime>) -> Option<String> {
+    Some(mtime?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_string())
+}
+
+/// Note that the copy at `local` with this date is what the server has.
+fn mark_synced(local: &Path, mtime: Option<SystemTime>) {
+    if let (Some(marker), Some(note)) = (synced_marker(local), mtime_note(mtime)) {
+        let _ = fs::write(marker, note);
+    }
+}
+
+/// Whether the copy at `local` was changed since it last matched the server.
+fn has_unsent_edits(local: &Path) -> bool {
+    let noted = synced_marker(local).and_then(|m| fs::read_to_string(m).ok());
+    let now = mtime_note(file_mtime(local));
+    noted.is_some() && now.is_some() && noted != now
 }
 
 fn file_mtime(p: &Path) -> Option<SystemTime> {
