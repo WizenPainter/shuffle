@@ -12635,12 +12635,17 @@ impl Shuffle {
                     div()
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .items_center()
                         .child(if self.term_input.is_empty() && !focused {
                             "Type a command… (cd to navigate, Tab to autocomplete)".to_string()
-                        } else if focused {
-                            format!("{}\u{2502}", self.term_input)
                         } else {
                             self.term_input.clone()
+                        })
+                        // A drawn caret, not a glyph: a monospace "│" sits mid-cell
+                        // and leaves a gap after the last character.
+                        .when(focused, |d| {
+                            d.child(div().flex_none().w(px(1.5)).h(px(14.0)).bg(rgb(t.text)))
                         }),
                 ),
         )
