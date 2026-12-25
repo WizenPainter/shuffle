@@ -2336,3 +2336,195 @@ fn locked_and_delete_protected_items_copy_with_their_locks() {
     remove_staged(&d);
     assert!(!d.exists());
 }
+
+/// `src` and `dst` folders with the same `names` ("new" and "old") and a
+/// stand-in Trash.
+fn replace_setup(test: &str, names: &[&str]) -> (PathBuf, PathBuf, PathBuf, TransferJob) {
+    let d = scratch(test);
+    let (src, dst, trash) = (d.join("src"), d.join("dst"), d.join("trash"));
+    for dir in [&src, &dst, &trash] {
+        fs::create_dir(dir).unwrap();
+    }
+    for name in names {
+        fs::write(src.join(name), "new").unwrap();
+        fs::write(dst.join(name), "old").unwrap();
+    }
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash));
+    let job = TransferJob { replace: names.iter().map(|n| (src.join(n), dst.join(n))).collect(), ..Default::default() };
+    (d, src, dst, job)
+}
+
+fn replace_cleanup(d: &Path) {
+    TEST_TRASH.with(|t| *t.borrow_mut() = None);
+    TEST_FORCE_EXDEV.set(false);
+    TEST_NO_CLONE.set(false);
+    remove_staged(d);
+}
+
+fn read(p: PathBuf) -> String {
+    fs::read_to_string(p).unwrap()
+}
+
+#[test]
+fn a_replace_that_fails_or_is_cancelled_keeps_the_old_items() {
+    // A source that can't be read, one that is gone, and a good one.
+    let (d, src, dst, job) = replace_setup("replace-fails", &["bad", "gone", "good"]);
+    fs::set_permissions(src.join("bad"), std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    fs::remove_file(src.join("gone")).unwrap();
+    TEST_NO_CLONE.set(true);
+    let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+    assert!(out.err.is_some());
+    assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+    let kept = ["bad", "gone", "good"].map(|n| read(dst.join(n)));
+    assert_eq!(kept, ["old", "old", "new"]);
+    assert_eq!(partials_in(&dst), 0);
+    replace_cleanup(&d);
+
+    // Cancelled after some: what wasn't reached still has its old item.
+    let names: Vec<String> = (0..200).map(|i| format!("f{i}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let (d, _, dst, job) = replace_setup("replace-cancel", &names);
+        TEST_FORCE_EXDEV.set(true);
+        let prog = Arc::new(JobProgress::default());
+        let (p, watched) = (prog.clone(), d.join("trash"));
+        let stopper = std::thread::spawn(move || {
+            while fs::read_dir(&watched).unwrap().count() < 5 {
+                std::thread::yield_now();
+            }
+            p.cancel.store(true, Ordering::Relaxed);
+        });
+        let out = run_transfer_job(&job, kind, &prog);
+        stopper.join().unwrap();
+        assert_eq!(out.placed.len(), out.replaced.len());
+        assert!(out.placed.len() >= 5);
+        let new = names.iter().filter(|n| read(dst.join(n)) == "new").count();
+        assert_eq!(new, out.placed.len(), "every other name still has its old item");
+        let UndoOp::Steps(steps) = paste_undo_op(kind, out.placed, out.replaced) else { panic!() };
+        assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+        assert!(names.iter().all(|n| read(dst.join(n)) == "old" && read(d.join("src").join(n)) == "new"));
+        replace_cleanup(&d);
+    }
+}
+
+#[test]
+fn a_replace_whose_last_rename_fails_puts_the_old_item_back() {
+    let (d, src, dst, _) = replace_setup("replace-last", &["a"]);
+    let trash = d.join("trash");
+    let (dest, mut replaced) = (dst.join("a"), Vec::new());
+    let mut calls = 0;
+    let e = publish(&dest, ConflictPolicy::Replace, &mut replaced, |to| {
+        calls += 1;
+        if calls == 1 { rename_excl(&src.join("a"), to) } else { Err(std::io::Error::from_raw_os_error(libc::EIO)) }
+    })
+    .unwrap_err();
+    assert_eq!((calls, e.raw_os_error(), replaced.len()), (2, Some(libc::EIO), 0));
+    assert_eq!((read(dest.clone()), read(src.join("a"))), ("old".into(), "new".into()));
+
+    // Someone took the name meanwhile: said so, and undo knows where it is.
+    let e = publish(&dest, ConflictPolicy::Replace, &mut replaced, |to| {
+        if !to.exists() {
+            fs::write(to, "newcomer").unwrap();
+        }
+        Err(std::io::ErrorKind::AlreadyExists.into())
+    })
+    .unwrap_err();
+    assert!(e.to_string().contains("in the Trash"), "{e}");
+    assert_eq!(read(replaced[0].1.clone()), "old");
+    assert_eq!(read(dest.clone()), "newcomer");
+
+    // No Trash: nothing is replaced.
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.join("missing")));
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let job = TransferJob { replace: vec![(src.join("a"), dest.clone())], ..Default::default() };
+        let out = run_transfer_job(&job, kind, &JobProgress::default());
+        assert!(out.placed.is_empty() && out.replaced.is_empty() && out.err.unwrap().contains("left in place"));
+        assert_eq!((read(dest.clone()), read(src.join("a"))), ("newcomer".into(), "new".into()));
+        assert_eq!(partials_in(&dst), 0);
+    }
+    replace_cleanup(&d);
+}
+
+#[test]
+fn replace_by_move_undoes_and_same_named_sources_dont_replace_each_other() {
+    let (d, src, dst, mut job) = replace_setup("replace-move", &["a"]);
+    fs::create_dir(src.join("sub")).unwrap();
+    fs::write(src.join("sub").join("a"), "second").unwrap();
+    job.replace.push((src.join("sub").join("a"), dst.join("a")));
+    let out = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+    assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+    assert!(out.err.unwrap().contains("already exists"));
+    assert_eq!((read(dst.join("a")), read(src.join("sub").join("a"))), ("new".into(), "second".into()));
+    let UndoOp::Steps(steps) = paste_undo_op(TransferKind::Move, out.placed, out.replaced) else { panic!() };
+    assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+    assert_eq!((read(dst.join("a")), read(src.join("a"))), ("old".into(), "new".into()));
+    replace_cleanup(&d);
+}
+
+/// Run with `--ignored`: mounts a disk image.
+#[test]
+#[ignore]
+fn replacing_on_another_disk_keeps_the_old_item_until_the_copy_is_there() {
+    let (d, src, _, _) = replace_setup("replace-disk", &["a"]);
+    let disk = SmallDisk::new(&d, "SMALL", 20);
+    let trash = disk.mount.join("trash");
+    fs::create_dir(&trash).unwrap();
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash));
+    let noise: Vec<u8> = (0..24u32 << 18).flat_map(|i| i.wrapping_mul(2_654_435_761).to_le_bytes()).collect();
+    fs::write(src.join("big"), noise).unwrap();
+    fs::write(disk.mount.join("a"), "old").unwrap();
+    fs::write(disk.mount.join("big"), "old").unwrap();
+    for kind in [TransferKind::Copy, TransferKind::Move] {
+        let replace = ["big", "a"].map(|n| (src.join(n), disk.mount.join(n))).to_vec();
+        let out = run_transfer_job(&TransferJob { replace, ..Default::default() }, kind, &JobProgress::default());
+        assert!(out.err.as_ref().is_some_and(|e| e.contains("No space left")), "{:?}", out.err);
+        assert_eq!((out.placed.len(), out.replaced.len()), (1, 1));
+        assert_eq!((read(disk.mount.join("big")), read(disk.mount.join("a"))), ("old".into(), "new".into()));
+        assert_eq!((src.join("big").exists(), src.join("a").exists()), (true, kind == TransferKind::Copy));
+        let UndoOp::Steps(steps) = paste_undo_op(kind, out.placed, out.replaced) else { panic!() };
+        assert_eq!(reverse_steps(steps, &JobProgress::default()).1, None);
+        assert_eq!((read(disk.mount.join("a")), read(src.join("a"))), ("old".into(), "new".into()));
+    }
+    drop(disk);
+    replace_cleanup(&d);
+}
+
+#[test]
+fn replace_never_trashes_its_own_source_reached_another_way() {
+    let (d, src, _, _) = replace_setup("replace-alias", &["a"]);
+    let alias = d.join("alias");
+    std::os::unix::fs::symlink(&src, &alias).unwrap();
+    let mut ways = vec![alias.clone()];
+    // Another letter case, where the disk ignores case.
+    ways.extend(Some(d.join("SRC")).filter(|p| p.exists()));
+    let exists = |p: &Path| fs::symlink_metadata(p).is_ok();
+    for (i, way) in ways.iter().enumerate() {
+        // Pasting there is pasting beside the original.
+        let plan = plan_paste(TransferKind::Copy, way, vec![src.join("a")], exists);
+        assert_eq!((plan.beside_original.len(), plan.conflicts.len()), (1, 0));
+        assert_eq!(plan_paste(TransferKind::Move, way, vec![src.join("a")], exists), PastePlan::default());
+        // And a replace that is asked for anyway keeps the source.
+        let job = TransferJob { replace: vec![(src.join("a"), way.join("a"))], ..Default::default() };
+        let moved = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+        assert!(moved.placed.is_empty() && moved.replaced.is_empty());
+        let copied = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+        assert_eq!((copied.placed.len(), copied.replaced.len()), (1, 0));
+        assert_eq!((read(src.join("a")), read(src.join(format!("a {}", i + 2)))), ("new".into(), "new".into()));
+    }
+    // The folder the source is in, reached through the link.
+    fs::create_dir(src.join("x")).unwrap();
+    fs::write(src.join("x").join("x"), "inner").unwrap();
+    let job = TransferJob { replace: vec![(src.join("x").join("x"), alias.join("x"))], ..Default::default() };
+    let out = run_transfer_job(&job, TransferKind::Copy, &JobProgress::default());
+    assert!(out.replaced.is_empty() && read(src.join("x").join("x")) == "inner");
+
+    // Two hard links are two items: one can replace the other.
+    let dst = d.join("dst");
+    fs::remove_file(dst.join("a")).unwrap();
+    fs::hard_link(src.join("a"), dst.join("a")).unwrap();
+    let job = TransferJob { replace: vec![(src.join("a"), dst.join("a"))], ..Default::default() };
+    let out = run_transfer_job(&job, TransferKind::Move, &JobProgress::default());
+    assert_eq!((out.err, out.placed.len(), out.replaced.len()), (None, 1, 1));
+    assert!(!src.join("a").exists() && read(dst.join("a")) == "new");
+    replace_cleanup(&d);
+}

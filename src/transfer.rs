@@ -22,14 +22,16 @@ pub(crate) enum TransferKind {
     Move,
 }
 
-/// What to do when the destination name is taken. Nothing ever overwrites:
-/// Replace (`TransferJob::replace`) moves the old item to the Trash first.
+/// What to do when the destination name is taken. Nothing ever overwrites.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum ConflictPolicy {
     /// Leave the existing item alone and report it.
     Skip,
     /// Take the next free Finder-style name ("name 2.ext").
     KeepBoth,
+    /// Move the existing item to the Trash, once the new one is ready to
+    /// take its name.
+    Replace,
 }
 
 /// A copy/move's (source, destination) pairs, grouped by what happens when a
@@ -40,8 +42,8 @@ pub(crate) struct TransferJob {
     pub(crate) skip_taken: Vec<(PathBuf, PathBuf)>,
     /// Taken names make the item take the next free name ("name 2").
     pub(crate) keep_both: Vec<(PathBuf, PathBuf)>,
-    /// The item already at the destination goes to the Trash first, so undo
-    /// can bring it back.
+    /// The item already at the destination goes to the Trash, so undo can
+    /// bring it back.
     pub(crate) replace: Vec<(PathBuf, PathBuf)>,
 }
 
@@ -56,69 +58,78 @@ impl TransferJob {
         match policy {
             ConflictPolicy::Skip => TransferJob { skip_taken: pairs, ..Default::default() },
             ConflictPolicy::KeepBoth => TransferJob { keep_both: pairs, ..Default::default() },
+            ConflictPolicy::Replace => TransferJob { replace: pairs, ..Default::default() },
         }
     }
 }
 
-/// Run every group of `job`: the replace group first clears its
-/// destinations, then each group runs with its policy.
+/// Run every group of `job` with its policy. A destination that is or holds
+/// its own source is never replaced: a copy is kept beside it, a move is
+/// dropped.
 pub(crate) fn run_transfer_job(job: &TransferJob, kind: TransferKind, prog: &JobProgress) -> TransferOutcome {
-    let cleared = clear_for_replace(&job.replace, kind);
-    let skip_taken: Vec<_> = job.skip_taken.iter().cloned().chain(cleared.pairs).collect();
-    let keep_both: Vec<_> = job.keep_both.iter().cloned().chain(cleared.keep_both).collect();
-    let groups = [(&skip_taken, ConflictPolicy::Skip), (&keep_both, ConflictPolicy::KeepBoth)];
-    let mut out = TransferOutcome { placed: Vec::new(), replaced: cleared.trashed, err: cleared.err };
-    for (pairs, policy) in groups.into_iter().filter(|(pairs, _)| !pairs.is_empty()) {
+    let (own, replace): (Vec<_>, Vec<_>) = job.replace.iter().cloned().partition(|(src, dest)| holds_source(dest, src));
+    let mut keep_both = job.keep_both.clone();
+    if kind == TransferKind::Copy {
+        keep_both.extend(own);
+    }
+    let mut out = TransferOutcome { placed: Vec::new(), replaced: Vec::new(), err: None };
+    let mut run = |pairs: &[(PathBuf, PathBuf)], policy| {
+        if pairs.is_empty() || prog.cancel.load(Ordering::Relaxed) {
+            return;
+        }
         let part = run_transfer(pairs, kind, policy, prog);
         out.placed.extend(part.placed);
-        out.err = join_notes(out.err, part.err);
-    }
+        out.replaced.extend(part.replaced);
+        out.err = join_notes(out.err.take(), part.err);
+    };
+    run(&job.skip_taken, ConflictPolicy::Skip);
+    run(&keep_both, ConflictPolicy::KeepBoth);
+    // Two sources of one name: the second must not replace the first.
+    let mut names: HashSet<String> =
+        job.skip_taken.iter().chain(&keep_both).map(|(_, dest)| dest.to_string_lossy().to_lowercase()).collect();
+    let (replace, repeated): (Vec<_>, Vec<_>) =
+        replace.into_iter().partition(|(_, dest)| names.insert(dest.to_string_lossy().to_lowercase()));
+    run(&replace, ConflictPolicy::Replace);
+    run(&repeated, ConflictPolicy::Skip);
     out
 }
 
-/// What `clear_for_replace` left for the transfer to do.
-#[derive(Default)]
-pub(crate) struct ClearedForReplace {
-    /// Pairs whose destination name is free now.
-    pub(crate) pairs: Vec<(PathBuf, PathBuf)>,
-    /// Copies whose destination holds their own source: kept beside it.
-    pub(crate) keep_both: Vec<(PathBuf, PathBuf)>,
-    /// (replaced item, where it is in the Trash).
-    pub(crate) trashed: Vec<(PathBuf, PathBuf)>,
-    pub(crate) err: Option<String>,
+/// (volume, file number) of what `md` describes.
+fn file_id(md: &fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (md.dev(), md.ino())
 }
 
-/// Move each taken destination of `pairs` to the Trash. A destination that
-/// holds its own source is never trashed: a copy is kept beside it, a move
-/// is dropped.
-fn clear_for_replace(pairs: &[(PathBuf, PathBuf)], kind: TransferKind) -> ClearedForReplace {
-    let mut out = ClearedForReplace::default();
-    for (src, dest) in pairs {
-        let pair = (src.clone(), dest.clone());
-        if src.starts_with(dest) {
-            if kind == TransferKind::Copy {
-                out.keep_both.push(pair);
-            }
-            continue;
-        }
-        if fs::symlink_metadata(dest).is_err() {
-            out.pairs.push(pair);
-            continue;
-        }
-        match trash_for_undo(dest) {
-            Some(at) => {
-                if !at.as_os_str().is_empty() {
-                    out.trashed.push((dest.clone(), at));
-                }
-                out.pairs.push(pair);
-            }
-            None => {
-                let note = format!("Couldn\u{2019}t move \u{201c}{}\u{201d} to the Trash; left it in place", path_label(dest));
-                out.err = join_notes(out.err.take(), Some(note));
-            }
-        }
+/// Whether two paths lead to one folder (a symlink, "/tmp" and
+/// "/private/tmp", another letter case).
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    a == b || matches!((fs::metadata(a), fs::metadata(b)), (Ok(a), Ok(b)) if file_id(&a) == file_id(&b))
+}
+
+/// Whether two paths name one folder entry. Hard links share a file number
+/// but are entries of their own.
+fn same_item(a: &Path, b: &Path) -> bool {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().to_lowercase());
+    a == b
+        || (name(a) == name(b)
+            && matches!((a.parent(), b.parent()), (Some(a), Some(b)) if same_folder(a, b))
+            && matches!((fs::symlink_metadata(a), fs::symlink_metadata(b)), (Ok(a), Ok(b)) if file_id(&a) == file_id(&b)))
+}
+
+/// Whether trashing `dest` would take `src` along: it is `src`, or a folder
+/// `src` is somewhere inside of.
+fn holds_source(dest: &Path, src: &Path) -> bool {
+    if src.starts_with(dest) || same_item(src, dest) {
+        return true;
     }
-    out
+    let Some(id) = fs::symlink_metadata(dest).ok().filter(|m| m.is_dir()).map(|m| file_id(&m)) else { return false };
+    let Some(dir) = src.parent().and_then(|p| fs::canonicalize(p).ok()) else { return false };
+    dir.ancestors().any(|a| fs::symlink_metadata(a).is_ok_and(|m| file_id(&m) == id))
+}
+
+/// Whether `src` itself and the folder `dir` are on one volume.
+pub(crate) fn same_volume(src: &Path, dir: &Path) -> bool {
+    matches!((fs::symlink_metadata(src), fs::metadata(dir)), (Ok(a), Ok(b)) if file_id(&a).0 == file_id(&b).0)
 }
 
 /// Two optional status notes as one.
@@ -406,7 +417,7 @@ pub(crate) fn plan_paste(
         if dest_dir.starts_with(&src) {
             continue;
         }
-        if src.parent() == Some(dest_dir) {
+        if src.parent().is_some_and(|p| same_folder(p, dest_dir)) {
             if kind == TransferKind::Copy {
                 plan.beside_original.push(src);
             }
@@ -544,6 +555,39 @@ pub(crate) fn place(
             r => return r.map(|()| candidate),
         }
     }
+}
+
+/// `place`, where Replace moves the item in the way to the Trash (noted in
+/// `replaced`) and puts it back if the new one can't take its name after all.
+pub(crate) fn publish(
+    dest: &Path,
+    policy: ConflictPolicy,
+    replaced: &mut Vec<(PathBuf, PathBuf)>,
+    mut put: impl FnMut(&Path) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
+    match place(dest, policy, &mut put) {
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && policy == ConflictPolicy::Replace => {}
+        r => return r,
+    }
+    let Some(at) = trash_for_undo(dest) else {
+        return Err(std::io::Error::other("the item already there couldn't be moved to the Trash, so it was left in place"));
+    };
+    let known = !at.as_os_str().is_empty();
+    let Err(e) = put(dest) else {
+        if known {
+            replaced.push((dest.to_path_buf(), at));
+        }
+        return Ok(dest.to_path_buf());
+    };
+    if known {
+        let back = [(at.clone(), dest.to_path_buf())];
+        if !run_transfer(&back, TransferKind::Move, ConflictPolicy::Skip, &JobProgress::default()).placed.is_empty() {
+            return Err(e);
+        }
+        // Undo can still bring it back.
+        replaced.push((dest.to_path_buf(), at));
+    }
+    Err(std::io::Error::other(format!("{e}; the item it was to replace is in the Trash")))
 }
 
 /// The `k`-th Finder-style alternative to `name`: "a.txt" → "a 2.txt",
@@ -1144,6 +1188,7 @@ fn transfer_by_copy(
     policy: ConflictPolicy,
     cx: &CopyCtx,
     swept: &mut HashSet<PathBuf>,
+    replaced: &mut Vec<(PathBuf, PathBuf)>,
 ) -> Result<(Placed, Option<String>), Option<String>> {
     let (Some(dir), Some(name)) = (dest.parent(), dest.file_name()) else {
         return Err(Some(format!("Couldn't copy “{}”", path_label(src))));
@@ -1173,7 +1218,7 @@ fn transfer_by_copy(
     };
     // macOS won't rename a locked or delete-protected item: lock it after.
     let lock = lift_lock(&staged);
-    let dest = match place(dest, policy, |d| rename_excl(&staged, d)) {
+    let dest = match publish(dest, policy, replaced, |d| rename_excl(&staged, d)) {
         Ok(d) => {
             lock.put_back(&d);
             d
@@ -1237,7 +1282,8 @@ fn transfer_by_copy(
 /// (instant on one volume) and fall back to copy + verified delete across
 /// volumes. Copies clone on APFS (whole folders in one call) and are staged
 /// under a hidden name until complete. Never overwrites: `policy` says what a
-/// taken name gets. A cancel stops mid-file; the partial item is removed.
+/// taken name gets (Replace trashes the old item only once the new one is
+/// complete). A cancel stops mid-file; the partial item is removed.
 pub(crate) fn run_transfer(
     pairs: &[(PathBuf, PathBuf)],
     kind: TransferKind,
@@ -1245,17 +1291,25 @@ pub(crate) fn run_transfer(
     prog: &JobProgress,
 ) -> TransferOutcome {
     let mut placed = Vec::new();
+    let mut replaced = Vec::new();
     let mut notes: Vec<String> = Vec::new();
     let mut to_copy = Vec::new();
     for (src, dest) in pairs {
+        if prog.cancel.load(Ordering::Relaxed) {
+            break;
+        }
         if let Err(e) = dest.parent().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))
             .and_then(|dir| validate_copy_destination(src, dir))
         {
             notes.push(place_error("transfer", src, dest, &e));
             continue;
         }
-        if kind == TransferKind::Move && !hook_force_exdev() {
-            match place(dest, policy, |d| rename_excl(src, d)) {
+        // Across volumes nothing may be replaced before the copy is there.
+        let rename = kind == TransferKind::Move
+            && !hook_force_exdev()
+            && (policy != ConflictPolicy::Replace || dest.parent().is_some_and(|dir| same_volume(src, dir)));
+        if rename {
+            match publish(dest, policy, &mut replaced, |d| rename_excl(src, d)) {
                 Ok(d) => {
                     placed.push(Placed { src: src.clone(), dest: d, stamp: None, undo_steps: None });
                     continue;
@@ -1283,7 +1337,7 @@ pub(crate) fn run_transfer(
                 if prog.cancel.load(Ordering::Relaxed) {
                     break;
                 }
-                match transfer_by_copy(src, dest, kind, policy, &cx, &mut swept) {
+                match transfer_by_copy(src, dest, kind, policy, &cx, &mut swept, &mut replaced) {
                     Ok((p, note)) => {
                         placed.push(p);
                         notes.extend(note);
@@ -1300,7 +1354,7 @@ pub(crate) fn run_transfer(
         1 => notes.pop(),
         n => Some(format!("{} (+{} more)", notes[0], n - 1)),
     };
-    TransferOutcome { placed, replaced: Vec::new(), err }
+    TransferOutcome { placed, replaced, err }
 }
 
 // --- undo helpers ---
