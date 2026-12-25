@@ -3831,22 +3831,10 @@ impl Shuffle {
             .map(|(from, to, _)| (from, to))
             .collect();
         self.batch_rename = None;
-        // Two passes via temporary names, so swaps/cycles ("a"→"b", "b"→"a")
-        // can't trip over each other.
-        let mut staged: Vec<(PathBuf, PathBuf, PathBuf)> = Vec::new();
-        for (i, (from, to)) in moves.iter().enumerate() {
-            let tmp = from.with_file_name(format!(".shuffle-rename-{}-{i}", std::process::id()));
-            if rename_excl(from, &tmp).is_ok() {
-                staged.push((from.clone(), tmp, to.clone()));
-            }
-        }
-        let mut done = Vec::new();
-        for (from, tmp, to) in staged {
-            if rename_excl(&tmp, &to).is_ok() {
-                done.push((from, to));
-            } else {
-                let _ = rename_excl(&tmp, &from);
-            }
+        let (done, failed) = rename_batch(&moves);
+        if let Some((_, e)) = failed.first() {
+            let paths: Vec<PathBuf> = failed.iter().map(|(p, _)| p.clone()).collect();
+            self.remote_error = Some(failed_notice("rename", &paths, &format!(": {e}")));
         }
         if !done.is_empty() {
             let tab = self.tab_mut(pane);

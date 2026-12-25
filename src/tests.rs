@@ -2528,3 +2528,46 @@ fn replace_never_trashes_its_own_source_reached_another_way() {
     assert!(!src.join("a").exists() && read(dst.join("a")) == "new");
     replace_cleanup(&d);
 }
+
+#[test]
+fn batch_rename_orders_chains_swaps_cycles_and_reports_failures() {
+    let d = scratch("rename-batch");
+    let p = |n: &str| d.join(n);
+    for n in ["1", "2", "3", "s", "t", "x", "y", "z", "low"] {
+        fs::write(p(n), n).unwrap();
+    }
+    let pairs: Vec<_> = [("1", "2"), ("2", "3"), ("3", "4"), ("s", "t"), ("t", "s"), ("x", "y"), ("y", "z"), ("z", "x"), ("low", "LOW"), ("gone", "new")]
+        .map(|(a, b)| (p(a), p(b)))
+        .to_vec();
+    let (done, failed) = rename_batch(&pairs);
+    assert_eq!((done.len(), failed.len()), (9, 1));
+    assert_eq!(failed[0].0, p("gone"));
+    let now = ["2", "3", "4", "s", "t", "x", "y", "z", "LOW"].map(|n| read(p(n)));
+    assert_eq!(now, ["1", "2", "3", "t", "s", "z", "x", "y", "low"]);
+    let inverse: Vec<_> = revert_renames(&done).into_iter().map(|(from, to)| (to, from)).collect();
+    assert_eq!(inverse.len(), 9);
+    for n in ["1", "2", "3", "s", "t", "x", "y", "z", "low"] {
+        assert_eq!(read(p(n)), n);
+    }
+    assert_eq!(revert_renames(&inverse).len(), 9, "redo");
+    assert_eq!(read(p("4")), "3");
+    fs::remove_dir_all(&d).unwrap();
+}
+
+#[test]
+fn a_cycle_that_cant_finish_goes_back_and_nothing_stays_hidden() {
+    let d = scratch("rename-cycle");
+    let p = |n: &str| d.join(n);
+    for n in ["a", "b", "c"] {
+        fs::write(p(n), n).unwrap();
+    }
+    // The locked "b" can't be renamed, so neither can the others.
+    let lock = |flag: &str| assert!(Command::new("chflags").arg(flag).arg(p("b")).status().unwrap().success());
+    lock("uchg");
+    let (done, failed) = rename_batch(&[(p("a"), p("b")), (p("b"), p("c")), (p("c"), p("a"))]);
+    lock("nouchg");
+    assert_eq!((done.len(), failed.len()), (0, 3));
+    assert_eq!(["a", "b", "c"].map(|n| read(p(n))), ["a", "b", "c"]);
+    assert_eq!(fs::read_dir(&d).unwrap().count(), 3);
+    fs::remove_dir_all(&d).unwrap();
+}

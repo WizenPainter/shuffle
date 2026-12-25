@@ -527,11 +527,76 @@ pub(crate) fn rename_no_clobber(from: &Path, to: &Path) -> std::io::Result<()> {
     if !case_only {
         return rename_excl(from, to);
     }
-    let tmp = from.with_file_name(format!(".shuffle-rename-{}-{}", std::process::id(), next_serial()));
+    let tmp = parked_path(from);
     rename_excl(from, &tmp)?;
     rename_excl(&tmp, to).inspect_err(|_| {
         let _ = rename_excl(&tmp, from);
     })
+}
+
+/// A hidden name to keep `from` under for a moment. It ends in the original
+/// name, so an interrupted rename can be put right by hand.
+fn parked_path(from: &Path) -> PathBuf {
+    let name = from.file_name().unwrap_or_default().to_string_lossy();
+    hidden_sibling(from.parent().unwrap_or(Path::new("")), ".shuffle-rename-", &name)
+}
+
+/// Rename each (from, to) pair within its folder, never clobbering. Items go
+/// straight to their new names, the one in another's way first; only a cycle
+/// ("a"→"b", "b"→"a") parks one item under a hidden name. A cycle that can't
+/// be completed is put back. Returns the pairs renamed and those that failed.
+#[allow(clippy::type_complexity)]
+pub(crate) fn rename_batch(
+    pairs: &[(PathBuf, PathBuf)],
+) -> (Vec<(PathBuf, PathBuf)>, Vec<(PathBuf, std::io::Error)>) {
+    let key = |p: &Path| p.to_string_lossy().to_lowercase();
+    let by_source: HashMap<String, usize> = pairs.iter().enumerate().map(|(i, (from, _))| (key(from), i)).collect();
+    let (mut done, mut failed) = (Vec::new(), Vec::new());
+    let mut seen = vec![false; pairs.len()];
+    for start in 0..pairs.len() {
+        // Follow who is in whose way: chain[k + 1] has the name chain[k] wants.
+        let mut chain = Vec::new();
+        let mut next = Some(start);
+        while let Some(i) = next.filter(|&i| !seen[i]) {
+            seen[i] = true;
+            chain.push(i);
+            next = by_source.get(&key(&pairs[i].1)).copied();
+        }
+        let cycle = chain.len() > 1 && next == Some(start);
+        if !cycle {
+            for &i in chain.iter().rev() {
+                let (from, to) = &pairs[i];
+                match rename_no_clobber(from, to) {
+                    Ok(()) => done.push(pairs[i].clone()),
+                    Err(e) => failed.push((from.clone(), e)),
+                }
+            }
+            continue;
+        }
+        let (first, first_to) = &pairs[start];
+        let tmp = parked_path(first);
+        let mut moved: Vec<&(PathBuf, PathBuf)> = Vec::new();
+        let result = rename_excl(first, &tmp).and_then(|()| {
+            let rest = chain[1..].iter().rev().try_for_each(|&i| {
+                rename_excl(&pairs[i].0, &pairs[i].1).map(|()| moved.push(&pairs[i]))
+            });
+            rest.and_then(|()| rename_excl(&tmp, first_to)).inspect_err(|_| {
+                for (from, to) in moved.iter().rev() {
+                    let _ = rename_excl(to, from);
+                }
+                // Taken by something new: beside it rather than hidden.
+                let _ = place(first, ConflictPolicy::KeepBoth, |p| rename_excl(&tmp, p));
+            })
+        });
+        match result {
+            Ok(()) => done.extend(chain.iter().map(|&i| pairs[i].clone())),
+            Err(e) => failed.extend(chain.iter().map(|&i| {
+                let same = e.raw_os_error().map_or_else(|| e.kind().into(), std::io::Error::from_raw_os_error);
+                (pairs[i].0.clone(), same)
+            })),
+        }
+    }
+    (done, failed)
 }
 
 /// Put something at `dest` via `put` (which must fail with `AlreadyExists`
@@ -963,13 +1028,18 @@ pub(crate) fn copy_item(
 }
 
 /// A hidden staging name beside the final destination.
-fn staged_path(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
-    let mut n = name.to_string_lossy().into_owned();
+pub(crate) fn staged_path(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
+    hidden_sibling(dir, STAGE_PREFIX, &name.to_string_lossy())
+}
+
+/// An unused hidden name in `dir`: `prefix`, process, serial, then `name`.
+fn hidden_sibling(dir: &Path, prefix: &str, name: &str) -> PathBuf {
+    let mut n = name.to_string();
     // Stay well under NAME_MAX (255 bytes) with the prefix added.
     while n.len() > 200 {
         n.pop();
     }
-    dir.join(format!("{STAGE_PREFIX}{}-{}-{n}", std::process::id(), next_serial()))
+    dir.join(format!("{prefix}{}-{}-{n}", std::process::id(), next_serial()))
 }
 
 // From <sys/acl.h> and <sys/stat.h>; the libc crate leaves these out.
@@ -1449,27 +1519,9 @@ pub(crate) fn trash_unchanged(items: Vec<(PathBuf, Option<TreeStamp>)>) -> (Vec<
     (trashed, changed)
 }
 
-/// Rename each (original, now) back to its original name — via hidden
-/// temporary names, so a batch that swapped names reverts cleanly — never
-/// clobbering. Returns the pairs that went back.
+/// Rename each (original, now) back to its original name, never clobbering.
+/// Returns the pairs that went back.
 pub(crate) fn revert_renames(pairs: &[(PathBuf, PathBuf)]) -> Vec<(PathBuf, PathBuf)> {
-    let mut staged = Vec::new();
-    for (from, to) in pairs.iter().rev() {
-        if fs::symlink_metadata(to).is_err() {
-            continue;
-        }
-        let tmp = to.with_file_name(format!(".shuffle-undo-{}-{}", std::process::id(), next_serial()));
-        if rename_excl(to, &tmp).is_ok() {
-            staged.push((tmp, from, to));
-        }
-    }
-    let mut done = Vec::new();
-    for (tmp, from, to) in staged {
-        if rename_excl(&tmp, from).is_ok() {
-            done.push((from.clone(), to.clone()));
-        } else {
-            let _ = rename_excl(&tmp, to);
-        }
-    }
-    done
+    let back: Vec<_> = pairs.iter().rev().map(|(from, to)| (to.clone(), from.clone())).collect();
+    rename_batch(&back).0.into_iter().map(|(to, from)| (from, to)).collect()
 }
