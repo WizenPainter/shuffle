@@ -2271,3 +2271,68 @@ fn copying_to_a_full_disk_stops_with_the_reason() {
     drop(disk);
     fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn locked_and_delete_protected_items_copy_with_their_locks() {
+    use std::os::macos::fs::MetadataExt;
+    let d = scratch("locked");
+    let (dst, trash) = (d.join("dst"), d.join("trash"));
+    let (file, inner) = (d.join("file"), d.join("folder").join("inner"));
+    for dir in [&dst, &trash, &d.join("folder")] {
+        fs::create_dir(dir).unwrap();
+    }
+    fs::write(&file, "locked").unwrap();
+    fs::write(&inner, "inner").unwrap();
+    let run = |cmd: &str, args: &[&str], p: &Path| {
+        assert!(Command::new(cmd).args(args).arg(p).status().unwrap().success());
+    };
+    let protected = |p: &Path| {
+        let out = Command::new("ls").arg("-lde").arg(p).output().unwrap();
+        String::from_utf8_lossy(&out.stdout).contains("deny delete")
+    };
+    let locked = |p: &Path| fs::symlink_metadata(p).unwrap().st_flags() & libc::UF_IMMUTABLE != 0;
+    run("chmod", &["+a", "everyone deny delete"], &file);
+    run("chmod", &["+a", "everyone deny delete"], &d.join("folder"));
+    for p in [&file, &inner] {
+        run("chflags", &["uchg"], p);
+    }
+    TEST_TRASH.with(|t| *t.borrow_mut() = Some(trash.clone()));
+    for (i, no_clone) in [false, true].into_iter().enumerate() {
+        TEST_NO_CLONE.set(no_clone);
+        let (f, dir) = (dst.join(format!("file{i}")), dst.join(format!("folder{i}")));
+        let pairs = [(file.clone(), f.clone()), (d.join("folder"), dir.clone())];
+        let out = run_transfer(&pairs, TransferKind::Copy, ConflictPolicy::Skip, &JobProgress::default());
+        assert_eq!((out.err, out.placed.len()), (None, 2));
+        assert_eq!(fs::read_to_string(&f).unwrap(), "locked");
+        assert!(locked(&f) && protected(&f) && locked(&dir.join("inner")));
+        // clonefile leaves a folder's access list out.
+        assert!(protected(&dir) || !no_clone);
+        // Undo still takes the copies away.
+        let UndoOp::Placed(items) = transfer_undo_op(TransferKind::Copy, out.placed, false) else { panic!() };
+        let (trashed, left) = trash_unchanged(items);
+        assert_eq!((trashed.len(), left.len()), (2, 0));
+        for (_, t) in trashed {
+            remove_staged(&t);
+            assert!(!t.exists());
+        }
+    }
+    TEST_NO_CLONE.set(false);
+
+    // A name taken meanwhile: the locked partial goes too.
+    fs::write(dst.join("taken"), "old").unwrap();
+    let staged = dst.join(format!("{STAGE_PREFIX}1-1-x"));
+    copy_item(&d.join("folder"), &staged, &CopyCtx { prog: &JobProgress::default(), clone: false, durable: false }, None).unwrap();
+    assert!(protected(&staged));
+    remove_staged(&staged);
+    assert_eq!(partials_in(&dst), 0);
+
+    // A locked original can't be deleted, so a move to another disk is refused.
+    TEST_FORCE_EXDEV.set(true);
+    let out = run_transfer(&[(file.clone(), dst.join("moved"))], TransferKind::Move, ConflictPolicy::Skip, &JobProgress::default());
+    TEST_FORCE_EXDEV.set(false);
+    assert!(out.placed.is_empty() && out.err.unwrap().contains("locked"));
+    assert!(file.exists() && !dst.join("moved").exists());
+    TEST_TRASH.with(|t| *t.borrow_mut() = None);
+    remove_staged(&d);
+    assert!(!d.exists());
+}

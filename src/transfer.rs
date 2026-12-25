@@ -928,11 +928,84 @@ fn staged_path(dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
     dir.join(format!("{STAGE_PREFIX}{}-{}-{n}", std::process::id(), next_serial()))
 }
 
-/// Delete a staged (never published) item, even one whose folders already
-/// took on read-only modes.
+// From <sys/acl.h> and <sys/stat.h>; the libc crate leaves these out.
+extern "C" {
+    fn lchflags(path: *const libc::c_char, flags: libc::c_uint) -> libc::c_int;
+    fn acl_init(count: libc::c_int) -> *mut libc::c_void;
+    fn acl_free(acl: *mut libc::c_void) -> libc::c_int;
+    fn acl_get_link_np(path: *const libc::c_char, kind: libc::c_int) -> *mut libc::c_void;
+    fn acl_set_link_np(path: *const libc::c_char, kind: libc::c_int, acl: *mut libc::c_void) -> libc::c_int;
+}
+const ACL_TYPE_EXTENDED: libc::c_int = 0x100;
+/// The flags that keep an item from being renamed or deleted.
+const LOCK_FLAGS: u32 = libc::UF_IMMUTABLE | libc::UF_APPEND;
+
+/// What `lift_lock` took off an item: its lock flags and access list.
+struct ItemLock {
+    flags: Option<u32>,
+    /// Null when the item has none.
+    acl: *mut libc::c_void,
+}
+
+/// Take off what makes macOS refuse to rename or delete `p` itself.
+fn lift_lock(p: &Path) -> ItemLock {
+    use std::os::macos::fs::MetadataExt;
+    let mut lock = ItemLock { flags: None, acl: std::ptr::null_mut() };
+    let (Ok(c), Ok(md)) = (c_path(p), fs::symlink_metadata(p)) else { return lock };
+    // SAFETY: plain C calls on a NUL-terminated path; every list is freed once.
+    unsafe {
+        let flags = md.st_flags();
+        if flags & LOCK_FLAGS != 0 && lchflags(c.as_ptr(), flags & !LOCK_FLAGS) == 0 {
+            lock.flags = Some(flags);
+        }
+        lock.acl = acl_get_link_np(c.as_ptr(), ACL_TYPE_EXTENDED);
+        if !lock.acl.is_null() {
+            let none = acl_init(1);
+            if !none.is_null() {
+                acl_set_link_np(c.as_ptr(), ACL_TYPE_EXTENDED, none);
+                acl_free(none);
+            }
+        }
+    }
+    lock
+}
+
+fn is_locked(p: &Path) -> bool {
+    use std::os::macos::fs::MetadataExt;
+    fs::symlink_metadata(p).is_ok_and(|m| m.st_flags() & LOCK_FLAGS != 0)
+}
+
+impl ItemLock {
+    /// Put the lock on `p`, where the item is now.
+    fn put_back(&self, p: &Path) {
+        let Ok(c) = c_path(p) else { return };
+        // SAFETY: plain C calls on a NUL-terminated path and a live list.
+        unsafe {
+            if !self.acl.is_null() {
+                acl_set_link_np(c.as_ptr(), ACL_TYPE_EXTENDED, self.acl);
+            }
+            if let Some(flags) = self.flags {
+                lchflags(c.as_ptr(), flags);
+            }
+        }
+    }
+}
+
+impl Drop for ItemLock {
+    fn drop(&mut self) {
+        if !self.acl.is_null() {
+            // SAFETY: from acl_get_link_np, freed only here.
+            unsafe { acl_free(self.acl) };
+        }
+    }
+}
+
+/// Delete a staged (never published) item, even one whose entries already
+/// took on read-only modes, locks or access lists.
 pub(crate) fn remove_staged(p: &Path) {
     use std::os::unix::fs::PermissionsExt;
     let Ok(md) = fs::symlink_metadata(p) else { return };
+    lift_lock(p);
     if !md.is_dir() {
         let _ = fs::remove_file(p);
         return;
@@ -941,6 +1014,7 @@ pub(crate) fn remove_staged(p: &Path) {
     while let Some(d) = stack.pop() {
         let _ = fs::set_permissions(&d, fs::Permissions::from_mode(0o700));
         for e in fs::read_dir(&d).into_iter().flatten().flatten() {
+            lift_lock(&e.path());
             if e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push(e.path());
             }
@@ -1081,6 +1155,10 @@ fn transfer_by_copy(
     if policy == ConflictPolicy::Skip && fs::symlink_metadata(dest).is_ok() {
         return Err(Some(format!("“{}” already exists there", path_label(dest))));
     }
+    // Its original could never be deleted: refuse, as within one volume.
+    if kind == TransferKind::Move && is_locked(src) {
+        return Err(Some(format!("“{}” is locked, so it wasn't moved", path_label(src))));
+    }
     let staged = staged_path(dir, name);
     let manifest = (kind == TransferKind::Move).then(|| Mutex::new(Vec::new()));
     let cloned = match copy_item(src, &staged, cx, manifest.as_ref()) {
@@ -1093,8 +1171,13 @@ fn transfer_by_copy(
             return Err(Some(format!("Couldn't copy “{}”: {e}", path_label(src))));
         }
     };
+    // macOS won't rename a locked or delete-protected item: lock it after.
+    let lock = lift_lock(&staged);
     let dest = match place(dest, policy, |d| rename_excl(&staged, d)) {
-        Ok(d) => d,
+        Ok(d) => {
+            lock.put_back(&d);
+            d
+        }
         Err(e) => {
             remove_staged(&staged);
             return Err(Some(place_error("copy", src, dest, &e)));
@@ -1285,7 +1368,8 @@ fn trash_for_undo(path: &Path) -> Option<PathBuf> {
 }
 
 /// Trash the items still as they were placed. Returns (original, where it
-/// went) for what was trashed, and the items left alone as changed since.
+/// went) for what was trashed, and the items left in place: changed since, or
+/// refused by the Trash.
 pub(crate) fn trash_unchanged(items: Vec<(PathBuf, Option<TreeStamp>)>) -> (Vec<(PathBuf, PathBuf)>, Vec<PathBuf>) {
     let (mut trashed, mut changed) = (Vec::new(), Vec::new());
     for (p, stamp) in items {
@@ -1296,8 +1380,16 @@ pub(crate) fn trash_unchanged(items: Vec<(PathBuf, Option<TreeStamp>)>) -> (Vec<
             changed.push(p);
             continue;
         }
-        if let Some(t) = trash_for_undo(&p).filter(|t| !t.as_os_str().is_empty()) {
-            trashed.push((p, t));
+        // Our own copy, unchanged: a lock it took from its source is no
+        // reason to keep it.
+        let lock = lift_lock(&p);
+        match trash_for_undo(&p) {
+            Some(t) if !t.as_os_str().is_empty() => trashed.push((p, t)),
+            Some(_) => {}
+            None => {
+                lock.put_back(&p);
+                changed.push(p);
+            }
         }
     }
     (trashed, changed)
