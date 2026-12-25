@@ -5974,22 +5974,23 @@ impl Shuffle {
         let Some(parent) = paths.first().and_then(|p| p.parent()).map(Path::to_path_buf) else {
             return;
         };
+        let scattered = paths.iter().any(|p| p.parent() != Some(parent.as_path()));
         let dest = unique_child(&parent, "Archive.zip");
         cx.spawn(async move |this, cx| {
             let srcs = paths.clone();
-            let ok = cx
-                .background_spawn(async move {
-                    let names: Vec<String> = paths
-                        .iter()
-                        .filter_map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-                        .collect();
-                    // ditto can't zip several roots into one archive; zip can.
-                    ran_ok(&mut zip_command(&parent, &dest, &names))
-                })
-                .await;
+            let made = cx.background_spawn(async move { zip_items(&paths, &dest) }).await;
             let _ = this.update(cx, |this, cx| {
-                if !ok {
-                    this.remote_error = Some(failed_notice("compress", &srcs, ""));
+                match made {
+                    // Items of several folders: say where the archive went.
+                    Ok((at, true)) if scattered => {
+                        this.set_notice(format!("Compressed to “{}” in “{}”", path_label(&at), path_label(&parent)), cx)
+                    }
+                    Ok((_, true)) => {}
+                    Ok((at, false)) => {
+                        this.remote_error =
+                            Some(format!("“{}” is missing files that couldn\u{2019}t be read", path_label(&at)))
+                    }
+                    Err(_) => this.remote_error = Some(failed_notice("compress", &srcs, "")),
                 }
                 if pane < this.panes.len() {
                     this.refresh_pane(pane, cx);
@@ -17381,6 +17382,64 @@ fn zip_command(parent: &Path, dest: &Path, names: &[String]) -> Command {
     let mut command = Command::new("zip");
     command.current_dir(parent).args(["-r", "-q", "-y"]).arg(dest).arg("--").args(names);
     command
+}
+
+/// Zip `paths`, from any folders, as the top-level items of one archive at
+/// `dest` (or the next free name). Items of one name are numbered: "a.pdf",
+/// "a 2.pdf". A missing item leaves no archive. Returns where the archive is
+/// and whether it has everything (zip skips files it can't read).
+fn zip_items(paths: &[PathBuf], dest: &Path) -> std::io::Result<(PathBuf, bool)> {
+    let invalid = || std::io::Error::from(std::io::ErrorKind::InvalidInput);
+    let (dir, file) = (dest.parent().ok_or_else(invalid)?, dest.file_name().ok_or_else(invalid)?);
+    // Built out of sight, so a failure never leaves half an archive.
+    let work = staged_path(dir, file);
+    fs::create_dir(&work)?;
+    let made = (|| {
+        let mut taken: HashSet<String> = paths.iter().map(|p| path_label(p).to_lowercase()).collect();
+        let mut used = HashSet::new();
+        let mut folders: Vec<(PathBuf, Vec<String>)> = Vec::new();
+        let mut add = |folder: &Path, name: String| match folders.iter_mut().find(|(f, _)| f == folder) {
+            Some((_, names)) => names.push(name),
+            None => folders.push((folder.to_path_buf(), vec![name])),
+        };
+        let copies = work.join("copies");
+        for p in paths {
+            let name = p.file_name().ok_or_else(invalid)?.to_string_lossy().into_owned();
+            if used.insert(name.to_lowercase()) {
+                add(p.parent().ok_or_else(invalid)?, name);
+                continue;
+            }
+            // zip can't store an item under another name: give it a copy
+            // that has it (a clone, on APFS).
+            let is_dir = fs::symlink_metadata(p)?.is_dir();
+            let other = (1..)
+                .map(|k| if is_dir { format!("{name} {}", k + 1) } else { keep_both_name(&name, k) })
+                .find(|n| taken.insert(n.to_lowercase()))
+                .expect("endless names");
+            fs::create_dir_all(&copies)?;
+            let prog = JobProgress::default();
+            copy_item(p, &copies.join(&other), &CopyCtx { prog: &prog, clone: true, durable: false }, None)?;
+            add(&copies, other);
+        }
+        let zip = work.join("Archive.zip");
+        let mut complete = true;
+        for (folder, names) in &folders {
+            // Many names go in several runs, each adding to the archive.
+            for names in names.chunks(1000) {
+                // zip leaves out a name it can't find and still succeeds.
+                names.iter().try_for_each(|n| fs::symlink_metadata(folder.join(n)).map(drop))?;
+                match zip_command(folder, &zip, names).status()?.code() {
+                    Some(0) => {}
+                    // Some (18) or all (12) of these couldn't be read.
+                    Some(12 | 18) => complete = false,
+                    _ => return Err(std::io::Error::other("zip failed")),
+                }
+            }
+        }
+        place(dest, ConflictPolicy::KeepBoth, |d| rename_excl(&zip, d)).map(|at| (at, complete))
+    })();
+    remove_staged(&work);
+    made
 }
 
 fn validate_copy_destination(src: &Path, dir: &Path) -> std::io::Result<()> {

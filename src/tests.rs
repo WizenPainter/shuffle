@@ -2571,3 +2571,39 @@ fn a_cycle_that_cant_finish_goes_back_and_nothing_stays_hidden() {
     assert_eq!(fs::read_dir(&d).unwrap().count(), 3);
     fs::remove_dir_all(&d).unwrap();
 }
+
+#[test]
+fn compressing_items_of_several_folders_keeps_them_all() {
+    let d = scratch("zip-folders");
+    let mut paths = Vec::new();
+    for (folder, name) in [("one", "a.pdf"), ("one", "a 2.pdf"), ("two", "A.pdf"), ("three", "-m b [x].pdf"), ("four", "sub/in"), ("five", "sub/in")] {
+        let p = d.join(folder).join(name);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, folder).unwrap();
+        paths.push(if name == "sub/in" { d.join(folder).join("sub") } else { p });
+    }
+    let dest = d.join("one").join("Archive.zip");
+    assert_eq!(zip_items(&paths, &dest).unwrap(), (dest.clone(), true));
+    let out = d.join("out");
+    assert!(Command::new("ditto").args(["-xk"]).arg(&dest).arg(&out).status().unwrap().success());
+    let found = [("a.pdf", "one"), ("a 2.pdf", "one"), ("A 3.pdf", "two"), ("-m b [x].pdf", "three"), ("sub/in", "four"), ("sub 2/in", "five")];
+    for (name, content) in found {
+        assert_eq!(read(out.join(name)), content, "{name}");
+    }
+    assert_eq!(fs::read_dir(&out).unwrap().count(), 6);
+    assert_eq!(partials_in(&d.join("one")), 0);
+
+    // One gone meanwhile: an error, and no archive without it. Neither does
+    // the finished one get touched.
+    fs::remove_file(&paths[3]).unwrap();
+    let size = fs::metadata(&dest).unwrap().len();
+    assert!(zip_items(&paths, &dest).is_err());
+    assert_eq!(fs::metadata(&dest).unwrap().len(), size);
+    assert_eq!(fs::read_dir(d.join("one")).unwrap().count(), 3);
+    // A taken archive name isn't overwritten.
+    assert_eq!(zip_items(&paths[..2], &dest).unwrap(), (d.join("one").join("Archive 2.zip"), true));
+    // An unreadable file is left out, and that is said.
+    fs::set_permissions(&paths[1], std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    assert!(!zip_items(&paths[..3], &dest).unwrap().1);
+    fs::remove_dir_all(&d).unwrap();
+}
