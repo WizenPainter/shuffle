@@ -2363,6 +2363,10 @@ fn tab_completion_keeps_file_names_plain_names() {
     assert_eq!(done("rm -r").unwrap(), "rm ./-rf");
     assert_eq!(done("cat bad"), None);
     assert_eq!(done("ls $HOME/D"), None);
+    // Inside backquotes the shell reads an escaped name twice: not completed.
+    assert_eq!(done("echo `printf %s D"), None);
+    assert_eq!(done("echo \"x\" `printf '%s' D"), None);
+    assert_eq!(done("echo `date` '`' \\` Doc").unwrap(), "echo `date` '`' \\` Documents/");
     // The shell sees exactly the file's name.
     for n in ["Old Documents", "$(touch pwned)", "it's; rm x", "a\\b\"c`d`*?[x]~#!{}=^&|<>é"] {
         let out = Command::new("sh").arg("-lc").arg(format!("printf %s {}", shell_escape(n))).current_dir(&d).output().unwrap();
@@ -3315,6 +3319,36 @@ mod live_sshd {
             assert!(!top.exists(), "native={native}");
             assert_eq!(fs::read(kept.join("f")).unwrap(), b"x", "native={native}");
             assert!(sftp_delete(&s.srv, &top.to_string_lossy(), false).is_err(), "gone already: native={native}");
+        }
+    }
+
+    /// GHSA-5694: what replaces a private file is private while it arrives.
+    #[test]
+    #[ignore]
+    fn a_private_file_stays_private_while_it_is_replaced() {
+        let s = Sshd::start("private", "");
+        let (src, dest) = (s.local("f"), s.remote("f"));
+        fs::write(&src, noise(60 << 20, 9)).unwrap();
+        for native in [true, false] {
+            ssh::ENABLED.store(native, Ordering::Relaxed);
+            fs::write(&dest, b"old").unwrap();
+            fs::set_permissions(&dest, fs::Permissions::from_mode(0o600)).unwrap();
+            let (dir, stop) = (s.dir.join("remote"), Arc::new(AtomicBool::new(false)));
+            let watch = stop.clone();
+            let t = std::thread::spawn(move || {
+                let mut seen = Vec::new();
+                while !watch.load(Ordering::Relaxed) {
+                    for e in fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with(".shuffle-")) {
+                        seen.extend(e.metadata().map(|m| m.permissions().mode() & 0o777));
+                    }
+                }
+                seen
+            });
+            replace(&s, &src, &dest, &Arc::default()).unwrap();
+            stop.store(true, Ordering::Relaxed);
+            let seen = t.join().unwrap();
+            assert!(!seen.is_empty() && seen.iter().all(|m| m & 0o077 == 0), "native={native}: {seen:x?}");
+            assert_eq!(mode(&dest), 0o600);
         }
     }
 

@@ -494,6 +494,30 @@ async fn limited<T>(limit: Duration, step: impl std::future::Future<Output = T>)
     tokio::time::timeout(limit, step).await.map_err(|_| ConnErr::Fatal(tr("Connection timed out.").into()))
 }
 
+/// Hosts whose key was checked this session (`check_host`).
+static CHECKED: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Check the server's host key without signing in, for the `ssh`/`sftp`
+/// commands: an unknown host is an error the UI turns into the trust prompt.
+/// A host that can't be reached from here is left for the commands to judge.
+pub fn check_host(server: &SftpServer, use_system: bool) -> Result<(), String> {
+    let key = pool_key(server, use_system);
+    if CHECKED.lock().is_ok_and(|c| c.contains(&key)) {
+        return Ok(());
+    }
+    let r = resolve(server, use_system)?;
+    match RT.block_on(handshake(server, &r)) {
+        Err((ConnErr::Fatal(e), true)) => Err(e),
+        Err(_) => Ok(()),
+        Ok(_) => {
+            if let Ok(mut c) = CHECKED.lock() {
+                c.insert(key);
+            }
+            Ok(())
+        }
+    }
+}
+
 type Handshake = (client::Handle<Handler>, Option<tokio::process::Child>);
 
 /// Reach the server and check its host key. The error says whether it was the
@@ -673,8 +697,10 @@ pub fn reset() {
     if let Ok(mut pool) = POOL.lock() {
         pool.clear();
     }
-    if let Ok(mut f) = FALLBACK.lock() {
-        f.clear();
+    for set in [&FALLBACK, &CHECKED] {
+        if let Ok(mut s) = set.lock() {
+            s.clear();
+        }
     }
 }
 
@@ -1684,6 +1710,19 @@ mod tests {
             reset();
             let err = home(&srv, false).unwrap().unwrap_err();
             assert!(err.contains("No saved password"), "kbd={kbd}: {err}");
+            // The same with the `ssh`/`sftp` commands, on a host not seen yet.
+            crate::keychain_set_password(&srv, pw_server::PASSWORD);
+            std::fs::remove_file(&kh).unwrap();
+            APPROVED.lock().unwrap().clear();
+            reset();
+            ENABLED.store(false, Ordering::Relaxed);
+            let err = crate::sftp_home(&srv, false).unwrap_err();
+            approve_host(&parse_unknown_host(&err).expect("trust prompt before the password is sent"));
+            let home = crate::sftp_home(&srv, false);
+            let _ = Command::new("ssh").arg("-o").arg(format!("ControlPath={}", crate::ssh_control_path(&srv).display())).args(["-O", "exit", "x"]).output();
+            ENABLED.store(true, Ordering::Relaxed);
+            crate::keychain_delete_password(&srv);
+            assert!(home.as_ref().is_ok_and(|h| h.starts_with('/')), "kbd={kbd}: {home:?}");
         }
         reset();
         match saved {

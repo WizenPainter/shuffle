@@ -741,6 +741,9 @@ msgstr "Ignorar"
 msgid "Keep Both"
 msgstr "Manter Ambos"
 
+msgid "macOS will ask for the password: Shuffle doesn't pass it on"
+msgstr "O macOS vai pedir a senha: o Shuffle não a repassa"
+
 msgid "Quick Connect"
 msgstr "Conexão Rápida"
 
@@ -2105,6 +2108,9 @@ msgstr "Host não encontrado."
 
 msgid "Connection timed out."
 msgstr "A conexão expirou."
+
+msgid "This server's identity isn't known yet. Connect to it once with ssh in Terminal to check it."
+msgstr "A identidade deste servidor ainda não é conhecida. Conecte-se uma vez com ssh no Terminal para verificá-la."
 
 msgid "Couldn't connect to the server."
 msgstr "Não foi possível conectar ao servidor."

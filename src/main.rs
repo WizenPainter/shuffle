@@ -7110,6 +7110,15 @@ impl Shuffle {
         if !url.contains("://") {
             url = format!("smb://{url}");
         }
+        // A password would be readable in the process list while the commands
+        // below run: macOS asks for it instead.
+        let Some(bare) = without_password(&url) else {
+            self.remote_error = Some(tr(ODD_PASSWORD).into());
+            cx.notify();
+            return;
+        };
+        let had_password = bare != url;
+        url = bare;
         let lower = url.to_ascii_lowercase();
         if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("webdav://") {
             // WebDAV: `open` would hand an http(s) URL to the browser, so ask
@@ -7128,16 +7137,17 @@ impl Shuffle {
         }
 
         // Most-recent-first, de-duplicated, capped; never with a password.
-        if let Some(url) = without_password(&url) {
-            self.server_history.retain(|u| u != &url);
-            self.server_history.insert(0, url);
-            self.server_history.truncate(10);
-            if let Some(file) = config_file("servers.txt") {
-                save_server_history(&file, &self.server_history);
-            }
+        self.server_history.retain(|u| u != &url);
+        self.server_history.insert(0, url);
+        self.server_history.truncate(10);
+        if let Some(file) = config_file("servers.txt") {
+            save_server_history(&file, &self.server_history);
         }
 
         self.server_dialog = None;
+        if had_password {
+            self.set_notice(tr("macOS will ask for the password: Shuffle doesn't pass it on").into(), cx);
+        }
         cx.notify();
     }
 
@@ -19840,7 +19850,7 @@ fn main() {
         return;
     }
     if args.len() >= 3 && args[1] == "--sftp-list" {
-        // --sftp-list <[user@]host[:port]> [path] [password]
+        // --sftp-list <[user@]host[:port]> [path]
         let raw = args[2].clone();
         let (user, hostport) = raw.split_once('@').map_or(("", raw.as_str()), |(u, h)| (u, h));
         let (host, port) = hostport
@@ -19848,7 +19858,6 @@ fn main() {
             .filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty())
             .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(0)))
             .unwrap_or((hostport.to_string(), 0));
-        let password = args.get(4).cloned();
         // SHUFFLE_SFTP_KEY=<private key> connects with that key only.
         let key = std::env::var("SHUFFLE_SFTP_KEY").unwrap_or_default();
         let use_system = key.is_empty();
@@ -19858,13 +19867,9 @@ fn main() {
             user: user.to_string(),
             port,
             key,
-            use_password: password.is_some(),
+            use_password: false,
             auto_reopen: false,
         };
-        if let Some(pw) = &password {
-            keychain_set_password(&srv, pw);
-            eprintln!("(password mode: stored in Keychain, using expect+ControlMaster)");
-        }
         let path = args.get(3).cloned().unwrap_or_else(|| ".".into());
         match sftp_home(&srv, use_system) {
             Ok(h) => eprintln!("home: {h}"),
@@ -19883,7 +19888,7 @@ fn main() {
     }
 
     if args.len() >= 4 && args[1] == "--sftp-preview-test" {
-        // --sftp-preview-test <[user@]host[:port]> <remote_path> [password]
+        // --sftp-preview-test <[user@]host[:port]> <remote_path>
         // Exercises the remote-preview pipeline headlessly: fetch → QuickLook.
         let raw = args[2].clone();
         let (user, hostport) = raw.split_once('@').map_or(("", raw.as_str()), |(u, h)| (u, h));
@@ -19892,19 +19897,15 @@ fn main() {
             .filter(|(_, p)| p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty())
             .map(|(h, p)| (h.to_string(), p.parse().unwrap_or(0)))
             .unwrap_or((hostport.to_string(), 0));
-        let password = args.get(4).cloned();
         let srv = SftpServer {
             name: host.clone(),
             host,
             user: user.to_string(),
             port,
             key: String::new(),
-            use_password: password.is_some(),
+            use_password: false,
             auto_reopen: false,
         };
-        if let Some(pw) = &password {
-            keychain_set_password(&srv, pw);
-        }
         let remote = PathBuf::from(&args[3]);
         let local = remote_preview_temp(&remote);
         if let Some(parent) = local.parent() {

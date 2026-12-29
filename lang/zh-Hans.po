@@ -741,6 +741,9 @@ msgstr "跳过"
 msgid "Keep Both"
 msgstr "保留两者"
 
+msgid "macOS will ask for the password: Shuffle doesn't pass it on"
+msgstr "macOS 会要求输入密码：Shuffle 不会代为传递"
+
 msgid "Quick Connect"
 msgstr "快速连接"
 
@@ -2105,6 +2108,9 @@ msgstr "找不到主机。"
 
 msgid "Connection timed out."
 msgstr "连接超时。"
+
+msgid "This server's identity isn't known yet. Connect to it once with ssh in Terminal to check it."
+msgstr "尚不清楚此服务器的身份。请先在“终端”中用 ssh 连接一次以进行核对。"
 
 msgid "Couldn't connect to the server."
 msgstr "无法连接到服务器。"

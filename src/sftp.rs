@@ -311,7 +311,10 @@ pub(crate) fn keychain_get_password(s: &SftpServer) -> Option<String> {
 /// `sftp`, types the password at the prompt (password AND keyboard-interactive
 /// servers both use this prompt), and leaves a persistent ControlMaster socket
 /// that later operations reuse without re-authenticating. Created once.
-/// Args: <control-socket> <user@host> <port>. Env: SHUFFLE_SFTP_PW.
+/// The host key must be known by now (`ssh::check_host` asked), so that the
+/// password never goes to a server nobody has vouched for.
+/// Args: <control-socket> <user@host> <port> [option…]. The password comes on
+/// stdin: in the environment, every process started here would carry it.
 fn ensure_connect_expect() -> Option<PathBuf> {
     use std::os::unix::fs::PermissionsExt;
     let path = config_dir()?.join("sftp-connect.exp");
@@ -320,12 +323,14 @@ set timeout 25
 set sock [lindex $argv 0]
 set target [lindex $argv 1]
 set port [lindex $argv 2]
-set pw $env(SHUFFLE_SFTP_PW)
-spawn sftp -o ControlMaster=yes -o ControlPath=$sock -o ControlPersist=180 \
-  -o ConnectTimeout=12 -o StrictHostKeyChecking=accept-new \
+set opts [lrange $argv 3 end]
+gets stdin pw
+spawn sftp {*}$opts -o ControlMaster=yes -o ControlPath=$sock -o ControlPersist=180 \
+  -o ConnectTimeout=12 -o StrictHostKeyChecking=yes \
   -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=1 -P $port -- $target
 expect {
   -re "(?i)permission denied" { exit 11 }
+  -re "(?i)host key verification failed" { exit 15 }
   -re "(?i)could not resolve|name or service not known" { exit 12 }
   -re "(?i)assword:" { send -- "$pw\r"; exp_continue }
   "sftp>" { send -- "quit\r"; exit 0 }
@@ -360,8 +365,10 @@ fn password_master_alive(s: &SftpServer) -> bool {
 
 /// Ensure a password server has a live authenticated master connection,
 /// establishing it via `expect` (typing the Keychain password) if needed.
-/// No-op for key/agent servers.
-fn ensure_master(server: &SftpServer) -> Result<(), String> {
+/// For key/agent servers only the host key is checked.
+fn ensure_master(server: &SftpServer, use_system: bool) -> Result<(), String> {
+    use std::io::Write;
+    ssh::check_host(server, use_system)?;
     if !server.use_password {
         return Ok(());
     }
@@ -372,19 +379,27 @@ fn ensure_master(server: &SftpServer) -> Result<(), String> {
         .ok_or_else(|| tr("No saved password — edit the server to set it.").to_string())?;
     let script = ensure_connect_expect().ok_or_else(|| tr("helper unavailable").to_string())?;
     let port = if server.port == 0 { 22 } else { server.port };
-    let out = Command::new("expect")
-        .arg(script)
-        .arg(ssh_control_path(server))
-        .arg(server.target())
-        .arg(port.to_string())
-        .env("SHUFFLE_SFTP_PW", pw)
-        .output()
+    let mut cmd = Command::new("expect");
+    cmd.arg(script).arg(ssh_control_path(server)).arg(server.target()).arg(port.to_string());
+    if let Some(kh) = std::env::var_os("SHUFFLE_SSH_KNOWN_HOSTS") {
+        cmd.arg("-o").arg(format!("UserKnownHostsFile={}", kh.to_string_lossy()));
+    }
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
         .map_err(|e| trf!("couldn't launch expect: {error}", error = e))?;
-    match out.status.code() {
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(format!("{pw}\n").as_bytes());
+    }
+    let status = child.wait().map_err(|e| e.to_string())?;
+    match status.code() {
         Some(0) => Ok(()),
         Some(11) => Err(tr("Authentication failed — check the username and password.").into()),
         Some(12) => Err(tr("Host not found.").into()),
         Some(13) => Err(tr("Connection timed out.").into()),
+        Some(15) => Err(tr("This server's identity isn't known yet. Connect to it once with ssh in Terminal to check it.").into()),
         _ => Err(tr("Couldn't connect to the server.").into()),
     }
 }
@@ -692,7 +707,7 @@ pub(crate) fn friendly_ssh_error(server: &SftpServer, stderr: &str, fallback: &s
 /// Run a shell command over ssh on `server` (reusing the multiplexed
 /// connection). Used for what sftp lacks (fast listings).
 fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<String, String> {
-    ensure_master(server)?;
+    ensure_master(server, use_system)?;
     let mut cmd = Command::new("ssh");
     for opt in ssh_options(server, use_system) {
         cmd.arg(opt);
@@ -717,7 +732,7 @@ fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<S
 fn sftp_batch(server: &SftpServer, script: &str, use_system: bool) -> Result<String, String> {
     use std::io::Write;
     // Password servers: make sure the authenticated master is up first.
-    ensure_master(server)?;
+    ensure_master(server, use_system)?;
     let mut cmd = Command::new("sftp");
     cmd.arg("-b").arg("-"); // read commands from stdin
     for opt in ssh_options(server, use_system) {
@@ -1173,7 +1188,17 @@ fn cli_upload_file(
     let stamp = fs::metadata(local).map(|m| (m.len(), m.modified().ok())).unwrap_or_default();
     let mut part = Part { temp: temp.clone(), target: dest.into(), stamp, ..Default::default() };
     prog.set_part(dest, Some(part.clone()));
-    let sent = batch(format!("put {l} {t}"));
+    // `put` gives a new file the permissions of the local one: start with an
+    // empty private one, so that nobody can read along what replaces a private
+    // file. (An existing file keeps its permissions.)
+    let sent = match &old {
+        Some(_) => private_empty_file().and_then(|empty| {
+            let sent = batch(format!("put {} {t}\nput {l} {t}", sftp_quote(&empty.to_string_lossy())?));
+            let _ = fs::remove_file(&empty);
+            sent
+        }),
+        None => batch(format!("put {l} {t}")),
+    };
     let Some(old) = old else {
         // `-l`: the plain rename, which refuses a name that is taken.
         return match sent.and_then(|_| batch(format!("rename -l {t} {d}"))) {
@@ -1222,6 +1247,14 @@ fn cli_upload_file(
             Err(e)
         }
     }
+}
+
+/// A new empty local file only its owner can read.
+fn private_empty_file() -> Result<PathBuf, String> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let path = std::env::temp_dir().join(part_name("empty"));
+    fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&path).map_err(|e| e.to_string())?;
+    Ok(path)
 }
 
 /// Undo an unfinished upload of `key`: the previous version back under its

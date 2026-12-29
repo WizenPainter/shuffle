@@ -13,10 +13,14 @@ struct LastWord {
     tilde: bool,
     /// It holds `$…` or a backquote, which only the shell can expand.
     expands: bool,
+    /// An unquoted backquote before it is still open. The shell reads what is
+    /// inside twice, so a name escaped once isn't safe there.
+    in_backquotes: bool,
 }
 
 fn last_word(input: &str) -> LastWord {
-    let mut w = LastWord { start: 0, value: String::new(), tilde: false, expands: false };
+    let word_at = |start, in_backquotes| LastWord { start, value: String::new(), tilde: false, expands: false, in_backquotes };
+    let mut w = word_at(0, false);
     let mut quote: Option<char> = None;
     let mut chars = input.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
@@ -28,6 +32,7 @@ fn last_word(input: &str) -> LastWord {
                 None => w.value.push(c),
             },
             Some(_) => {
+                w.in_backquotes ^= c == '`';
                 w.expands |= matches!(c, '$' | '`');
                 w.value.push(c);
             }
@@ -35,9 +40,10 @@ fn last_word(input: &str) -> LastWord {
                 '\'' | '"' => quote = Some(c),
                 '\\' => w.value.extend(chars.next().map(|(_, n)| n)),
                 ' ' | '\t' | ';' | '|' | '&' | '(' | ')' | '<' | '>' => {
-                    w = LastWord { start: i + c.len_utf8(), value: String::new(), tilde: false, expands: false };
+                    w = word_at(i + c.len_utf8(), w.in_backquotes);
                 }
                 _ => {
+                    w.in_backquotes ^= c == '`';
                     w.tilde |= c == '~' && i == w.start;
                     w.expands |= matches!(c, '$' | '`');
                     w.value.push(c);
@@ -112,7 +118,7 @@ pub(crate) struct Completion {
 /// common commands when it's the first word). `None`: nothing matches.
 pub(crate) fn complete_command(input: &str, cwd: &Path) -> Option<Completion> {
     let word = last_word(input);
-    if word.expands {
+    if word.expands || word.in_backquotes {
         return None;
     }
     let is_command = input[..word.start].trim().is_empty();
