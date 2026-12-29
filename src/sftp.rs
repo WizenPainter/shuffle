@@ -833,6 +833,7 @@ pub(crate) fn parse_find_listing(out: &str) -> Vec<Entry> {
             created: None,
             loaded: true,
             package: false,
+            tag_colors: Vec::new(),
         });
     }
     sort_default(&mut entries);
@@ -1339,6 +1340,7 @@ pub(crate) fn parse_sftp_ls(out: &str, now: DateTime<Local>) -> (Vec<Entry>, Vec
             created: None,
             loaded: true,
             package: false,
+            tag_colors: Vec::new(),
         });
     }
     sort_default(&mut entries);

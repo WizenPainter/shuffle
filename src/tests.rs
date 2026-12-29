@@ -87,7 +87,7 @@ fn scratch(name: &str) -> PathBuf {
 }
 
 fn entry(name: &str, is_dir: bool, size: u64, modified: Option<SystemTime>) -> Entry {
-    Entry { name: name.into(), is_dir, size, modified, created: None, loaded: true, package: false }
+    Entry { name: name.into(), is_dir, size, modified, created: None, loaded: true, package: false, tag_colors: Vec::new() }
 }
 
 fn names(entries: &[Entry]) -> Vec<&str> {
@@ -1494,8 +1494,134 @@ fn entry_names_split_into_folder_and_file_name() {
 }
 
 #[test]
+fn finder_tag_colors_are_parsed_in_order() {
+    let xml = br#"<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0">
+<array>
+    <string>Work</string>
+    <string>Red
+6</string>
+    <string>Blue
+4</string>
+    <string>Red
+6</string>
+    <string>Yellow
+5</string>
+    <string>Other
+0</string>
+</array>
+</plist>
+"#;
+    assert_eq!(parse_tag_colors(xml), vec![6, 4, 5]);
+    assert!(parse_tag_colors(b"not a plist").is_empty());
+}
+
+#[test]
+fn finder_tags_are_read_from_the_file_xattr() {
+    let d = scratch("tags");
+    let f = d.join("tagged.txt");
+    fs::write(&f, "x").unwrap();
+    assert!(read_tag_colors(&f).is_empty());
+    let c = c_path(&f).unwrap();
+    let name = c"com.apple.metadata:_kMDItemUserTags";
+    let value = b"<plist version=\"1.0\"><array><string>Green\n2</string><string>Orange\n7</string></array></plist>";
+    assert_eq!(
+        unsafe { libc::setxattr(c.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) },
+        0
+    );
+    assert_eq!(read_tag_colors(&f), vec![2, 7]);
+    let listed = read_entries(&d);
+    assert_eq!(listed[0].name, "tagged.txt");
+    assert_eq!(listed[0].tag_colors, vec![2, 7]);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn legacy_finder_labels_are_read_from_finder_info() {
+    let d = scratch("legacy-tags");
+    let f = d.join("labeled.txt");
+    fs::write(&f, "x").unwrap();
+    let c = c_path(&f).unwrap();
+    let name = c"com.apple.FinderInfo";
+    let mut info = [0u8; 32];
+    info[8] = 0x00;
+    info[9] = 0x04; // color bits 2 -> Green
+    assert_eq!(
+        unsafe { libc::setxattr(c.as_ptr(), name.as_ptr(), info.as_ptr().cast(), info.len(), 0, 0) },
+        0
+    );
+    assert_eq!(read_tag_colors(&f), vec![2]);
+    assert_eq!(finder_info_label(&info), Some(2));
+    info[9] = 0x0C; // color bits 6 -> Red
+    assert_eq!(finder_info_label(&info), Some(6));
+    info[9] = 0x00;
+    assert_eq!(finder_info_label(&info), None);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn setting_color_tags_writes_and_clears_finder_tags() {
+    let d = scratch("set-tags");
+    let f = d.join("f.txt");
+    fs::write(&f, "x").unwrap();
+    for label in 1..=7 {
+        set_tag_color(&f, label, true);
+        assert_eq!(read_tag_colors(&f), vec![label], "label {label}");
+        set_tag_color(&f, label, false);
+        assert!(read_tag_colors(&f).is_empty());
+    }
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn multiple_color_tags_toggle_and_preserve_other_tags() {
+    let d = scratch("multi-tags");
+    let f = d.join("f.txt");
+    fs::write(&f, "x").unwrap();
+    let c = c_path(&f).unwrap();
+    let name = c"com.apple.metadata:_kMDItemUserTags";
+    let value = b"<plist version=\"1.0\"><array><string>Work</string><string>Red\n6</string></array></plist>";
+    assert_eq!(
+        unsafe { libc::setxattr(c.as_ptr(), name.as_ptr(), value.as_ptr().cast(), value.len(), 0, 0) },
+        0
+    );
+    set_tag_color(&f, 4, true);
+    assert_eq!(read_tag_colors(&f), vec![6, 4]);
+    let raw = xattr_bytes(&f, name).map(|data| parse_tag_entries(&data)).unwrap();
+    assert_eq!(raw, ["Work", "Red\n6", "Blue\n4"]);
+    set_tag_color(&f, 6, false);
+    assert_eq!(read_tag_colors(&f), vec![4]);
+    clear_tag_colors(&f);
+    assert!(read_tag_colors(&f).is_empty());
+    let raw = xattr_bytes(&f, name).map(|data| parse_tag_entries(&data)).unwrap();
+    assert_eq!(raw, ["Work"]);
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn adding_a_color_keeps_a_legacy_finder_label() {
+    let d = scratch("legacy-add");
+    let f = d.join("f.txt");
+    fs::write(&f, "x").unwrap();
+    let c = c_path(&f).unwrap();
+    let name = c"com.apple.FinderInfo";
+    let mut info = [0u8; 32];
+    info[9] = 0x0C; // color bits 6 -> Red
+    assert_eq!(
+        unsafe { libc::setxattr(c.as_ptr(), name.as_ptr(), info.as_ptr().cast(), info.len(), 0, 0) },
+        0
+    );
+    assert_eq!(read_tag_colors(&f), vec![6]);
+    set_tag_color(&f, 4, true);
+    assert_eq!(read_tag_colors(&f), vec![6, 4]);
+    clear_tag_colors(&f);
+    assert!(read_tag_colors(&f).is_empty());
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
 fn search_results_keep_their_ranking_until_a_column_is_sorted() {
-    let entry = |name: &str| Entry { name: name.into(), is_dir: false, size: 0, modified: None, created: None, loaded: true, package: false };
+    let entry = |name: &str| Entry { name: name.into(), is_dir: false, size: 0, modified: None, created: None, loaded: true, package: false, tag_colors: Vec::new() };
     let mut tab = Tab::new(PathBuf::from("/"));
     tab.search = Some("b".into());
     tab.entries = vec![entry("z/b.txt"), entry("a/c.txt"), entry("m/a.txt")];

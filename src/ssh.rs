@@ -749,6 +749,7 @@ pub fn list(server: &SftpServer, path: &str, use_system: bool) -> Option<Result<
                     created: None,
                     loaded: true,
                     package: false,
+                    tag_colors: Vec::new(),
                 });
             }
             // Symlinks: list them as what they point at (folder or file).

@@ -95,6 +95,8 @@ mod transfer;
 use transfer::*;
 mod theme;
 use theme::*;
+mod tags;
+use tags::*;
 
 const RECENTS_CAP: usize = 12;
 
@@ -518,6 +520,20 @@ fn mi_dot(
     }
 }
 
+fn mi_dot_check(
+    label: impl Into<String>,
+    dot: u32,
+    checked: bool,
+    on: impl Fn(&mut Shuffle, &mut Window, &mut Context<Shuffle>) + 'static,
+) -> MenuNode {
+    match mi_dot(label, dot, on) {
+        MenuNode::Item { label, hint, dot, danger, on, .. } => {
+            MenuNode::Item { label, hint, dot, checked, danger, on }
+        }
+        other => other,
+    }
+}
+
 fn mi_check(
     label: impl Into<String>,
     checked: bool,
@@ -616,6 +632,8 @@ struct Entry {
     /// A folder macOS shows as one file (an app, a Pages document). It is
     /// listed with `is_dir: false`, so opening it launches it like Finder does.
     package: bool,
+    /// Colored Finder tags (label indices 1..=7), in tag order.
+    tag_colors: Vec<u8>,
 }
 
 /// A file's cloud-storage materialization state. Detected from the kernel's
@@ -2369,6 +2387,7 @@ impl Shuffle {
                     e.size = k.size;
                     e.modified = k.modified;
                     e.created = k.created;
+                    e.tag_colors = k.tag_colors.clone();
                     e.loaded = true;
                 }
             }
@@ -5009,17 +5028,16 @@ impl Shuffle {
         self.close_context_menu(cx);
     }
 
-    /// Set (or clear, index 0) the Finder color label / tag on `path`.
-    fn set_tag(&mut self, pane: usize, path: PathBuf, label: u8, cx: &mut Context<Self>) {
-        let label = label.to_string();
-        let _ = osascript_argv(
-            &[
-                "set f to (POSIX file (item 1 of argv)) as alias",
-                "tell application \"Finder\" to set label index of f to ((item 2 of argv) as integer)",
-            ],
-            &[path.as_os_str(), OsStr::new(&label)],
-        )
-        .status();
+    /// Add/remove the Finder color tag `label` (1..=7) on all `paths`, or
+    /// clear all colored tags when `label` is 0.
+    fn set_tag(&mut self, pane: usize, paths: &[PathBuf], label: u8, on: bool, cx: &mut Context<Self>) {
+        for p in paths {
+            if label == 0 {
+                clear_tag_colors(p);
+            } else {
+                set_tag_color(p, label, on);
+            }
+        }
         self.close_context_menu(cx);
         self.refresh_pane(pane, cx);
     }
@@ -6098,9 +6116,9 @@ impl Shuffle {
             .collect()
     }
 
-    /// "Tags" flyout — Finder color labels, applied to the whole selection.
+    /// "Tags" flyout — Finder color labels, toggleable across the selection.
     fn tags_nodes(&self, pane: usize, targets: &[PathBuf]) -> Vec<MenuNode> {
-        // (name, color dot, Finder label index)
+        // (name, color dot, Finder tag color index)
         const TAGS: &[(&str, u32, u8)] = &[
             (tn!("None"), 0x6b6b73, 0),
             (tn!("Red"), 0xff5f57, 6),
@@ -6111,13 +6129,18 @@ impl Shuffle {
             (tn!("Purple"), 0xbf5af0, 3),
             (tn!("Gray"), 0x8e8e93, 1),
         ];
+        let current: Vec<Vec<u8>> = targets.iter().map(|p| read_tag_colors(p)).collect();
         TAGS.iter()
             .map(|&(name, color, label)| {
+                let checked = !current.is_empty()
+                    && if label == 0 {
+                        current.iter().all(|c| c.is_empty())
+                    } else {
+                        current.iter().all(|c| c.contains(&label))
+                    };
                 let ts = targets.to_vec();
-                mi_dot(tr(name), color, move |this, _, cx| {
-                    for p in &ts {
-                        this.set_tag(pane, p.clone(), label, cx);
-                    }
+                mi_dot_check(tr(name), color, checked, move |this, _, cx| {
+                    this.set_tag(pane, &ts, label, !checked, cx);
                 })
             })
             .collect()
@@ -15562,6 +15585,7 @@ impl Shuffle {
                                         this.drop_hover == Some((pane, Some(ix))),
                                         None,        // never renamed
                                         None,
+                                        &[],
                                         cx.listener({
                                             let parent = parent.clone();
                                             move |this, _: &ClickEvent, _, cx| {
@@ -15625,6 +15649,7 @@ impl Shuffle {
                             let entry_size = entry.size;
                             let modified = entry.modified;
                             let entry_loaded = entry.loaded;
+                            let tag_colors = entry.tag_colors.clone();
                             let target = base_dir.join(&name);
                             let cloud = this.cloud_state(&target, is_dir);
                             // Folder sizes: look up the cached total, kicking off
@@ -15680,6 +15705,7 @@ impl Shuffle {
                                     this.drop_hover == Some((pane, Some(ix))),
                                     rename_text,       // editable name when renaming
                                     found_in,
+                                    &tag_colors,
                                     cx.listener(move |this, ev: &ClickEvent, _, cx| {
                                         // Cmd/Shift extend the selection; otherwise
                                         // folders open and files select / double-open.
@@ -18022,6 +18048,65 @@ fn empty_hint(text: &str) -> impl IntoElement {
         .child(text.to_string())
 }
 
+/// Small colored dots for a list row's Finder tags, staggered when several.
+fn tag_dots(colors: &[u8]) -> Option<AnyElement> {
+    const DOT: f32 = 9.0;
+    const STEP: f32 = 6.0;
+    let colors: Vec<u32> = colors.iter().filter_map(|&c| tag_color(c)).collect();
+    if colors.is_empty() {
+        return None;
+    }
+    let width = DOT + STEP * (colors.len() - 1) as f32;
+    let strip = div()
+        .flex_none()
+        .relative()
+        .w(px(width))
+        .h(px(DOT));
+    let dots = colors.into_iter().enumerate().fold(strip, |s, (i, color)| {
+        s.child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .left(px(STEP * i as f32))
+                .w(px(DOT))
+                .h(px(DOT))
+                .rounded_full()
+                .bg(rgb(color)),
+        )
+    });
+    Some(dots.into_any_element())
+}
+
+/// Overlapping translucent color bars across a list row, one per Finder tag.
+/// Each bar starts a little further right than the previous one and extends to
+/// the row's right edge, so multiple colors layer instead of splitting evenly.
+fn tag_tint_layer(colors: &[u8]) -> Option<AnyElement> {
+    const STAGGER: f32 = 0.09;
+    let colors: Vec<u32> = colors.iter().filter_map(|&c| tag_color(c)).collect();
+    if colors.is_empty() {
+        return None;
+    }
+    let mut layer = div()
+        .absolute()
+        .top(px(2.0))
+        .bottom(px(2.0))
+        .left(px(0.0))
+        .right(px(0.0));
+    for (i, &color) in colors.iter().enumerate() {
+        layer = layer.child(
+            div()
+                .absolute()
+                .top(px(0.0))
+                .bottom(px(0.0))
+                .left(relative(STAGGER * i as f32))
+                .right(px(0.0))
+                .rounded_full()
+                .bg(Theme::alpha(color, 0x38)),
+        );
+    }
+    Some(layer.into_any_element())
+}
+
 /// One clickable listing row in the main pane: icon · name · kind · date · size.
 #[allow(clippy::too_many_arguments)]
 fn file_row(
@@ -18052,6 +18137,8 @@ fn file_row(
     // In a search-results tab: the hit's folder, shown in Kind's place; the
     // name cell then shows only the file name.
     found_in: Option<String>,
+    // Colored Finder tags (label indices 1..=7): dot(s) or a row tint.
+    tag_colors: &[u8],
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
     on_right: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static,
     on_drop_file: impl Fn(&ExternalPaths, &mut Window, &mut App) + 'static,
@@ -18065,6 +18152,9 @@ fn file_row(
     let second = found_in.unwrap_or_else(|| kind_label(name, is_dir));
     let name_color = t.row_text(selected, t.text);
     let meta_color = rgb(t.row_text(selected, t.text_muted));
+    let tint_rows = prefs().tag_row_tint;
+    let dots = if tint_rows { None } else { tag_dots(tag_colors) };
+    let tint = if tint_rows && !selected { tag_tint_layer(tag_colors) } else { None };
     // The name element: an editable field while renaming, else the label.
     let name_el: AnyElement = match &rename_text {
         Some((txt, cursor, anchor, invalid)) => {
@@ -18143,11 +18233,13 @@ fn file_row(
 
     div()
         .id(("row", key))
+        .relative()
         .flex()
         .items_center()
         .px_3()
         .h(px(ROW_H))
         .cursor_pointer()
+        .when_some(tint, |s, tint| s.child(tint))
         .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
@@ -18181,7 +18273,8 @@ fn file_row(
                         .justify_center()
                         .child(icon),
                 )
-                .child(name_el),
+                .child(name_el)
+                .when_some(dots, |c, dots| c.child(dots)),
         )
         // Kind (or, in search results, the folder the hit is in).
         .child(

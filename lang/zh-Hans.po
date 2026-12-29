@@ -1788,6 +1788,12 @@ msgstr "终端历史记录"
 msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
 msgstr "在输入栏上方显示键入过的命令及其输出，可向上滚动查看（关闭时仅显示输入栏）。"
 
+msgid "Color rows by tags"
+msgstr "按标签为行着色"
+
+msgid "Fill list rows with their Finder tag colors instead of showing a small dot. Multiple tags are shown as staggered bands."
+msgstr "用访达标签的颜色填充列表视图中的行，而不是显示一个小圆点。多个标签会以交错的色带显示。"
+
 msgid "The size Shuffle opens at."
 msgstr "Shuffle 打开时的窗口大小。"
 

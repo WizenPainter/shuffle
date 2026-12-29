@@ -1788,6 +1788,12 @@ msgstr "ターミナルの履歴"
 msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
 msgstr "入力したコマンドとその出力の履歴を入力欄の上に表示します（オフの場合は入力欄のみ）。"
 
+msgid "Color rows by tags"
+msgstr "タグで行を色付け"
+
+msgid "Fill list rows with their Finder tag colors instead of showing a small dot. Multiple tags are shown as staggered bands."
+msgstr "リスト表示の行を、小さな点の代わりにFinderタグの色で塗りつぶします。複数のタグは、色ごとにずらして並べた帯として表示されます。"
+
 msgid "The size Shuffle opens at."
 msgstr "Shuffleを開いたときのサイズ。"
 

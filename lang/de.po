@@ -1788,6 +1788,12 @@ msgstr "Terminalverlauf"
 msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
 msgstr "Zeigt über dem Eingabefeld einen Verlauf deiner Eingaben und der Befehlsausgaben (sonst nur die Eingabezeile)."
 
+msgid "Color rows by tags"
+msgstr "Zeilen nach Tags einfärben"
+
+msgid "Fill list rows with their Finder tag colors instead of showing a small dot. Multiple tags are shown as staggered bands."
+msgstr "Füllt Zeilen der Listendarstellung mit den Farben ihrer Finder-Tags, statt einen kleinen Punkt anzuzeigen. Mehrere Tags werden als gestaffelte Farbbänder dargestellt."
+
 msgid "The size Shuffle opens at."
 msgstr "Die Größe, in der Shuffle geöffnet wird."
 

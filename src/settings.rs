@@ -1309,6 +1309,19 @@ impl Settings {
                         }),
                     )
                     .into_any_element(),
+                    toggle_row(
+                        "tg-tag-row-tint",
+                        tr("Color rows by tags"),
+                        tr("Fill list rows with their Finder tag colors instead of showing a small dot. Multiple tags are shown as staggered bands."),
+                        p.tag_row_tint,
+                        cx.listener(|_, _: &ClickEvent, _, cx| {
+                            let mut np = prefs();
+                            np.tag_row_tint = !np.tag_row_tint;
+                            apply_prefs(np, cx);
+                            cx.notify();
+                        }),
+                    )
+                    .into_any_element(),
                 ],
             ),
             settings_section(
@@ -2453,6 +2466,7 @@ pub(crate) const SETTINGS_INDEX: &[SettingEntry] = &[
 
     se(0, tn!("Explorer"), tn!("Open Settings in a tab"), "tg-settings-tab", "preferences window inline embedded"),
     se(0, tn!("Explorer"), tn!("Show \u{201c}..\u{201d} (up one level)"), "tg-show-parent", "parent folder dot dot .. up directory back row"),
+    se(0, tn!("Explorer"), tn!("Color rows by tags"), "tg-tag-row-tint", "finder tags label color tint highlight row list dots"),
     se(0, tn!("Explorer"), tn!("Double-click to open folders"), "tg-double-click-folders", "single click open navigate mouse"),
     se(0, tn!("Explorer"), tn!("Return opens items"), "tg-enter-opens", "enter key open launch rename"),
     se(0, tn!("Explorer"), tn!("Open folders in Shuffle"), "tg-default-folder-app", "default app finder replace handler open . system"),

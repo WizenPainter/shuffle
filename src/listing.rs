@@ -111,6 +111,7 @@ fn flat_entry(root: &Path, path: &Path, md: &fs::Metadata) -> Entry {
         created: md.created().ok(),
         loaded: true,
         package: false,
+        tag_colors: read_tag_colors(path),
     }
 }
 
@@ -135,6 +136,7 @@ pub(crate) fn read_entries(dir: &Path) -> Vec<Entry> {
                 modified: md.as_ref().and_then(|m| m.modified().ok()),
                 created: md.as_ref().and_then(|m| m.created().ok()),
                 loaded: true,
+                tag_colors: read_tag_colors(&dir.join(n)),
             }
         })
         .collect();
@@ -165,6 +167,7 @@ pub(crate) fn read_entries_fast(dir: &Path) -> Vec<Entry> {
                 created: None,
                 loaded: false,
                 package,
+                tag_colors: Vec::new(),
             });
         }
     }
@@ -609,6 +612,7 @@ pub(crate) fn search_result_entries(hits: &[(PathBuf, bool)]) -> Vec<Entry> {
                 created: md.created().ok(),
                 loaded: true,
                 package: *is_dir && is_package(path),
+                tag_colors: read_tag_colors(path),
             })
         })
         .collect()
