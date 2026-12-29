@@ -148,6 +148,15 @@ pub(crate) fn read_entries(dir: &Path) -> Vec<Entry> {
 /// `d_type`, with **no** per-file `stat` (only symlinks are resolved). This is
 /// near-instant even for very large folders; size/dates fill in later.
 pub(crate) fn read_entries_fast(dir: &Path) -> Vec<Entry> {
+    read_entries_fast_inner(dir, false)
+}
+
+/// Like `read_entries_fast`, but also reads Finder tag colors (for Column view).
+pub(crate) fn read_entries_fast_tagged(dir: &Path) -> Vec<Entry> {
+    read_entries_fast_inner(dir, true)
+}
+
+fn read_entries_fast_inner(dir: &Path, with_tags: bool) -> Vec<Entry> {
     let mut entries: Vec<Entry> = Vec::new();
     if let Ok(read_dir) = fs::read_dir(dir) {
         for entry in read_dir.flatten().filter(|e| listed_name(&e.file_name())).take(LISTING_CAP) {
@@ -167,7 +176,7 @@ pub(crate) fn read_entries_fast(dir: &Path) -> Vec<Entry> {
                 created: None,
                 loaded: false,
                 package,
-                tag_colors: Vec::new(),
+                tag_colors: if with_tags { read_tag_colors(&entry.path()) } else { Vec::new() },
             });
         }
     }
@@ -287,9 +296,9 @@ pub(crate) fn column_entries(dir: &Path, cx: &Context<Shuffle>) -> Vec<Entry> {
         let detailed = hit.as_ref().is_some_and(|v| v.iter().any(|e| e.loaded));
         cx.spawn(async move |this, cx| {
             let d = dir.clone();
-            // Columns only show name + icon, so the cheap (no-stat) read is
-            // enough, unless a filter asked for sizes and dates.
-            let v = cx.background_spawn(async move { if detailed { read_entries(&d) } else { read_entries_fast(&d) } }).await;
+            // Columns only show name + icon + tag dots, so the cheap (no-stat)
+            // read is enough, unless a filter asked for sizes and dates.
+            let v = cx.background_spawn(async move { if detailed { read_entries(&d) } else { read_entries_fast_tagged(&d) } }).await;
             COL_PENDING.with(|p| p.borrow_mut().remove(&dir));
             let opened = dir.clone();
             let stale = COL_REDIRTY.with(|r| r.borrow_mut().remove(&dir));

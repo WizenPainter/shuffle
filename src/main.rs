@@ -15838,10 +15838,11 @@ impl Shuffle {
                                 let Some(entry) = tab.entries.get(entry_ix) else { continue };
                                 let name = entry.name.clone();
                                 let is_dir = entry.is_dir;
+                                let tag_colors = entry.tag_colors.clone();
                                 let target = base_dir.join(&name);
                                 let selected = tab.selection.contains(&target);
                                 let ctx_active = this.is_ctx_target(&target);
-                                cells.push(icon_cell(pane, name, target, is_dir, selected, ctx_active, cell_w, cx));
+                                cells.push(icon_cell(pane, name, target, is_dir, selected, ctx_active, &tag_colors, cell_w, cx));
                             }
                             out.push(div().flex().w_full().px_2().children(cells).into_any_element());
                         }
@@ -15880,7 +15881,7 @@ impl Shuffle {
                     || anchor.as_deref() == Some(target.as_path())
                     || tab.selection.contains(&target);
                 let ctx_active = self.is_ctx_target(&target);
-                rows.push(column_row(pane, i, &e.name, target, e.is_dir, selected, ctx_active, cx));
+                rows.push(column_row(pane, i, &e.name, target, e.is_dir, selected, ctx_active, &e.tag_colors, cx));
             }
             let vscroll = col_scroll(pane, i);
             let thumb = static_scrollbar_thumb(&vscroll);
@@ -15995,6 +15996,7 @@ impl Shuffle {
                     .when(selected, |s| s.bg(rgb(t.row_selected)))
                     .hover(|s| s.bg(rgb(t.hover)))
                     .child(cloud_badged_icon(icon_element_sized(&target, is_dir, 44.0), cloud, 16.0))
+                    .when_some(tag_dots(&entry.tag_colors), |s, dots| s.child(dots))
                     .child(div().w_full().truncate().text_xs().text_color(rgb(t.row_text(selected, t.text_muted))).child(name))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                         let mods = ev.modifiers();
@@ -18077,10 +18079,20 @@ fn tag_dots(colors: &[u8]) -> Option<AnyElement> {
     Some(dots.into_any_element())
 }
 
-/// Overlapping translucent color bars across a list row, one per Finder tag.
+/// Overlapping translucent color bars across a row, one per Finder tag.
 /// Each bar starts a little further right than the previous one and extends to
 /// the row's right edge, so multiple colors layer instead of splitting evenly.
 fn tag_tint_layer(colors: &[u8]) -> Option<AnyElement> {
+    tag_tint_layer_with(colors, true)
+}
+
+/// The tile/card variant of `tag_tint_layer` (rounded like the card, not a
+/// full-height pill).
+fn tag_tile_layer(colors: &[u8]) -> Option<AnyElement> {
+    tag_tint_layer_with(colors, false)
+}
+
+fn tag_tint_layer_with(colors: &[u8], pill: bool) -> Option<AnyElement> {
     const STAGGER: f32 = 0.09;
     let colors: Vec<u32> = colors.iter().filter_map(|&c| tag_color(c)).collect();
     if colors.is_empty() {
@@ -18100,7 +18112,8 @@ fn tag_tint_layer(colors: &[u8]) -> Option<AnyElement> {
                 .bottom(px(0.0))
                 .left(relative(STAGGER * i as f32))
                 .right(px(0.0))
-                .rounded_full()
+                .when(pill, |d| d.rounded_full())
+                .when(!pill, |d| d.rounded_md())
                 .bg(Theme::alpha(color, 0x38)),
         );
     }
@@ -18331,6 +18344,7 @@ fn icon_cell(
     is_dir: bool,
     selected: bool,
     ctx_active: bool,
+    tag_colors: &[u8],
     cell_w: f32,
     cx: &Context<Shuffle>,
 ) -> AnyElement {
@@ -18340,8 +18354,12 @@ fn icon_cell(
     let ctx_t = target.clone();
     let click_t = target.clone();
     let hover_t = target.clone();
+    let tint_rows = prefs().tag_row_tint;
+    let dots = if tint_rows { None } else { tag_dots(tag_colors) };
+    let tint = if tint_rows && !selected { tag_tile_layer(tag_colors) } else { None };
     let mut cell = div()
         .id(SharedString::from(format!("cell:{}", target.to_string_lossy())))
+        .relative()
         .flex_none()
         .w(px(cell_w))
         .flex()
@@ -18351,6 +18369,7 @@ fn icon_cell(
         .p_2()
         .rounded_md()
         .cursor_pointer()
+        .when_some(tint, |s, tint| s.child(tint))
         .when(selected, |s| s.bg(rgb(t.row_selected)))
         .when(ctx_active && !selected, |s| s.bg(rgb(t.hover)))
         .hover(|s| s.bg(rgb(t.hover)))
@@ -18387,6 +18406,16 @@ fn icon_cell(
                 .flex()
                 .items_center()
                 .child(icon_element_sized(&target, is_dir, 52.0)),
+        )
+        .child(
+            // Fixed-height tag slot keeps every cell (and grid row) the same
+            // height whether or not the item has tags.
+            div()
+                .h(px(9.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when_some(dots, |s, dots| s.child(dots)),
         )
         .child(
             // Centered under the icon and wrapped onto up to two lines like
@@ -18437,6 +18466,7 @@ fn column_row(
     is_dir: bool,
     selected: bool,
     ctx_active: bool,
+    tag_colors: &[u8],
     cx: &Context<Shuffle>,
 ) -> AnyElement {
     let t = theme();
@@ -18463,6 +18493,7 @@ fn column_row(
                 .text_color(rgb(t.row_text(selected, t.text)))
                 .child(name.to_string()),
         )
+        .when_some(tag_dots(tag_colors), |r, dots| r.child(dots))
         .when(is_dir, |r| {
             r.child(div().flex_none().text_color(rgb(t.row_text(selected, t.text_dim))).child("›"))
         })

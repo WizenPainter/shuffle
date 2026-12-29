@@ -1533,6 +1533,9 @@ fn finder_tags_are_read_from_the_file_xattr() {
     let listed = read_entries(&d);
     assert_eq!(listed[0].name, "tagged.txt");
     assert_eq!(listed[0].tag_colors, vec![2, 7]);
+    let fast_tagged = read_entries_fast_tagged(&d);
+    assert_eq!(fast_tagged[0].tag_colors, vec![2, 7]);
+    assert!(read_entries_fast(&d)[0].tag_colors.is_empty());
     let _ = fs::remove_dir_all(&d);
 }
 
