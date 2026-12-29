@@ -68,6 +68,8 @@ pub(crate) struct Prefs {
     /// "Group by Kind" in the List view (sections per kind). Global: applies to
     /// every tab and pane, and survives restarts.
     pub(crate) group_by_kind: bool,
+    /// Color list rows with their Finder tag colors instead of showing a dot.
+    pub(crate) tag_row_tint: bool,
     /// Open the window at the size it had when Shuffle last quit, instead of
     /// the fixed `window_w` × `window_h` below.
     pub(crate) window_remember: bool,
@@ -107,6 +109,7 @@ impl Default for Prefs {
             double_click_folders: false,
             enter_opens: false,
             group_by_kind: false,
+            tag_row_tint: false,
             window_remember: false,
             window_w: WINDOW_W_DEFAULT,
             window_h: WINDOW_H_DEFAULT,
@@ -147,6 +150,7 @@ thread_local! {
         double_click_folders: false,
         enter_opens: false,
         group_by_kind: false,
+        tag_row_tint: false,
         window_remember: false,
         window_w: WINDOW_W_DEFAULT,
         window_h: WINDOW_H_DEFAULT,
@@ -259,8 +263,8 @@ fn save_prefs(p: &Prefs) {
             let _ = fs::create_dir_all(parent);
         }
         let body = format!(
-            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\nlanguage={}\n",
-            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale, p.language.unwrap_or("system")
+            "terminal={}\nterm_history={}\npreview={}\npreview_pages={}\ninfo={}\nshow_parent={}\nsidebar_collapsed={}\nrecent_limit={}\npalette_history={}\ngroups_enabled={}\nshow_filter_button={}\nshow_fps={}\nscript_actions={}\nssh_use_system={}\nssh_configured={}\nssh_config_hosts={}\nssh_native={}\nwaterfall={}\npalette_opacity={}\nshow_hidden={}\nsettings_in_tab={}\ndouble_click_folders={}\nenter_opens={}\ngroup_by_kind={}\ntag_row_tint={}\nexplorer_tree={}\nwindow_remember={}\nwindow_w={}\nwindow_h={}\nui_scale={}\nlanguage={}\n",
+            p.terminal, p.term_history, p.preview, p.preview_pages, p.info, p.show_parent, p.sidebar_collapsed, p.recent_limit, p.palette_history, p.groups_enabled, p.show_filter_button, p.show_fps, p.script_actions, p.ssh_use_system, p.ssh_configured, p.ssh_config_hosts, p.ssh_native, p.waterfall, p.palette_opacity, p.show_hidden, p.settings_in_tab, p.double_click_folders, p.enter_opens, p.group_by_kind, p.tag_row_tint, p.explorer_tree, p.window_remember, p.window_w, p.window_h, p.ui_scale, p.language.unwrap_or("system")
         );
         let _ = fs::write(&file, body);
     }
@@ -304,6 +308,7 @@ pub(crate) fn load_prefs() -> Prefs {
                     "double_click_folders" => p.double_click_folders = on,
                     "enter_opens" => p.enter_opens = on,
                     "group_by_kind" => p.group_by_kind = on,
+                    "tag_row_tint" => p.tag_row_tint = on,
                     "explorer_tree" => p.explorer_tree = on,
                     "palette_opacity" => {
                         if let Ok(n) = v.trim().parse::<u8>() {

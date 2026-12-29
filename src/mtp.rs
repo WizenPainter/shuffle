@@ -150,7 +150,7 @@ pub(crate) fn mtp_list(phone: &MtpPhone, path: &str) -> Result<Vec<Entry>, Strin
             let storages = block_on(d.storages())?;
             return Ok(storages
                 .iter()
-                .map(|s| Entry { name: s.info().description.clone(), is_dir: true, size: 0, modified: None, created: None, loaded: true, package: false })
+                .map(|s| Entry { name: s.info().description.clone(), is_dir: true, size: 0, modified: None, created: None, loaded: true, package: false, tag_colors: Vec::new() })
                 .collect());
         };
         let st = storage_named(d, storage)?;
@@ -168,6 +168,7 @@ pub(crate) fn mtp_list(phone: &MtpPhone, path: &str) -> Result<Vec<Entry>, Strin
                 loaded: true,
                 package: false,
                 name: o.filename,
+                tag_colors: Vec::new(),
             })
             .collect();
         sort_default(&mut entries);

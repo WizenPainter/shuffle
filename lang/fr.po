@@ -1788,6 +1788,12 @@ msgstr "Historique du terminal"
 msgid "Show a scrollback of what you've typed and command output above the input (otherwise it's just the input line)."
 msgstr "Affiche au-dessus du champ l’historique de vos commandes et leur résultat (sinon, seule la ligne de saisie est visible)."
 
+msgid "Color rows by tags"
+msgstr "Colorer les lignes selon les tags"
+
+msgid "Fill list rows with their Finder tag colors instead of showing a small dot. Multiple tags are shown as staggered bands."
+msgstr "Remplit les lignes de la présentation par liste avec les couleurs de leurs tags Finder au lieu d’afficher un petit point. Plusieurs tags sont affichés sous forme de bandes échelonnées."
+
 msgid "The size Shuffle opens at."
 msgstr "Taille de Shuffle à l’ouverture."
 
