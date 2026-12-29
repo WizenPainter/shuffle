@@ -24,33 +24,26 @@ pub(crate) fn tag_color(index: u8) -> Option<u32> {
     TAG_COLORS.iter().find(|&&(i, _)| i == index).map(|&(_, color)| color)
 }
 
-/// The canonical Finder tag name for a color index 1..=7.
-fn tag_name(index: u8) -> Option<&'static str> {
-    Some(match index {
-        1 => "Gray",
-        2 => "Green",
-        3 => "Purple",
-        4 => "Blue",
-        5 => "Yellow",
-        6 => "Red",
-        7 => "Orange",
-        _ => return None,
-    })
+/// Finder's own tag name for a color index 1..=7, in the user's language
+/// ("Roja", not "Red", on a Mac in Spanish: another name is another tag).
+fn tag_name(index: u8) -> Option<String> {
+    tag_color(index)?;
+    let labels = objc2_app_kit::NSWorkspace::sharedWorkspace().fileLabels();
+    let index = index as usize;
+    (index < labels.count()).then(|| labels.objectAtIndex(index).to_string())
 }
 
 /// Add or remove the Finder color tag `label` (color index 1..=7) on `path`,
 /// keeping the file's other tags (including uncolored ones) intact.
 pub(crate) fn set_tag_color(path: &Path, label: u8, on: bool) {
-    if tag_name(label).is_none() {
-        return;
-    }
+    let Some(name) = tag_name(label) else { return };
     let mut entries = read_tag_entries(path);
     let has = entries.iter().any(|e| entry_color(e) == Some(label));
     if on == has {
         return;
     }
     if on {
-        entries.push(format!("{}\n{}", tag_name(label).unwrap(), label));
+        entries.push(format!("{name}\n{label}"));
     } else {
         entries.retain(|e| entry_color(e) != Some(label));
     }

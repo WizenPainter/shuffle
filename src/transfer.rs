@@ -167,6 +167,9 @@ pub(crate) struct JobProgress {
     /// Remote transfers only: what this job has written so far, by final path.
     /// Shared with its retries, so they continue that and nothing else.
     pub(crate) parts: Arc<Mutex<HashMap<String, Part>>>,
+    /// Uploads only: a file on the server was (or may have been) written where
+    /// it is. Shared with the retries, like `parts`.
+    pub(crate) touched: Arc<AtomicBool>,
     /// Uploads only: what was left out, and why.
     pub(crate) skipped: Mutex<Vec<String>>,
 }
@@ -174,7 +177,7 @@ pub(crate) struct JobProgress {
 impl JobProgress {
     /// Fresh progress for another try at the same job.
     pub(crate) fn retry(&self) -> Self {
-        JobProgress { parts: self.parts.clone(), ..Default::default() }
+        JobProgress { parts: self.parts.clone(), touched: self.touched.clone(), ..Default::default() }
     }
 
     pub(crate) fn part(&self, path: &str) -> Option<Part> {

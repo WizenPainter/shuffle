@@ -69,6 +69,9 @@ msgstr "fichier sans titre"
 msgid "Uploading {items} to {server}"
 msgstr "Envoi de {items} vers {server}"
 
+msgid "Column view works on the Mac only"
+msgstr "La présentation par colonnes ne fonctionne que sur le Mac"
+
 msgid "Downloading “{name}”"
 msgstr "Téléchargement de « {name} »"
 
@@ -585,8 +588,8 @@ msgstr "Supprimer du serveur"
 msgid "Couldn't open a terminal: {error}"
 msgstr "Impossible d’ouvrir un terminal : {error}"
 
-msgid "“{name}” has changes that never reached the server: save it to upload them"
-msgstr "Des modifications de « {name} » n’ont jamais été envoyées au serveur : enregistrez-le pour les envoyer"
+msgid "“{name}” may have changes that never reached the server: save it to upload them"
+msgstr "« {name} » contient peut-être des modifications qui ne sont jamais arrivées sur le serveur : enregistrez-le pour les envoyer"
 
 msgid "Downloading “{name}” for editing…"
 msgstr "Téléchargement de « {name} » pour modification…"
@@ -708,6 +711,18 @@ msgstr "C’est la première connexion à ce serveur depuis ce Mac. Avant de vou
 msgid "Trust and Connect"
 msgstr "Se fier et se connecter"
 
+msgid "“{name}” may have changed on {server} since you opened it"
+msgstr "« {name} » a peut-être été modifié sur {server} depuis que vous l’avez ouvert"
+
+msgid "Your changes haven't been uploaded. Replacing puts your version on the server, and what was changed there is lost."
+msgstr "Vos modifications n’ont pas été envoyées. Si vous remplacez, votre version ira sur le serveur et ce qui y a été modifié sera perdu."
+
+msgid "Not Now"
+msgstr "Pas maintenant"
+
+msgid "Replace"
+msgstr "Remplacer"
+
 msgid "An item named “{name}” already exists in “{folder}”."
 msgstr "Un élément nommé « {name} » existe déjà dans « {folder} »."
 
@@ -725,12 +740,6 @@ msgstr "Ignorer"
 
 msgid "Keep Both"
 msgstr "Conserver les deux"
-
-msgid "Replace"
-msgstr "Remplacer"
-
-msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
-msgstr "Le mot de passe de cette adresse contient « / », « ? » ou « # » : écrivez %2F, %3F ou %23, ou utilisez l’autre onglet."
 
 msgid "Quick Connect"
 msgstr "Connexion rapide"
@@ -1151,6 +1160,12 @@ msgstr "Copié"
 
 msgid "Actions for this folder…"
 msgstr "Actions pour ce dossier…"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "Le mot de passe de cette adresse contient « / », « ? » ou « # » : écrivez %2F, %3F ou %23, ou utilisez l’autre onglet."
+
+msgid "The port must be a number from 1 to 65535."
+msgstr "Le port doit être un nombre de 1 à 65535."
 
 msgid "Still running: {one}. Quitting stops it part-way."
 msgstr "Toujours en cours : {one}. Si vous quittez, l’opération s’arrêtera avant la fin."

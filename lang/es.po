@@ -69,6 +69,9 @@ msgstr "archivo sin título"
 msgid "Uploading {items} to {server}"
 msgstr "Subiendo {items} a {server}"
 
+msgid "Column view works on the Mac only"
+msgstr "La vista de columnas solo funciona en el Mac"
+
 msgid "Downloading “{name}”"
 msgstr "Descargando “{name}”"
 
@@ -585,8 +588,8 @@ msgstr "Eliminar del servidor"
 msgid "Couldn't open a terminal: {error}"
 msgstr "No se pudo abrir Terminal: {error}"
 
-msgid "“{name}” has changes that never reached the server: save it to upload them"
-msgstr "“{name}” tiene cambios que no llegaron al servidor: guarda el archivo para subirlos"
+msgid "“{name}” may have changes that never reached the server: save it to upload them"
+msgstr "“{name}” puede tener cambios que nunca llegaron al servidor: guárdalo para subirlos"
 
 msgid "Downloading “{name}” for editing…"
 msgstr "Descargando “{name}” para editar…"
@@ -708,6 +711,18 @@ msgstr "Es la primera conexión a este servidor desde tu Mac. Antes de confiar e
 msgid "Trust and Connect"
 msgstr "Confiar y conectar"
 
+msgid "“{name}” may have changed on {server} since you opened it"
+msgstr "Es posible que “{name}” haya cambiado en {server} desde que lo abriste"
+
+msgid "Your changes haven't been uploaded. Replacing puts your version on the server, and what was changed there is lost."
+msgstr "Tus cambios no se han subido. Si reemplazas, tu versión queda en el servidor y se pierde lo que se haya cambiado ahí."
+
+msgid "Not Now"
+msgstr "Ahora no"
+
+msgid "Replace"
+msgstr "Reemplazar"
+
 msgid "An item named “{name}” already exists in “{folder}”."
 msgstr "Ya existe un elemento llamado “{name}” en “{folder}”."
 
@@ -725,12 +740,6 @@ msgstr "Omitir"
 
 msgid "Keep Both"
 msgstr "Conservar ambos"
-
-msgid "Replace"
-msgstr "Reemplazar"
-
-msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
-msgstr "La contraseña de esa dirección contiene “/”, “?” o “#”: escríbelos como %2F, %3F o %23, o usa la otra pestaña."
 
 msgid "Quick Connect"
 msgstr "Conexión rápida"
@@ -1151,6 +1160,12 @@ msgstr "Copiado"
 
 msgid "Actions for this folder…"
 msgstr "Acciones para esta carpeta…"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "La contraseña de esa dirección contiene “/”, “?” o “#”: escríbelos como %2F, %3F o %23, o usa la otra pestaña."
+
+msgid "The port must be a number from 1 to 65535."
+msgstr "El puerto debe ser un número del 1 al 65535."
 
 msgid "Still running: {one}. Quitting stops it part-way."
 msgstr "Aún en curso: {one}. Si sales, quedará a medias."

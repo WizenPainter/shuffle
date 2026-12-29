@@ -69,6 +69,9 @@ msgstr "名称未設定ファイル"
 msgid "Uploading {items} to {server}"
 msgstr "{items}を{server}にアップロード中"
 
+msgid "Column view works on the Mac only"
+msgstr "カラム表示はMac上のフォルダでのみ使えます"
+
 msgid "Downloading “{name}”"
 msgstr "“{name}”をダウンロード中"
 
@@ -585,8 +588,8 @@ msgstr "サーバから削除"
 msgid "Couldn't open a terminal: {error}"
 msgstr "ターミナルを開けませんでした：{error}"
 
-msgid "“{name}” has changes that never reached the server: save it to upload them"
-msgstr "“{name}”にはサーバに送信されていない変更があります。保存するとアップロードされます"
+msgid "“{name}” may have changes that never reached the server: save it to upload them"
+msgstr "“{name}”にはサーバに届いていない変更が含まれている可能性があります。保存するとアップロードされます"
 
 msgid "Downloading “{name}” for editing…"
 msgstr "編集のため“{name}”をダウンロード中…"
@@ -708,6 +711,18 @@ msgstr "このMacからこのサーバに接続するのは初めてです。信
 msgid "Trust and Connect"
 msgstr "信頼して接続"
 
+msgid "“{name}” may have changed on {server} since you opened it"
+msgstr "“{name}”は、開いた後に{server}上で変更された可能性があります"
+
+msgid "Your changes haven't been uploaded. Replacing puts your version on the server, and what was changed there is lost."
+msgstr "変更はアップロードされていません。置き換えるとあなたのバージョンがサーバに保存され、サーバ上での変更は失われます。"
+
+msgid "Not Now"
+msgstr "今はしない"
+
+msgid "Replace"
+msgstr "置き換える"
+
 msgid "An item named “{name}” already exists in “{folder}”."
 msgstr "“{name}”という名前の項目が“{folder}”にすでにあります。"
 
@@ -725,12 +740,6 @@ msgstr "スキップ"
 
 msgid "Keep Both"
 msgstr "両方とも残す"
-
-msgid "Replace"
-msgstr "置き換える"
-
-msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
-msgstr "このアドレスのパスワードには“/”、“?”、または“#”が含まれています。%2F、%3F、%23と入力するか、もう一方のタブを使用してください。"
 
 msgid "Quick Connect"
 msgstr "クイック接続"
@@ -1151,6 +1160,12 @@ msgstr "コピーしました"
 
 msgid "Actions for this folder…"
 msgstr "このフォルダに対するアクション…"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "このアドレスのパスワードには“/”、“?”、または“#”が含まれています。%2F、%3F、%23と入力するか、もう一方のタブを使用してください。"
+
+msgid "The port must be a number from 1 to 65535."
+msgstr "ポートは1〜65535の数字で入力してください。"
 
 msgid "Still running: {one}. Quitting stops it part-way."
 msgstr "実行中：{one}。終了すると途中で中止されます。"

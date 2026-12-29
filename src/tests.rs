@@ -2189,7 +2189,14 @@ fn files_and_folders_travel_to_and_from_a_phone() {
     let again = phone.upload(&local.join("Album/song.mp3"), &format!("{st}/Music/Album"));
     assert!(again.unwrap_err().contains("already"), "upload over an existing file must fail");
 
+    // A download that fails leaves nothing that looks like the file (#129).
+    use std::os::unix::fs::PermissionsExt;
     let back = scratch("mtp-back");
+    let song = dir.join("Music/Album/song.mp3");
+    fs::set_permissions(&song, fs::Permissions::from_mode(0)).unwrap();
+    assert!(phone.download(&format!("{st}/Music/Album/song.mp3"), &back.join("song.mp3")).is_err());
+    assert!(names_in(&back).is_empty(), "{:?}", names_in(&back));
+    fs::set_permissions(&song, fs::Permissions::from_mode(0o644)).unwrap();
     phone.download(&format!("{st}/Music/Album"), &back.join("Album")).unwrap();
     assert!(quarantine_of(&back.join("Album/song.mp3")).unwrap().ends_with(";Shuffle;"));
     assert_eq!(fs::read(back.join("Album/song.mp3")).unwrap(), vec![7u8; 300_000]);
@@ -3201,6 +3208,136 @@ mod live_sshd {
         sftp_upload_job(&s.srv, local, dest, true, prog, false)
     }
 
+    /// #122: a save whose answer was lost, then another one: the second is sent.
+    #[test]
+    #[ignore]
+    fn a_save_after_a_lost_answer_is_still_sent() {
+        let s = Sshd::start("lost-answer", "");
+        let (src, dest) = (s.local("f"), s.remote("f"));
+        fs::write(&src, b"version 1").unwrap();
+        fs::write(&dest, b"version 1").unwrap(); // it made it, unknown to us
+        let md = fs::metadata(&src).unwrap();
+        let prog = Arc::new(JobProgress::default());
+        let part = Part { temp: s.remote(".shuffle-gone.part"), target: dest.clone(), stamp: (md.len(), md.modified().ok()), swapping: true, ..Default::default() };
+        prog.set_part(&dest, Some(part));
+        // What is there is our own version 1, not someone else's change.
+        let now = sftp_version(&s.srv, &dest, false).unwrap();
+        assert!(!changed_on_server(Some("7 1"), now.as_deref(), &prog, &dest));
+        fs::write(&src, b"version 2, longer").unwrap();
+        replace(&s, &src, &dest, &prog).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"version 2, longer");
+        assert_eq!(s.leftovers(), Vec::<String>::new());
+    }
+
+    /// #123: a file changed on the server is told from the one downloaded.
+    #[test]
+    #[ignore]
+    fn a_change_on_the_server_is_noticed() {
+        let s = Sshd::start("version", "");
+        let dest = s.remote("f");
+        for native in [true, false] {
+            ssh::ENABLED.store(native, Ordering::Relaxed);
+            let version = || sftp_version(&s.srv, &dest, false).unwrap();
+            let _ = fs::remove_file(&dest);
+            assert_eq!(version(), None, "native={native}");
+            fs::write(&dest, b"one").unwrap();
+            let base = version();
+            assert!(base.is_some() && base == version(), "native={native}");
+            fs::write(&dest, b"three").unwrap();
+            let p = JobProgress::default();
+            assert!(changed_on_server(base.as_deref(), version().as_deref(), &p, &dest), "native={native}");
+        }
+    }
+
+    /// #127, #128: one bad item doesn't stop the others, and cancelling keeps
+    /// what is complete.
+    #[test]
+    #[ignore]
+    fn an_upload_of_several_items_goes_on_and_keeps_what_is_done() {
+        let s = Sshd::start("several", "");
+        for n in ["a", "b", "c"] {
+            fs::write(s.local(n), n).unwrap();
+        }
+        fs::set_permissions(s.local("a"), fs::Permissions::from_mode(0)).unwrap();
+        let job = |names: &[&str]| RemoteJob::Upload {
+            server: s.srv.clone(),
+            dir: s.dir.join("remote").to_string_lossy().into_owned(),
+            locals: names.iter().map(|n| s.local(n)).collect(),
+            plan: Arc::default(),
+        };
+        let abc = job(&["a", "b", "c"]);
+        let prog = Arc::new(JobProgress::default());
+        let e = run_remote_job(&abc, &prog, false).unwrap_err();
+        assert!(e.starts_with("1 of 3 items failed: “a”"), "{e}");
+        assert_eq!((fs::read(s.remote("b")).unwrap(), fs::read(s.remote("c")).unwrap()), (b"b".to_vec(), b"c".to_vec()));
+        // Retry sends only the missing one.
+        fs::set_permissions(s.local("a"), fs::Permissions::from_mode(0o644)).unwrap();
+        run_remote_job(&abc, &Arc::new(prog.retry()), false).unwrap();
+        assert_eq!(names_in(&s.dir.join("remote")).len(), 3);
+
+        fs::write(s.local("big"), noise(40 << 20, 3)).unwrap();
+        fs::write(s.local("small"), b"small").unwrap();
+        let prog = Arc::new(JobProgress::default());
+        let p = prog.clone();
+        let t = std::thread::spawn(move || {
+            while p.done.load(Ordering::Relaxed) < 4 << 20 {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            p.cancel.store(true, Ordering::Relaxed);
+        });
+        assert_eq!(run_remote_job(&job(&["small", "big"]), &prog, false).unwrap_err(), "cancelled");
+        t.join().unwrap();
+        discard_upload(&s.srv, &prog, false);
+        assert_eq!(fs::read(s.remote("small")).unwrap(), b"small");
+        assert!(!Path::new(&s.remote("big")).exists());
+        assert_eq!(s.leftovers(), Vec::<String>::new());
+    }
+
+    /// #131: folders are deleted over SFTP, without following links.
+    #[test]
+    #[ignore]
+    fn a_folder_is_deleted_without_a_shell() {
+        let s = Sshd::start("delete", "");
+        let conf = s.dir.join("sshd_config");
+        assert!(fs::read_to_string(&conf).unwrap().contains("Subsystem"));
+        for native in [true, false] {
+            ssh::ENABLED.store(native, Ordering::Relaxed);
+            let kept = s.dir.join("remote/kept");
+            fs::create_dir_all(&kept).unwrap();
+            fs::write(kept.join("f"), b"x").unwrap();
+            let top = s.dir.join("remote/it's a \"tree\"");
+            fs::create_dir_all(top.join("sub/deep")).unwrap();
+            for i in 0..100 {
+                fs::write(top.join(format!("sub/{i}")), b"x").unwrap();
+            }
+            std::os::unix::fs::symlink(&kept, top.join("sub/link")).unwrap();
+            sftp_delete(&s.srv, &top.to_string_lossy(), false).unwrap();
+            assert!(!top.exists(), "native={native}");
+            assert_eq!(fs::read(kept.join("f")).unwrap(), b"x", "native={native}");
+            assert!(sftp_delete(&s.srv, &top.to_string_lossy(), false).is_err(), "gone already: native={native}");
+        }
+    }
+
+    /// #132: a server that never answers doesn't hold up a cancelled job.
+    #[test]
+    #[ignore]
+    fn a_job_is_cancelled_while_it_is_still_connecting() {
+        let _s = Sshd::start("silent-config", ""); // (for its ssh_config)
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        ssh::ENABLED.store(true, Ordering::Relaxed);
+        let srv = parse_sftp_url(&format!("x@127.0.0.1:{}", silent.local_addr().unwrap().port())).unwrap();
+        let prog = Arc::new(JobProgress::default());
+        let p = prog.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(500));
+            p.cancel.store(true, Ordering::Relaxed);
+        });
+        let t = Instant::now();
+        let e = sftp_get_job(&srv, "/f", &scratch("silent").join("f"), false, &prog, false).unwrap_err();
+        assert_eq!(e, "cancelled");
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
     /// The connection is cut at every point of a save over an existing file:
     /// the old or the new version is always there whole, and the save, retried,
     /// always lands. With and without the server's atomic replace.
@@ -3565,12 +3702,16 @@ fn an_edited_server_file_is_sent_however_late_or_however_it_is_saved() {
         file_mtime(&local)
     };
     let got = write("v1", 200_000); // downloaded more than two days ago
-    mark_synced(&local, got);
+    mark_synced(&local, got, Some("2 100"));
     let mut e = RemoteEdit {
         server: SftpServer::default(),
         remote: "/etc/site.conf".into(),
         local: local.clone(),
         synced: got,
+        base: None,
+        seen: None,
+        asked: None,
+        replace: false,
         opening: false,
         uploading: false,
         retry_at: None,
@@ -3588,14 +3729,122 @@ fn an_edited_server_file_is_sent_however_late_or_however_it_is_saved() {
     assert!(!e.due(saved));
     e.uploading = false;
     (e.synced, e.retry_at) = (saved, None);
-    mark_synced(&local, saved);
+    mark_synced(&local, saved, None);
     assert!(!e.due(saved) && !has_unsent_edits(&local));
     // A save still in progress waits; so does a copy being downloaded.
     assert!(!e.due(write("v3", 0)));
     let saved = write("v3", 5);
     e.opening = true;
     assert!(!e.due(saved));
+    e.opening = false;
+    // Dated in the future: sent once it has stopped changing (#126).
+    let t = SystemTime::now() + Duration::from_secs(9000);
+    fs::File::options().write(true).open(&local).unwrap().set_modified(t).unwrap();
+    let ahead = file_mtime(&local);
+    assert!(!e.due(ahead));
+    e.seen = ahead;
+    assert!(e.due(ahead));
+    // Asked about a change on the server: waits for the next save.
+    e.asked = ahead;
+    assert!(!e.due(ahead) && e.due(write("v4", 5)));
     let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn a_change_made_on_the_server_meanwhile_is_not_overwritten() {
+    let (p, at) = (JobProgress::default(), "/srv/f");
+    assert!(!changed_on_server(Some("5 100"), Some("5 100"), &p, at));
+    assert!(changed_on_server(Some("5 100"), Some("5 101"), &p, at));
+    assert!(changed_on_server(None, Some("5 100"), &p, at), "not known what it was made from");
+    assert!(!changed_on_server(Some("5 100"), None, &p, at), "deleted there: nothing to lose");
+    // Our own earlier try, whose answer was lost.
+    p.set_part(at, Some(Part { swapping: true, stamp: (7, None), ..Default::default() }));
+    assert!(!changed_on_server(Some("5 100"), Some("7 200"), &p, at));
+    assert!(changed_on_server(Some("5 100"), Some("8 200"), &p, at));
+    let p = JobProgress::default();
+    p.touched.store(true, Ordering::Relaxed);
+    assert!(!changed_on_server(Some("5 100"), Some("3 200"), &Arc::new(p.retry()), at));
+    let ls = "sftp> ls -lan \"/srv/f\"\n-rw-r--r--    1 501      20             42 Dec 28 10:00 /srv/f\n";
+    assert_eq!(parse_cli_version(ls).as_deref(), Some("42 Dec 28 10:00"));
+}
+
+#[test]
+fn copies_of_server_files_are_kept_until_the_server_has_them() {
+    let d = scratch("edits-dir");
+    let (old, root) = (d.join("tmp"), d.join("kept"));
+    let srv = SftpServer { host: "h".into(), ..Default::default() };
+    let make = |root: &Path, remote: &str, synced: Option<u64>| {
+        let f = remote_edit_path(root, &srv, remote).unwrap();
+        fs::write(&f, remote).unwrap();
+        if let Some(days) = synced {
+            mark_synced(&f, file_mtime(&f), Some("1 2"));
+            let t = SystemTime::now() - Duration::from_secs(days * 24 * 3600);
+            fs::File::options().write(true).open(synced_marker(&f).unwrap()).unwrap().set_modified(t).unwrap();
+        }
+        f
+    };
+    // From 0.5.10 (no note of what was sent) and 0.6.0, in the old place.
+    make(&old, "/unmarked", None);
+    make(&old, "/moved", Some(1));
+    make(&old, "/done", Some(30));
+    let unsent = make(&old, "/unsent", Some(30));
+    fs::write(&unsent, "changed since").unwrap();
+    fs::File::options().write(true).open(&unsent).unwrap().set_modified(SystemTime::now() + Duration::from_secs(5)).unwrap();
+    tidy_remote_edits(&old, &root);
+    let at = |remote: &str| remote_edit_path(&root, &srv, remote).unwrap();
+    assert!(at("/unmarked").exists() && has_unsent_edits(&at("/unmarked")), "may hold a change: kept, and not downloaded over");
+    assert!(at("/moved").exists() && !has_unsent_edits(&at("/moved")));
+    assert_eq!(read_synced(&at("/moved")).1.as_deref(), Some("1 2"));
+    assert!(at("/unsent").exists() && has_unsent_edits(&at("/unsent")), "never removed, however old");
+    assert!(!at("/done").exists());
+    assert!(!has_unsent_edits(&at("/never-opened")));
+    let _ = fs::remove_dir_all(&d);
+}
+
+#[test]
+fn editing_a_saved_server_replaces_it() {
+    let srv = |addr: &str| parse_sftp_url(addr).unwrap();
+    let mut list = vec![srv("a@one"), srv("b@two"), srv("c@three")];
+    let old = put_server(&mut list, srv("z@two:22"), Some("b@two"));
+    assert_eq!(old.unwrap().display(), "b@two");
+    let shown = |l: &[SftpServer]| l.iter().map(|s| s.display()).collect::<Vec<_>>();
+    assert_eq!(shown(&list), ["a@one", srv("z@two:22").display().as_str(), "c@three"]);
+    // Onto the address of another one: that one goes.
+    put_server(&mut list, srv("c@three"), Some("a@one"));
+    assert_eq!(shown(&list), ["c@three", srv("z@two:22").display().as_str()]);
+    assert!(put_server(&mut list, srv("new"), None).is_none());
+    assert_eq!(list.len(), 3);
+}
+
+#[test]
+fn a_port_is_a_port_or_an_error() {
+    assert_eq!(["", " 22 ", "65535", "0", "70000", "22a", "-1"].map(parse_port), [Some(0), Some(22), Some(65535), None, None, None, None]);
+    let at = |s: &str| parse_sftp_url(s).map(|s| (s.host, s.port));
+    assert_eq!(at("me@host:2200/srv"), Some(("host".into(), 2200)));
+    assert_eq!(at("host:"), Some(("host".into(), 0)));
+    assert_eq!((at("host:70000"), at("host:22a")), (None, None));
+    assert_eq!(at("me@[fe80::1]:22"), Some(("[fe80::1]".into(), 22)));
+    assert_eq!(at("[fe80::1]"), Some(("[fe80::1]".into(), 0)));
+    assert_eq!(at("fe80::1"), Some(("fe80::1".into(), 0)));
+}
+
+#[test]
+fn a_colon_in_a_user_name_survives_a_restart() {
+    let line = "nas\tnas\tacme:alex\t0\t\ttrue\tfalse\n";
+    let (list, old) = parse_sftp_servers(line);
+    assert!(old && list[0].user == "acme", "an old list may hold a password there");
+    let (list, old) = parse_sftp_servers(&format!("# Shuffle servers 2\n{line}"));
+    assert!(!old);
+    assert_eq!((list.len(), list[0].user.as_str(), list[0].use_password), (1, "acme:alex", true));
+}
+
+#[test]
+fn enter_acts_on_listed_items_of_a_server_too() {
+    let mut tab = Tab::new(PathBuf::from("/srv/www"));
+    tab.entries = vec![entry("index.html", false, 1, None)];
+    assert!(tab.lists(Path::new("/srv/www/index.html")));
+    assert!(!tab.lists(Path::new("/srv/www/gone")) && !tab.lists(Path::new("/srv/index.html")));
+    assert_eq!((below_home("~"), below_home("~/a b"), below_home("~bob"), below_home("/x")), (Some(""), Some("a b"), None, None));
 }
 
 #[test]

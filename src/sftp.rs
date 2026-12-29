@@ -444,6 +444,37 @@ pub(crate) fn sftp_url_password(s: &str) -> Option<String> {
     Some(String::from_utf8_lossy(&out).into_owned()).filter(|p| !p.is_empty())
 }
 
+/// A port as typed: empty = the default one (0); `None` = not a port.
+pub(crate) fn parse_port(s: &str) -> Option<u16> {
+    match s.trim() {
+        "" => Some(0),
+        p => p.parse().ok().filter(|&p| p != 0),
+    }
+}
+
+/// Put `server` into the saved list: in the place of the one being edited, or
+/// of the one with the same address. Returns the server it replaced.
+pub(crate) fn put_server(list: &mut Vec<SftpServer>, server: SftpServer, editing: Option<&str>) -> Option<SftpServer> {
+    let address = server.display();
+    let at = editing
+        .and_then(|old| list.iter().position(|s| s.display() == old))
+        .or_else(|| list.iter().position(|s| s.display() == address));
+    let old = match at {
+        Some(i) => Some(std::mem::replace(&mut list[i], server)),
+        None => {
+            list.push(server);
+            None
+        }
+    };
+    let keep = at.unwrap_or(list.len() - 1);
+    let mut i = 0;
+    list.retain(|s| {
+        i += 1;
+        i - 1 == keep || s.display() != address
+    });
+    old
+}
+
 /// Parse `[user@]host[:port]` (the part after `sftp://`) into a server. The
 /// display name defaults to the host/alias. A password is dropped: it must
 /// not end up in the server's name or in the saved list.
@@ -458,9 +489,8 @@ pub(crate) fn parse_sftp_url(s: &str) -> Option<SftpServer> {
         None => (String::new(), s),
     };
     let (host, port) = match hostport.rsplit_once(':') {
-        Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
-            (h.to_string(), p.parse().unwrap_or(0))
-        }
+        // (Several colons and no brackets: an IPv6 address, all of it.)
+        Some((h, p)) if !p.contains(']') && (!h.contains(':') || h.ends_with(']')) => (h.to_string(), parse_port(p)?),
         _ => (hostport.to_string(), 0u16),
     };
     if host.is_empty() {
@@ -660,7 +690,7 @@ pub(crate) fn friendly_ssh_error(server: &SftpServer, stderr: &str, fallback: &s
 }
 
 /// Run a shell command over ssh on `server` (reusing the multiplexed
-/// connection). Used for what sftp lacks (fast listings, recursive delete).
+/// connection). Used for what sftp lacks (fast listings).
 fn ssh_exec(server: &SftpServer, remote_cmd: &str, use_system: bool) -> Result<String, String> {
     ensure_master(server)?;
     let mut cmd = Command::new("ssh");
@@ -1076,6 +1106,25 @@ fn cli_stat(server: &SftpServer, path: &str, use_system: bool) -> Result<Option<
     }
 }
 
+/// The version of the file at `path` (see `ssh::version`).
+pub(crate) fn sftp_version(server: &SftpServer, path: &str, use_system: bool) -> Result<Option<String>, String> {
+    if let Some(r) = ssh::version(server, path, use_system) {
+        return r;
+    }
+    match sftp_batch(server, &format!("ls -lan {}", sftp_quote(path)?), use_system) {
+        Ok(out) => Ok(parse_cli_version(&out)),
+        Err(e) if e.contains("not found") || e.contains("No such file") => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Size and date of the first item in sftp's `ls -lan` output.
+pub(crate) fn parse_cli_version(out: &str) -> Option<String> {
+    let line = out.lines().find(|l| !l.starts_with("sftp>") && !l.trim().is_empty())?;
+    let f: Vec<&str> = line.split_whitespace().skip(4).take(4).collect();
+    (f.len() == 4).then(|| f.join(" "))
+}
+
 /// Upload one file with the `sftp` command: under a temporary name, then
 /// swapped in. Written in place where swapping would change the file: a
 /// symlink (its target is written), another owner, a read-only folder.
@@ -1097,7 +1146,10 @@ fn cli_upload_file(
     if prog.part(dest).is_some() {
         return Err(tr("The connection was lost. Try again.").into());
     }
-    let in_place = || batch(format!("put {l} {d}"));
+    let in_place = || {
+        prog.touched.store(true, Ordering::Relaxed);
+        batch(format!("put {l} {d}"))
+    };
     let finish = || {
         prog.set_part(dest, Some(Part { temp: dest.into(), target: dest.into(), done: true, ..Default::default() }));
         Ok(())
@@ -1118,7 +1170,8 @@ fn cli_upload_file(
     }
     let temp = remote_sibling(dest, &part_name("part"));
     let t = sftp_quote(&temp)?;
-    let mut part = Part { temp: temp.clone(), target: dest.into(), ..Default::default() };
+    let stamp = fs::metadata(local).map(|m| (m.len(), m.modified().ok())).unwrap_or_default();
+    let mut part = Part { temp: temp.clone(), target: dest.into(), stamp, ..Default::default() };
     prog.set_part(dest, Some(part.clone()));
     let sent = batch(format!("put {l} {t}"));
     let Some(old) = old else {
@@ -1150,6 +1203,8 @@ fn cli_upload_file(
     }
     // sftp replaces in one step where the server can; else the old file moves
     // aside first, and back if the new one can't take its place.
+    part.swapping = true;
+    prog.set_part(dest, Some(part.clone()));
     if batch(format!("rename {t} {d}")).is_ok() {
         return finish();
     }
@@ -1225,9 +1280,9 @@ pub(crate) fn sftp_get_job(
     Ok(())
 }
 
-/// Permanently delete a remote path (files or folders, recursively). Uses
-/// `rm -rf` over ssh; on sftp-only accounts (no shell) it walks the tree with
-/// sftp instead. Never follows a symlink into the folder it points at.
+/// Permanently delete a remote path (files or folders, recursively), all over
+/// SFTP: the account's shell can see other folders under the same path. Never
+/// follows a symlink into the folder it points at.
 pub(crate) fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> Result<(), String> {
     if let Some(r) = ssh::delete(server, path, use_system) {
         return r;
@@ -1236,10 +1291,7 @@ pub(crate) fn sftp_delete(server: &SftpServer, path: &str, use_system: bool) -> 
     if trimmed.is_empty() || !path.starts_with('/') {
         return Err(tr("Refusing to delete that path.").into());
     }
-    match ssh_exec(server, &format!("rm -rf -- {}", shell_quote(trimmed)), use_system) {
-        Ok(_) => Ok(()),
-        Err(_) => sftp_delete_tree(server, trimmed, use_system, 0),
-    }
+    sftp_delete_tree(server, trimmed, use_system, 0)
 }
 
 /// sftp-only recursive delete. A plain `rm` removes files and symlinks (even
@@ -1373,13 +1425,17 @@ fn parse_ls_date(date: &str, now: DateTime<Local>) -> Option<SystemTime> {
     Some(dt.into())
 }
 
+/// First line of a list written by a version that keeps passwords out of it.
+/// (Older versions skip it: it has no tab.)
+const SERVERS_HEADER: &str = "# Shuffle servers 2\n";
+
 /// Persist saved servers, one per line (tab-separated fields).
 fn save_sftp_servers(list: &[SftpServer]) {
     if let Some(file) = config_file("sftp_servers.txt") {
         if let Some(parent) = file.parent() {
             let _ = fs::create_dir_all(parent);
         }
-        let body: String = list
+        let lines: String = list
             .iter()
             .map(|s| {
                 format!(
@@ -1394,7 +1450,7 @@ fn save_sftp_servers(list: &[SftpServer]) {
                 )
             })
             .collect();
-        let _ = fs::write(&file, body);
+        let _ = fs::write(&file, format!("{SERVERS_HEADER}{lines}"));
     }
 }
 
@@ -1416,32 +1472,39 @@ pub(crate) fn drop_saved_password(s: &mut SftpServer) -> bool {
 
 /// Load saved servers.
 pub(crate) fn load_sftp_servers() -> Vec<SftpServer> {
+    let Some(text) = config_file("sftp_servers.txt").and_then(|f| fs::read_to_string(f).ok()) else { return Vec::new() };
+    let (list, old) = parse_sftp_servers(&text);
+    if old {
+        save_sftp_servers(&list);
+    }
+    list
+}
+
+/// The servers in a saved list, and whether an earlier version wrote it (then
+/// passwords are taken out; in a newer one a `:` is part of the user name).
+pub(crate) fn parse_sftp_servers(text: &str) -> (Vec<SftpServer>, bool) {
+    let old = !text.starts_with(SERVERS_HEADER);
     let mut out = Vec::new();
-    let mut scrubbed = false;
-    if let Some(file) = config_file("sftp_servers.txt") {
-        if let Ok(s) = fs::read_to_string(&file) {
-            for line in s.lines() {
-                let f: Vec<&str> = line.split('\t').collect();
-                if f.len() < 2 || f[0].trim().is_empty() {
-                    continue;
-                }
-                out.push(SftpServer {
-                    name: f[0].to_string(),
-                    host: f.get(1).unwrap_or(&"").to_string(),
-                    user: f.get(2).unwrap_or(&"").to_string(),
-                    port: f.get(3).and_then(|p| p.parse().ok()).unwrap_or(0),
-                    key: f.get(4).unwrap_or(&"").to_string(),
-                    use_password: f.get(5).map(|v| v.trim() == "true").unwrap_or(false),
-                    auto_reopen: f.get(6).map(|v| v.trim() == "true").unwrap_or(false),
-                });
-                scrubbed |= out.last_mut().is_some_and(drop_saved_password);
-            }
+    for line in text.lines() {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f.len() < 2 || f[0].trim().is_empty() {
+            continue;
         }
+        let mut s = SftpServer {
+            name: f[0].to_string(),
+            host: f[1].to_string(),
+            user: f.get(2).unwrap_or(&"").to_string(),
+            port: f.get(3).and_then(|p| p.parse().ok()).unwrap_or(0),
+            key: f.get(4).unwrap_or(&"").to_string(),
+            use_password: f.get(5).is_some_and(|v| v.trim() == "true"),
+            auto_reopen: f.get(6).is_some_and(|v| v.trim() == "true"),
+        };
+        if old {
+            drop_saved_password(&mut s);
+        }
+        out.push(s);
     }
-    if scrubbed {
-        save_sftp_servers(&out);
-    }
-    out
+    (out, old)
 }
 
 /// The concrete host aliases in ~/.ssh/config and the files it `Include`s,

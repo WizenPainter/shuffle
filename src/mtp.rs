@@ -300,7 +300,18 @@ fn download_tree(st: &Storage, obj: &ObjectInfo, local: &Path) -> Result<(), Fai
         }
         return Ok(());
     }
-    let mut out = fs::File::create(local)?;
+    // Under a hidden name until it is complete: a phone unplugged half way must
+    // not leave a cut file that looks like a good one.
+    let temp = local.with_file_name(part_name("part"));
+    let got = download_file(st, obj, &temp).and_then(|()| Ok(fs::rename(&temp, local)?));
+    if got.is_err() {
+        let _ = fs::remove_file(&temp);
+    }
+    got
+}
+
+fn download_file(st: &Storage, obj: &ObjectInfo, to: &Path) -> Result<(), Failure> {
+    let mut out = fs::File::create_new(to)?;
     set_quarantine(&out); // while it is still empty
     let mut stream = block_on(st.download(obj.handle, ByteRange::Full))?;
     while let Some(chunk) = block_on(stream.next_chunk()) {

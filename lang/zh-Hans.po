@@ -69,6 +69,9 @@ msgstr "未命名文件"
 msgid "Uploading {items} to {server}"
 msgstr "正在将 {items}上传到 {server}"
 
+msgid "Column view works on the Mac only"
+msgstr "分栏视图仅适用于 Mac 上的文件夹"
+
 msgid "Downloading “{name}”"
 msgstr "正在下载“{name}”"
 
@@ -585,8 +588,8 @@ msgstr "从服务器中删除"
 msgid "Couldn't open a terminal: {error}"
 msgstr "无法打开终端：{error}"
 
-msgid "“{name}” has changes that never reached the server: save it to upload them"
-msgstr "“{name}”有尚未传到服务器的更改：请存储文件以上传这些更改"
+msgid "“{name}” may have changes that never reached the server: save it to upload them"
+msgstr "“{name}”可能有尚未上传到服务器的更改：存储该文件即可上传"
 
 msgid "Downloading “{name}” for editing…"
 msgstr "正在下载“{name}”以供编辑…"
@@ -708,6 +711,18 @@ msgstr "这台 Mac 首次连接此服务器。信任前，请确认下方的指�
 msgid "Trust and Connect"
 msgstr "信任并连接"
 
+msgid "“{name}” may have changed on {server} since you opened it"
+msgstr "自你打开“{name}”后，它在 {server} 上可能已被更改"
+
+msgid "Your changes haven't been uploaded. Replacing puts your version on the server, and what was changed there is lost."
+msgstr "你的更改尚未上传。如果替换，服务器上将变为你的版本，那里所做的更改会丢失。"
+
+msgid "Not Now"
+msgstr "以后再说"
+
+msgid "Replace"
+msgstr "替换"
+
 msgid "An item named “{name}” already exists in “{folder}”."
 msgstr "“{folder}”中已存在名为“{name}”的项目。"
 
@@ -725,12 +740,6 @@ msgstr "跳过"
 
 msgid "Keep Both"
 msgstr "保留两者"
-
-msgid "Replace"
-msgstr "替换"
-
-msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
-msgstr "该地址中的密码含有“/”、“?”或“#”：请写成 %2F、%3F 或 %23，或改用另一个标签页。"
 
 msgid "Quick Connect"
 msgstr "快速连接"
@@ -1151,6 +1160,12 @@ msgstr "已拷贝"
 
 msgid "Actions for this folder…"
 msgstr "此文件夹的操作…"
+
+msgid "The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab."
+msgstr "该地址中的密码含有“/”、“?”或“#”：请写成 %2F、%3F 或 %23，或改用另一个标签页。"
+
+msgid "The port must be a number from 1 to 65535."
+msgstr "端口必须是 1 到 65535 之间的数字。"
 
 msgid "Still running: {one}. Quitting stops it part-way."
 msgstr "仍在进行：{one}。退出会使其中途停止。"

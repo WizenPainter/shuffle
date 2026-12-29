@@ -429,27 +429,6 @@ impl Conn {
     fn alive(&self) -> bool {
         !self.handle.is_closed()
     }
-
-    /// Run a shell command; Ok((exit status, stderr)).
-    async fn exec(&self, command: &str) -> Result<(u32, String), OpErr> {
-        use russh::ChannelMsg;
-        let mut ch = self
-            .handle
-            .channel_open_session()
-            .await
-            .map_err(|e| OpErr { msg: e.to_string(), lost: true })?;
-        ch.exec(true, command).await.map_err(|e| op_err(e.to_string()))?;
-        let (mut status, mut err) = (None, Vec::new());
-        while let Some(msg) = ch.wait().await {
-            match msg {
-                ChannelMsg::ExtendedData { data, .. } => err.extend_from_slice(&data),
-                ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
-                ChannelMsg::Close => break,
-                _ => {}
-            }
-        }
-        Ok((status.unwrap_or(255), String::from_utf8_lossy(&err).trim().to_string()))
-    }
 }
 
 /// Spawn the ProxyCommand (or `ssh -W` for ProxyJump) and use its stdio as
@@ -503,8 +482,23 @@ fn friendly_net_error(e: &str) -> String {
     }
 }
 
-async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> {
-    let r = resolve(&server, use_system).map_err(ConnErr::Fatal)?;
+/// How long the server (or the SSH agent) may take to answer one sign-in step.
+/// Long, because some servers wait there for a tap on a phone.
+const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(90);
+/// The same for the steps nobody has to approve.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Give up on `step` after `limit`: without it, a server that stops answering
+/// would hold up everything else on that server for good.
+async fn limited<T>(limit: Duration, step: impl std::future::Future<Output = T>) -> Result<T, ConnErr> {
+    tokio::time::timeout(limit, step).await.map_err(|_| ConnErr::Fatal(tr("Connection timed out.").into()))
+}
+
+type Handshake = (client::Handle<Handler>, Option<tokio::process::Child>);
+
+/// Reach the server and check its host key. The error says whether it was the
+/// host key that was refused.
+async fn handshake(server: &SftpServer, r: &Resolved) -> Result<Handshake, (ConnErr, bool)> {
     let mut config = client::Config {
         keepalive_interval: Some(Duration::from_secs(15)),
         keepalive_max: 3,
@@ -512,7 +506,7 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
         ..Default::default()
     };
     // Prefer host key types we already know for this host.
-    let known = known_algorithms(&r);
+    let known = known_algorithms(r);
     if !known.is_empty() {
         let mut algs: Vec<ssh_key::Algorithm> =
             known.iter().filter_map(|a| a.parse::<ssh_key::Algorithm>().ok()).collect();
@@ -526,7 +520,7 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
     let config = Arc::new(config);
     let verdict = Arc::new(Mutex::new(None));
     let handler = Handler { resolved: r.clone(), display: server.host.trim().to_string(), verdict: verdict.clone() };
-    let mut proxy = spawn_proxy(&r).map_err(ConnErr::Fatal)?;
+    let mut proxy = spawn_proxy(r).map_err(|e| (ConnErr::Fatal(e), false))?;
     let timeout = r.connect_timeout;
     let connected = tokio::time::timeout(timeout, async {
         match proxy.as_mut() {
@@ -541,11 +535,12 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
     })
     .await;
     let host_verdict = verdict.lock().ok().and_then(|v| v.clone());
-    let mut handle = match connected {
-        Err(_) => return Err(ConnErr::Fatal(tr("Connection timed out.").into())),
-        Ok(Ok(h)) => h,
+    match connected {
+        Err(_) => Err((ConnErr::Fatal(tr("Connection timed out.").into()), false)),
+        Ok(Ok(h)) => Ok((h, proxy)),
         Ok(Err(e)) => {
-            return Err(ConnErr::Fatal(match host_verdict {
+            let refused = host_verdict.as_ref().is_some_and(|v| *v != HostVerdict::Trusted);
+            let why = match host_verdict {
                 Some(HostVerdict::Unknown(u)) => u.to_error(),
                 Some(HostVerdict::Changed) => trf!("The server's identity doesn't match the one saved for it, so the connection was refused \
                      (this can mean someone is intercepting it). If {host} was reinstalled or changed keys, \
@@ -553,17 +548,21 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
                 Some(HostVerdict::Refused) => trf!("{host} isn't in your known_hosts and your SSH config requires it (StrictHostKeyChecking yes).", host = server.host.trim()),
                 _ if proxy.is_some() => trf!("Couldn't connect through the proxy/jump host: {error}", error = e),
                 _ => friendly_net_error(&e.to_string()),
-            }))
+            };
+            Err((ConnErr::Fatal(why), refused))
         }
-    };
+    }
+}
+
+async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> {
+    let r = resolve(&server, use_system).map_err(ConnErr::Fatal)?;
+    let (mut handle, proxy) = handshake(&server, &r).await.map_err(|(e, _)| e)?;
     authenticate(&mut handle, &r, &server).await?;
-    let channel = handle
-        .channel_open_session()
-        .await
+    let channel = limited(SETUP_TIMEOUT, handle.channel_open_session())
+        .await?
         .map_err(|e| ConnErr::Fatal(trf!("Couldn't open a session: {error}", error = e)))?;
-    channel
-        .request_subsystem(true, "sftp")
-        .await
+    limited(SETUP_TIMEOUT, channel.request_subsystem(true, "sftp"))
+        .await?
         .map_err(|e| ConnErr::Fatal(trf!("The server has no SFTP service: {error}", error = e)))?;
     let cfg = russh_sftp::client::Config {
         max_concurrent_reads: 64,
@@ -571,8 +570,8 @@ async fn connect(server: SftpServer, use_system: bool) -> Result<Conn, ConnErr> 
         request_timeout_secs: 30,
         ..Default::default()
     };
-    let sftp = SftpSession::new_with_config(channel.into_stream(), cfg)
-        .await
+    let sftp = limited(SETUP_TIMEOUT, SftpSession::new_with_config(channel.into_stream(), cfg))
+        .await?
         .map_err(|e| ConnErr::Fatal(trf!("Couldn't start SFTP: {error}", error = e)))?;
     Ok(Conn { handle, sftp, _proxy: proxy })
 }
@@ -584,7 +583,7 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
         let pw = crate::keychain_get_password(server)
             .ok_or_else(|| ConnErr::Fatal(tr("No saved password — edit the server to set it.").into()))?;
         let denied = || ConnErr::Fatal(tr("Authentication failed — check the username and password.").into());
-        let kbd = match h.authenticate_password(user.as_str(), pw.as_str()).await.map_err(fail)? {
+        let kbd = match limited(SIGN_IN_TIMEOUT, h.authenticate_password(user.as_str(), pw.as_str())).await?.map_err(fail)? {
             russh::client::AuthResult::Success => return Ok(()),
             russh::client::AuthResult::Failure { remaining_methods, .. } => {
                 remaining_methods.contains(&russh::MethodKind::KeyboardInteractive)
@@ -596,20 +595,20 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
             return Err(denied());
         }
         use russh::client::KeyboardInteractiveAuthResponse as K;
-        let mut resp = h.authenticate_keyboard_interactive_start(user.as_str(), None).await.map_err(fail)?;
+        let mut resp = limited(SIGN_IN_TIMEOUT, h.authenticate_keyboard_interactive_start(user.as_str(), None)).await?.map_err(fail)?;
         for _ in 0..4 {
             match resp {
                 K::Success => return Ok(()),
                 K::Failure { .. } => break,
                 K::InfoRequest { prompts, .. } => {
                     let answers = prompts.iter().map(|p| if p.echo { String::new() } else { pw.clone() }).collect();
-                    resp = h.authenticate_keyboard_interactive_respond(answers).await.map_err(fail)?;
+                    resp = limited(SIGN_IN_TIMEOUT, h.authenticate_keyboard_interactive_respond(answers)).await?.map_err(fail)?;
                 }
             }
         }
         return Err(denied());
     }
-    let rsa_hash = h.best_supported_rsa_hash().await.ok().flatten().flatten();
+    let rsa_hash = limited(SETUP_TIMEOUT, h.best_supported_rsa_hash()).await?.ok().flatten().flatten();
     // 1. Keys in the agent (unless this server is pinned to one key file).
     if !(r.identities_only && !r.identity_files.is_empty()) {
         let agent = match &r.identity_agent {
@@ -618,11 +617,12 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
             None => russh::keys::agent::client::AgentClient::connect_env().await.ok().map(|a| a.dynamic()),
         };
         if let Some(mut agent) = agent {
-            if let Ok(ids) = agent.request_identities().await {
+            // (An agent that doesn't answer is skipped; the key files may do.)
+            if let Ok(Ok(ids)) = tokio::time::timeout(SETUP_TIMEOUT, agent.request_identities()).await {
                 for id in ids.iter().take(8) {
                     let pk = id.public_key().into_owned();
                     let hash = if pk.algorithm().is_rsa() { rsa_hash } else { None };
-                    if let Ok(res) = h.authenticate_publickey_with(user.as_str(), pk, hash, &mut agent).await {
+                    if let Ok(res) = limited(SIGN_IN_TIMEOUT, h.authenticate_publickey_with(user.as_str(), pk, hash, &mut agent)).await? {
                         if res.success() {
                             return Ok(());
                         }
@@ -635,7 +635,7 @@ async fn authenticate(h: &mut client::Handle<Handler>, r: &Resolved, server: &Sf
     for file in &r.identity_files {
         let Ok(key) = russh::keys::load_secret_key(file, None) else { continue };
         let auth = PrivateKeyWithHashAlg::new(Arc::new(key), rsa_hash);
-        if h.authenticate_publickey(user.as_str(), auth).await.map_err(fail)?.success() {
+        if limited(SIGN_IN_TIMEOUT, h.authenticate_publickey(user.as_str(), auth)).await?.map_err(fail)?.success() {
             return Ok(());
         }
     }
@@ -685,12 +685,31 @@ where
     T: Send,
     F: for<'a> Fn(&'a Conn) -> Fut<'a, Result<T, OpErr>> + Send + Sync,
 {
+    run_job(server, use_system, None, op)
+}
+
+/// `run` for a job that can be cancelled, also while it is still connecting.
+fn run_job<T, F>(server: &SftpServer, use_system: bool, job: Option<&JobProgress>, op: F) -> Option<Result<T, String>>
+where
+    T: Send,
+    F: for<'a> Fn(&'a Conn) -> Fut<'a, Result<T, OpErr>> + Send + Sync,
+{
+    let cancelled = async || loop {
+        if job.is_some_and(|j| j.cancel.load(Ordering::Relaxed)) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    };
     if !active(server, use_system) {
         return None;
     }
     RT.block_on(async {
         for attempt in 0..2 {
-            let conn = match get_conn(server, use_system).await {
+            let conn = tokio::select! {
+                c = get_conn(server, use_system) => c,
+                () = cancelled() => return Some(Err("cancelled".into())),
+            };
+            let conn = match conn {
                 Ok(c) => c,
                 Err(ConnErr::Fallback) => {
                     if let Ok(mut f) = FALLBACK.lock() {
@@ -805,9 +824,9 @@ pub fn touch(server: &SftpServer, path: &str, use_system: bool) -> Option<Result
     })
 }
 
-/// Delete a file, symlink or folder tree. `rm -rf` over the same connection
-/// when the account has a shell; otherwise an SFTP walk. Never follows a
-/// symlink into its target.
+/// Delete a file, symlink or folder tree, all over SFTP: the account's shell
+/// can see other folders under the same path (a chroot, a NAS). Never follows
+/// a symlink into its target.
 pub fn delete(server: &SftpServer, path: &str, use_system: bool) -> Option<Result<(), String>> {
     let path = path.trim_end_matches('/').to_string();
     if path.is_empty() || !path.starts_with('/') {
@@ -820,16 +839,15 @@ pub fn delete(server: &SftpServer, path: &str, use_system: bool) -> Option<Resul
             if !md.is_dir() {
                 return Ok(c.sftp.remove_file(path.as_str()).await?);
             }
-            if let Ok((0, _)) = c.exec(&format!("rm -rf -- {}", crate::shell_quote(&path))).await {
-                return Ok(());
-            }
             delete_tree(c, path).await
         })
     })
 }
 
 fn delete_tree(c: &Conn, path: String) -> Fut<'_, Result<(), OpErr>> {
+    use futures::{StreamExt, TryStreamExt};
     Box::pin(async move {
+        let mut files = Vec::new();
         for e in c.sftp.read_dir(path.as_str()).await? {
             let name = e.file_name().to_string();
             if name == "." || name == ".." {
@@ -840,9 +858,15 @@ fn delete_tree(c: &Conn, path: String) -> Fut<'_, Result<(), OpErr>> {
             if md.is_dir() && !md.is_symlink() {
                 delete_tree(c, child).await?;
             } else {
-                c.sftp.remove_file(child.as_str()).await?;
+                files.push(child);
             }
         }
+        // Many at a time: each one waits for the server's answer.
+        futures::stream::iter(files)
+            .map(|f| async move { c.sftp.remove_file(f).await })
+            .buffer_unordered(32)
+            .try_collect::<Vec<()>>()
+            .await?;
         Ok(c.sftp.remove_dir(path.as_str()).await?)
     })
 }
@@ -895,6 +919,22 @@ async fn lstat(c: &Conn, path: &str) -> Result<Option<FileAttributes>, OpErr> {
     }
 }
 
+/// The version of the file at `path`, to notice later that it changed: its
+/// size and date. `None` = nothing there.
+pub fn version(server: &SftpServer, path: &str, use_system: bool) -> Option<Result<Option<String>, String>> {
+    let path = path.to_string();
+    run(server, use_system, move |c| {
+        let path = path.clone();
+        Box::pin(async move {
+            match c.sftp.metadata(path.as_str()).await {
+                Ok(m) => Ok(Some(format!("{} {}", m.len(), m.mtime.unwrap_or(0)))),
+                Err(e) if answer(&e) == Some(StatusCode::NoSuchFile) => Ok(None),
+                Err(e) => Err(e.into()),
+            }
+        })
+    })
+}
+
 /// Follow `path` through symlinks to the file it stands for, and what is
 /// there (`None` = nothing yet).
 async fn follow_links(c: &Conn, path: &str) -> Result<(String, Option<FileAttributes>), OpErr> {
@@ -923,7 +963,7 @@ pub fn download(
 ) -> Option<Result<(), String>> {
     let (remote, dest) = (remote.to_string(), local.to_path_buf());
     let p = prog.clone();
-    let got = run(server, use_system, move |c| {
+    let got = run_job(server, use_system, Some(prog), move |c| {
         let (remote, local, prog) = (remote.clone(), dest.clone(), p.clone());
         Box::pin(async move {
             let r = download_part(c, &remote, &local, &prog).await;
@@ -995,7 +1035,8 @@ pub fn upload(
 ) -> Option<Result<(), String>> {
     let (plan, prog) = (plan.clone(), prog.clone());
     let base = prog.done.load(Ordering::Relaxed);
-    run(server, use_system, move |c| {
+    let job = prog.clone();
+    run_job(server, use_system, Some(&job), move |c| {
         let (plan, prog) = (plan.clone(), prog.clone());
         Box::pin(async move {
             prog.done.store(base, Ordering::Relaxed);
@@ -1096,12 +1137,16 @@ async fn upload_file(
         return write_own(c, local, remote, stamp, at, prog).await;
     }
     if let Some(p) = before.as_mut().filter(|p| p.swapping) {
-        if settle_swap(c, p).await? {
+        if !settle_swap(c, p).await? {
+            (p.swapping, p.aside) = (false, None);
+        } else if p.stamp == stamp {
             p.done = true;
             prog.set_part(remote, before);
             return Ok(());
+        } else {
+            // What made it there is an earlier version of the file.
+            before = None;
         }
-        (p.swapping, p.aside) = (false, None);
         prog.set_part(remote, before.clone());
     }
     let (target, old) = if replace { follow_links(c, remote).await? } else { (remote.to_string(), lstat(c, remote).await?) };
@@ -1224,6 +1269,7 @@ async fn write_own(
         _ => 0,
     };
     let flags = if start == 0 { OpenFlags::CREATE | OpenFlags::TRUNCATE | OpenFlags::WRITE } else { OpenFlags::WRITE };
+    prog.touched.store(true, Ordering::Relaxed);
     let out = c.sftp.open_with_flags(remote, flags).await?;
     let mut part = Part { temp: remote.into(), target: remote.into(), stamp, ..Default::default() };
     prog.set_part(remote, Some(part.clone()));
@@ -1235,6 +1281,7 @@ async fn write_own(
 
 /// Overwrite an existing file where it is, always from the start.
 async fn write_in_place(c: &Conn, local: &Path, target: &str, at: u64, prog: &JobProgress) -> Result<(), OpErr> {
+    prog.touched.store(true, Ordering::Relaxed);
     let out = c.sftp.open_with_flags(target, OpenFlags::TRUNCATE | OpenFlags::WRITE).await?;
     send(c, local, out, 0, at, prog).await
 }
@@ -1487,6 +1534,7 @@ mod tests {
         use russh::{Channel, ChannelId, MethodKind, MethodSet};
         use std::collections::HashMap;
         use std::sync::Arc;
+        use tokio::io::AsyncWriteExt;
 
         pub const PASSWORD: &str = "c0rrect horse \"battery\"";
 
@@ -1540,6 +1588,7 @@ mod tests {
                 match self.chans.remove(&id) {
                     Some(ch) if name == "sftp" => {
                         session.channel_success(id)?;
+                        let handle = session.handle();
                         tokio::spawn(async move {
                             let mut child = tokio::process::Command::new("/usr/libexec/sftp-server")
                                 .stdin(std::process::Stdio::piped())
@@ -1547,10 +1596,16 @@ mod tests {
                                 .kill_on_drop(true)
                                 .spawn()
                                 .unwrap();
-                            let mut io =
-                                tokio::io::join(child.stdout.take().unwrap(), child.stdin.take().unwrap());
-                            let mut st = ch.into_stream();
-                            let _ = tokio::io::copy_bidirectional(&mut st, &mut io).await;
+                            let (mut out, mut inp) = (child.stdout.take().unwrap(), child.stdin.take().unwrap());
+                            let (mut from, mut to) = tokio::io::split(ch.into_stream());
+                            // (Dropping its stdin is what ends sftp-server.)
+                            let up = async move { tokio::io::copy(&mut from, &mut inp).await };
+                            let down = async {
+                                let _ = tokio::io::copy(&mut out, &mut to).await;
+                                let _ = to.shutdown().await;
+                            };
+                            let _ = tokio::join!(up, down);
+                            let _ = handle.close(id).await;
                         });
                     }
                     _ => session.channel_failure(id)?,

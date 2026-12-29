@@ -15,7 +15,7 @@ mod ssh;
 use lang::tr;
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{BufRead, BufReader};
@@ -1022,6 +1022,13 @@ impl Tab {
         self.entries.iter().any(|e| e.is_dir && self.current_dir.join(&e.name) == path)
     }
 
+    /// Whether `path` is an item of the folder shown, as listed (which works
+    /// for servers and phones too).
+    fn lists(&self, path: &Path) -> bool {
+        path.parent() == Some(self.current_dir.as_path())
+            && path.file_name().is_some_and(|n| self.entries.iter().any(|e| OsStr::new(&e.name) == n))
+    }
+
     /// A new tab on the same folder, on the same server or phone if it is on one.
     fn another_here(&self) -> Tab {
         let mut tab = Tab::new(self.current_dir.clone());
@@ -1436,7 +1443,10 @@ struct Shuffle {
     /// The once-a-second check of `remote_edits` is running.
     watching_edits: bool,
     /// A server whose host key is new: asking whether to trust it.
-    host_trust: Option<(SftpServer, ssh::UnknownHost)>,
+    host_trust: VecDeque<(SftpServer, ssh::UnknownHost)>,
+    /// Edited server files that also changed on the server, waiting for an
+    /// answer (their local copies; the first one is asked about).
+    edit_conflicts: VecDeque<PathBuf>,
     /// Android phones (MTP) plugged in over USB, listed under Devices.
     phones: Vec<MtpPhone>,
     /// Waterfall sidebar tree: which folders are expanded, their cached child
@@ -1921,7 +1931,8 @@ impl Shuffle {
             remote_edits: Vec::new(),
             cleaning_up: 0,
             watching_edits: false,
-            host_trust: None,
+            host_trust: VecDeque::new(),
+            edit_conflicts: VecDeque::new(),
             phones: Vec::new(),
             waterfall_expanded: HashSet::new(),
             waterfall_children: HashMap::new(),
@@ -2672,10 +2683,7 @@ impl Shuffle {
         self.run_remote(
             pane,
             move || {
-                for local in &locals {
-                    remote.upload(local, &dir)?;
-                }
-                Ok(())
+                try_each(&locals, |l| path_label(l), |l| remote.upload(l, &dir), || remote.list(&dir).is_ok())
             },
             cx,
         );
@@ -2720,6 +2728,11 @@ impl Shuffle {
     /// Switch how a pane displays its items.
     fn set_view(&mut self, pane: usize, mode: ViewMode, cx: &mut Context<Self>) {
         self.active_pane = pane;
+        // Columns read their folders from the Mac's disk.
+        if mode == ViewMode::Columns && self.tab(pane).remote.is_some() {
+            self.set_notice(tr("Column view works on the Mac only").into(), cx);
+            return;
+        }
         self.tab_mut(pane).view = mode;
         // Gallery needs a focused item + its preview to show something at once.
         if mode == ViewMode::Gallery {
@@ -3253,26 +3266,16 @@ impl Shuffle {
                     }
                     Err(e) if e == "cancelled" => {
                         this.jobs.retain(|j| j.id != id);
-                        // Remove what the cancelled job had written (and
-                        // nothing it hadn't).
+                        // Remove the unfinished files; the finished ones stay.
                         let use_system = prefs().ssh_use_system;
                         match &job {
-                            RemoteJob::Upload { server, dir, plan, .. } => {
-                                let planned = plan.lock().ok().and_then(|p| p.clone()).unwrap_or_default();
+                            RemoteJob::Upload { server, dir, .. } => {
                                 let (server, dir) = (server.clone(), dir.clone());
                                 let prog = prog.clone();
                                 this.cleaning_up += 1;
                                 cx.spawn(async move |this, cx| {
                                     let s = server.clone();
-                                    cx.background_spawn(async move {
-                                        discard_upload(&s, &prog, use_system);
-                                        for (_, remote) in planned {
-                                            if prog.part(&remote).is_some_and(|p| p.done) {
-                                                let _ = sftp_delete(&s, &remote, use_system);
-                                            }
-                                        }
-                                    })
-                                    .await;
+                                    cx.background_spawn(async move { discard_upload(&s, &prog, use_system) }).await;
                                     let _ = this.update(cx, |this, cx| {
                                         this.cleaning_up -= 1;
                                         this.reload_remote_dir(&server, &dir, cx);
@@ -3287,6 +3290,10 @@ impl Shuffle {
                     Err(e) => {
                         if let Some(j) = this.jobs.iter_mut().find(|j| j.id == id) {
                             j.error = Some(e);
+                        }
+                        // Some of the items may have made it.
+                        if let RemoteJob::Upload { server, dir, .. } = &job {
+                            this.reload_remote_dir(server, dir, cx);
                         }
                     }
                 }
@@ -5911,7 +5918,7 @@ impl Shuffle {
     fn edit_remote(&mut self, pane: usize, remote_path: PathBuf, cx: &mut Context<Self>) {
         let Some(server) = self.tab(pane).remote.as_ref().and_then(Remote::sftp).cloned() else { return };
         let remote = remote_path.to_string_lossy().into_owned();
-        let Some(local) = remote_edit_path(&server, &remote) else { return };
+        let Some(local) = remote_edits_dir().and_then(|root| remote_edit_path(&root, &server, &remote)) else { return };
         let name = remote_path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // Already open: just bring it up again.
         let known = self.remote_edits.iter().position(|e| e.local == local);
@@ -5927,6 +5934,10 @@ impl Shuffle {
                 remote: remote.clone(),
                 local: local.clone(),
                 synced: None,
+                base: None,
+                seen: None,
+                asked: None,
+                replace: false,
                 opening: true,
                 uploading: false,
                 retry_at: None,
@@ -5936,9 +5947,9 @@ impl Shuffle {
         // Changes from an earlier run that never reached the server: show
         // those rather than download over them.
         if known.is_none() && has_unsent_edits(&local) {
-            self.start_remote_edit(&local, file_mtime(&local), cx);
+            self.start_remote_edit(&local, file_mtime(&local), read_synced(&local).1, cx);
             // (The error bar: it stays up until dismissed.)
-            self.remote_error = Some(trf!("“{name}” has changes that never reached the server: save it to upload them", name = name));
+            self.remote_error = Some(trf!("“{name}” may have changes that never reached the server: save it to upload them", name = name));
             cx.notify();
             return;
         }
@@ -5950,22 +5961,26 @@ impl Shuffle {
                 .background_spawn(async move {
                     // A copy that was missing may be back by now: keep that one.
                     let prog = Arc::default();
+                    // (Asked first: a change made during the download shows
+                    // up as one at the next save.)
+                    let base = sftp_version(&s, &r, use_system)?;
                     sftp_get_job(&s, &r, &l, known.is_none(), &prog, use_system).inspect_err(|_| discard_download(&prog, &l))?;
                     let mtime = file_mtime(&l);
-                    mark_synced(&l, mtime);
-                    Ok::<_, String>(mtime)
+                    mark_synced(&l, mtime, base.as_deref());
+                    Ok::<_, String>((mtime, base))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match got {
-                Ok(mtime) => {
-                    this.start_remote_edit(&local, mtime, cx);
+                Ok((mtime, base)) => {
+                    this.start_remote_edit(&local, mtime, base, cx);
                     this.set_notice(trf!("Editing “{name}”: each save uploads it to the server", name = name), cx);
                 }
                 Err(e) => {
                     this.notice = None;
-                    let synced = this.remote_edits.iter().find(|e| e.local == local).and_then(|e| e.synced);
+                    let (synced, base) =
+                        this.remote_edits.iter().find(|e| e.local == local).map(|e| (e.synced, e.base.clone())).unwrap_or_default();
                     if known.is_some() && local.exists() {
-                        this.start_remote_edit(&local, synced, cx);
+                        this.start_remote_edit(&local, synced, base, cx);
                         cx.notify();
                         return;
                     }
@@ -5983,10 +5998,11 @@ impl Shuffle {
     }
 
     /// The local copy of a server file is ready: open it, and upload it each
-    /// time it differs from `synced`.
-    fn start_remote_edit(&mut self, local: &Path, synced: Option<SystemTime>, cx: &mut Context<Self>) {
+    /// time it differs from `synced`. `base` is the server's version it is of.
+    fn start_remote_edit(&mut self, local: &Path, synced: Option<SystemTime>, base: Option<String>, cx: &mut Context<Self>) {
         if let Some(e) = self.remote_edits.iter_mut().find(|e| e.local == local) {
             e.synced = synced;
+            e.base = base;
             e.opening = false;
         }
         let _ = Command::new("open").arg(local).spawn();
@@ -6007,14 +6023,15 @@ impl Shuffle {
                 for i in 0..this.remote_edits.len() {
                     let e = &mut this.remote_edits[i];
                     let sent = file_mtime(&e.local);
-                    if !e.due(sent) {
+                    let due = e.due(sent);
+                    e.seen = sent;
+                    if !due {
                         continue;
                     }
                     e.uploading = true;
                     // Continues what a failed try left on the server.
                     e.prog = Arc::new(e.prog.retry());
-                    let (server, remote, local, prog) = (e.server.clone(), e.remote.clone(), e.local.clone(), e.prog.clone());
-                    this.upload_remote_edit(server, remote, local, sent, prog, use_system, cx);
+                    this.upload_remote_edit(i, sent, use_system, cx);
                 }
             });
             if open.is_err() {
@@ -6024,40 +6041,49 @@ impl Shuffle {
         .detach();
     }
 
-    /// Upload one edited copy back over its remote file.
-    fn upload_remote_edit(
-        &mut self,
-        server: SftpServer,
-        remote: String,
-        local: PathBuf,
-        sent: Option<SystemTime>,
-        prog: Arc<JobProgress>,
-        use_system: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// Upload edited copy `i`, now dated `sent`, back over its remote file. If
+    /// that changed since the copy was made, ask first.
+    fn upload_remote_edit(&mut self, i: usize, sent: Option<SystemTime>, use_system: bool, cx: &mut Context<Self>) {
+        let e = &self.remote_edits[i];
+        let (server, remote, local, prog) = (e.server.clone(), e.remote.clone(), e.local.clone(), e.prog.clone());
+        let (base, replace) = (e.base.clone(), e.replace);
         let name = local.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         cx.spawn(async move |this, cx| {
             let (s, r, l) = (server.clone(), remote.clone(), local.clone());
             let res = cx
                 .background_spawn(async move {
+                    if !replace && changed_on_server(base.as_deref(), sftp_version(&s, &r, use_system)?.as_deref(), &prog, &r) {
+                        return Ok(None);
+                    }
                     sftp_upload_job(&s, &l, &r, true, &prog, use_system)?;
-                    mark_synced(&l, sent);
-                    Ok::<(), String>(())
+                    let base = sftp_version(&s, &r, use_system).ok().flatten();
+                    mark_synced(&l, sent, base.as_deref());
+                    Ok::<_, String>(Some(base))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(e) = this.remote_edits.iter_mut().find(|e| e.local == local) {
                     e.uploading = false;
-                    if res.is_ok() {
-                        e.synced = sent;
-                        e.retry_at = None;
-                        e.prog = Arc::default();
-                    } else {
-                        e.retry_at = Some(Instant::now() + Duration::from_secs(15));
+                    match &res {
+                        Ok(Some(base)) => {
+                            e.synced = sent;
+                            e.base = base.clone();
+                            e.replace = false;
+                            e.retry_at = None;
+                            e.prog = Arc::default();
+                        }
+                        Ok(None) => e.asked = sent,
+                        Err(_) => e.retry_at = Some(Instant::now() + Duration::from_secs(15)),
                     }
                 }
                 match res {
-                    Ok(()) => {
+                    Ok(None) => {
+                        if !this.edit_conflicts.contains(&local) {
+                            this.edit_conflicts.push_back(local);
+                        }
+                        cx.notify();
+                    }
+                    Ok(Some(_)) => {
                         this.set_notice(trf!("Saved “{name}” to {server}", name = name, server = server.name), cx);
                         // Refresh any pane showing that folder (size/date).
                         let folder = Path::new(&remote).parent().map(Path::to_path_buf);
@@ -6675,7 +6701,7 @@ impl Shuffle {
     /// in known_hosts. Trusting records it there (like typing "yes" to ssh).
     fn render_host_trust(&self, cx: &Context<Self>) -> impl IntoElement {
         let t = theme();
-        let (server, u) = self.host_trust.as_ref().expect("only when open");
+        let (server, u) = self.host_trust.front().expect("only when open");
         let target = if u.port == 22 { u.name.clone() } else { format!("{}:{}", u.name, u.port) };
         let label = if server.name != u.name { format!("{} ({target})", server.name) } else { target };
         let button = |id: &'static str, text: &'static str, primary: bool| {
@@ -6701,7 +6727,7 @@ impl Shuffle {
             .bg(rgba(0x00000066))
             .occlude()
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                this.host_trust = None;
+                this.host_trust.pop_front();
                 cx.notify();
             }))
             .child(
@@ -6744,18 +6770,93 @@ impl Shuffle {
                             .gap_2()
                             .child(button("trust-cancel", tr("Cancel"), false).on_click(cx.listener(
                                 |this, _: &ClickEvent, _, cx| {
-                                    this.host_trust = None;
+                                    this.host_trust.pop_front();
                                     cx.notify();
                                 },
                             )))
                             .child(button("trust-ok", tr("Trust and Connect"), true).on_click(cx.listener(
                                 |this, _: &ClickEvent, _, cx| {
-                                    if let Some((server, u)) = this.host_trust.take() {
+                                    if let Some((server, u)) = this.host_trust.pop_front() {
                                         ssh::approve_host(&u);
                                         this.connect_sftp(server, cx);
                                     }
                                 },
                             ))),
+                    ),
+            )
+    }
+
+    /// The answer to `render_edit_conflict`: replace the server's version with
+    /// the edited copy, or leave both as they are (the next save asks again).
+    fn answer_edit_conflict(&mut self, replace: bool, cx: &mut Context<Self>) {
+        let Some(local) = self.edit_conflicts.pop_front() else { return };
+        if let Some(e) = self.remote_edits.iter_mut().find(|e| e.local == local && replace) {
+            (e.replace, e.asked, e.retry_at) = (true, None, None);
+        }
+        cx.notify();
+    }
+
+    /// "Changed on the server too": an edited server file was saved, but the
+    /// one on the server isn't the one it was made from.
+    fn render_edit_conflict(&self, cx: &Context<Self>) -> impl IntoElement {
+        let t = theme();
+        let local = self.edit_conflicts.front().expect("only when open");
+        let server = self.remote_edits.iter().find(|e| &e.local == local).map(|e| e.server.name.clone()).unwrap_or_default();
+        let button = |id: &'static str, text: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .cursor_pointer()
+                .when(primary, |d| d.text_color(rgb(0xffffff)).bg(rgb(0xd9544f)).hover(|s| s.bg(rgb(0xc6433e))))
+                .when(!primary, |d| d.text_color(rgb(t.text)).bg(rgb(t.hover)).hover(|s| s.bg(rgb(t.selected))))
+                .child(text)
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .right_0()
+            .bottom_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000066))
+            .occlude()
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .p_5()
+                    .rounded_lg()
+                    .bg(rgb(t.surface))
+                    .border_1()
+                    .border_color(rgb(t.border_strong))
+                    .shadow_lg()
+                    .child(
+                        div()
+                            .text_color(rgb(t.text))
+                            .child(trf!("“{name}” may have changed on {server} since you opened it", name = path_label(local), server = server)),
+                    )
+                    .child(div().text_xs().text_color(rgb(t.text_muted)).child(tr(
+                        "Your changes haven't been uploaded. Replacing puts your version on the server, and what was changed there is lost.",
+                    )))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button("edit-conflict-later", tr("Not Now"), false)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.answer_edit_conflict(false, cx))),
+                            )
+                            .child(
+                                button("edit-conflict-replace", tr("Replace"), true)
+                                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.answer_edit_conflict(true, cx))),
+                            ),
                     ),
             )
     }
@@ -6915,34 +7016,37 @@ impl Shuffle {
         } else {
             form.name.trim().to_string()
         };
+        let Some(port) = parse_port(&form.port) else {
+            self.remote_error = Some(tr(BAD_PORT).into());
+            cx.notify();
+            return;
+        };
         let server = SftpServer {
             name,
             host,
             user: form.user.trim().to_string(),
-            port: form.port.trim().parse().unwrap_or(0),
+            port,
             key: String::new(),
             use_password: true,
             auto_reopen: form.auto_reopen,
         };
-        // Only overwrite the Keychain when a password was entered (editing an
-        // existing server without retyping keeps the stored one).
-        if !form.password.is_empty() {
-            keychain_set_password(&server, &form.password);
-        }
+        let password = (!form.password.is_empty()).then_some(form.password);
+        self.save_and_connect(server, form.editing.as_deref(), password, cx);
+    }
+
+    /// Save a server from the dialog, in place of the one being edited, and
+    /// connect to it. Without a new password the stored one is kept, also
+    /// when the address changes.
+    fn save_and_connect(&mut self, server: SftpServer, editing: Option<&str>, password: Option<String>, cx: &mut Context<Self>) {
         let mut list = sftp_servers();
-        // When editing, drop the original entry (its target may have changed).
-        if let Some(old) = &form.editing {
-            if *old != server.display() {
-                if let Some(prev) = list.iter().find(|s| &s.display() == old).cloned() {
-                    keychain_delete_password(&prev);
-                }
-            }
-            list.retain(|s| &s.display() != old);
+        let old = put_server(&mut list, server.clone(), editing);
+        let moved = old.filter(|o| o.use_password && o.display() != server.display());
+        let password = password.or_else(|| moved.as_ref().filter(|_| server.use_password).and_then(keychain_get_password));
+        if let Some(pw) = password {
+            keychain_set_password(&server, &pw);
         }
-        if let Some(existing) = list.iter_mut().find(|s| s.display() == server.display()) {
-            *existing = server.clone();
-        } else {
-            list.push(server.clone());
+        if let Some(old) = moved {
+            keychain_delete_password(&old);
         }
         apply_sftp_servers(list, cx);
         self.server_dialog = None;
@@ -6971,32 +7075,36 @@ impl Shuffle {
             .or_else(|| url.strip_prefix("ssh://"))
         {
             if without_password(&url).is_none() {
-                self.remote_error = Some(tr("The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab.").into());
+                self.remote_error = Some(tr(ODD_PASSWORD).into());
                 cx.notify();
                 return;
             }
-            if let Some(mut server) = parse_sftp_url(rest) {
-                // A password typed in the address goes where the other tab
-                // puts it: the Keychain.
-                if let Some(pw) = sftp_url_password(rest) {
-                    keychain_set_password(&server, &pw);
-                    server.use_password = true;
-                }
-                // Carry the dialog's "reconnect on launch" toggle onto the server.
-                server.auto_reopen =
-                    self.server_dialog.as_ref().map(|f| f.auto_reopen).unwrap_or(false);
-                let mut list = sftp_servers();
-                if let Some(existing) = list.iter_mut().find(|s| s.display() == server.display()) {
-                    existing.auto_reopen = server.auto_reopen;
-                    existing.use_password |= server.use_password;
-                } else {
-                    list.push(server.clone());
-                }
-                apply_sftp_servers(list, cx);
-                self.server_dialog = None;
-                self.connect_sftp(server, cx);
+            if rest.trim_matches('/').is_empty() {
                 return;
             }
+            let Some(mut server) = parse_sftp_url(rest) else {
+                self.remote_error = Some(tr(BAD_PORT).into());
+                cx.notify();
+                return;
+            };
+            // A password typed in the address goes where the other tab puts
+            // it: the Keychain.
+            let password = sftp_url_password(rest);
+            server.use_password = password.is_some();
+            // Carry the dialog's "reconnect on launch" toggle onto the server.
+            let form = self.server_dialog.clone().unwrap_or_default();
+            server.auto_reopen = form.auto_reopen;
+            // What an address can't say stays as it was.
+            let address = form.editing.clone().unwrap_or_else(|| server.display());
+            if let Some(old) = sftp_servers().into_iter().find(|s| s.display() == address) {
+                server.use_password |= old.use_password;
+                if old.name != old.host {
+                    server.name = old.name;
+                }
+                server.key = old.key;
+            }
+            self.save_and_connect(server, form.editing.as_deref(), password, cx);
+            return;
         }
         // Default to SMB when no scheme is given.
         if !url.contains("://") {
@@ -8777,7 +8885,14 @@ impl Shuffle {
             }
             // These work on files on the Mac: a phone's or server's paths mean
             // nothing here (or, worse, name some other local file).
-            KeyAction::Duplicate | KeyAction::MakeAlias | KeyAction::Compress if self.tab(pane).remote.is_some() => {
+            KeyAction::Duplicate
+            | KeyAction::MakeAlias
+            | KeyAction::MakeSymlink
+            | KeyAction::Compress
+            | KeyAction::GetInfo
+            | KeyAction::RevealInFinder
+                if self.tab(pane).remote.is_some() =>
+            {
                 self.set_notice(tr("That works on the Mac only — copy the items to a Mac folder first").into(), cx);
             }
             KeyAction::Duplicate => {
@@ -9220,8 +9335,7 @@ impl Shuffle {
             } else if !cmd && key == "enter" {
                 let hovered = self.hovered.clone().filter(|(hp, p)| {
                     *hp < self.panes.len()
-                        && p.parent() == Some(self.tab(*hp).current_dir.as_path())
-                        && p.exists()
+                        && self.tab(*hp).lists(p)
                 });
                 if let Some((hpane, p)) = hovered {
                     self.begin_rename(hpane, p, window, cx);
@@ -10144,6 +10258,34 @@ impl Shuffle {
         }
     }
 
+    /// Open a folder typed in the path bar of a server or phone tab. `~` is
+    /// the home folder there; if the folder can't be listed, the tab says why.
+    fn go_to_remote_folder(&mut self, pane: usize, text: &str, cx: &mut Context<Self>) {
+        if text.is_empty() {
+            return;
+        }
+        let Some(below) = below_home(text) else {
+            let dir = normalize_path(&self.tab(pane).current_dir.join(text));
+            self.navigate_in(pane, dir, cx);
+            return;
+        };
+        let Some(remote) = self.tab(pane).remote.as_ref().map(Remote::for_connect) else { return };
+        let (tab_id, below) = (self.tab(pane).id, below.to_string());
+        cx.spawn(async move |this, cx| {
+            let home = cx.background_spawn(async move { remote.home() }).await;
+            let _ = this.update(cx, |this, cx| {
+                // Unless the tab was closed or left meanwhile.
+                let Some((pane, _)) = find_tab(&this.panes, tab_id).filter(|&(p, t)| this.panes[p].active == t) else { return };
+                match home {
+                    Ok(home) => this.navigate_in(pane, normalize_path(&Path::new(&home).join(below)), cx),
+                    Err(e) => this.remote_error = Some(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Keystrokes while the path bar is being edited (acts on the active pane).
     fn handle_path_edit_key(&mut self, ev: &KeyDownEvent, cx: &mut Context<Self>) {
         let ks = &ev.keystroke;
@@ -10159,7 +10301,9 @@ impl Shuffle {
             "enter" => {
                 if let Some(text) = self.tab_mut(pane).editing_path.take() {
                     let path = expand_path(text.trim());
-                    if path.is_dir() {
+                    if self.tab(pane).remote.is_some() {
+                        self.go_to_remote_folder(pane, text.trim(), cx);
+                    } else if path.is_dir() {
                         self.navigate_in(pane, path, cx);
                     }
                 }
@@ -10923,7 +11067,7 @@ impl Shuffle {
                         }
                         // A server we haven't seen: ask before trusting it.
                         if let Some(u) = ssh::parse_unknown_host(&e) {
-                            this.host_trust = Some((server.clone(), u));
+                            this.host_trust.push_back((server.clone(), u));
                             cx.notify();
                             return;
                         }
@@ -14781,7 +14925,7 @@ impl Shuffle {
             .when(!compact, |d| {
                 d.child(btn("view-list", "☰", tr("List view"), ViewMode::List, cx))
                     .child(btn("view-icons", "▦", tr("Icon view"), ViewMode::Icons, cx))
-                    .child(btn("view-columns", "▥", tr("Column view"), ViewMode::Columns, cx))
+                    .when(!is_remote, |d| d.child(btn("view-columns", "▥", tr("Column view"), ViewMode::Columns, cx)))
                     .child(btn("view-gallery", "▭", tr("Gallery view"), ViewMode::Gallery, cx))
             })
             .child(sort_btn)
@@ -14791,6 +14935,7 @@ impl Shuffle {
     fn open_view_menu(&mut self, pane: usize, x: f32, y: f32, cx: &mut Context<Self>) {
         self.active_pane = pane;
         let cur = self.tab(pane).view;
+        let is_remote = self.tab(pane).remote.is_some();
         let nodes = [
             (ViewMode::List, tr("as List")),
             (ViewMode::Icons, tr("as Icons")),
@@ -14798,6 +14943,7 @@ impl Shuffle {
             (ViewMode::Gallery, tr("as Gallery")),
         ]
         .into_iter()
+        .filter(|(mode, _)| !(is_remote && *mode == ViewMode::Columns))
         .map(|(mode, label)| {
             mi_check(label, cur == mode, move |this, _, cx| {
                 this.close_context_menu(cx);
@@ -16629,7 +16775,10 @@ impl Render for Shuffle {
         if self.confirm_delete.is_some() {
             root = root.child(self.render_confirm_delete(cx));
         }
-        if self.host_trust.is_some() {
+        if !self.edit_conflicts.is_empty() {
+            root = root.child(self.render_edit_conflict(cx));
+        }
+        if !self.host_trust.is_empty() {
             root = root.child(self.render_host_trust(cx));
         }
         if self.pending_paste.is_some() {
@@ -17149,14 +17298,20 @@ fn breadcrumb_sep() -> AnyElement {
         .into_any_element()
 }
 
+const ODD_PASSWORD: &str = tn!("The password in that address has a “/”, “?” or “#”: write it as %2F, %3F or %23, or use the other tab.");
+const BAD_PORT: &str = tn!("The port must be a number from 1 to 65535.");
+
+/// What follows the home folder in `~` or `~/…`.
+fn below_home(s: &str) -> Option<&str> {
+    if s == "~" { Some("") } else { s.strip_prefix("~/") }
+}
+
 /// Expand a leading `~` to the home directory.
 fn expand_path(s: &str) -> PathBuf {
-    if s == "~" {
-        home_dir()
-    } else if let Some(rest) = s.strip_prefix("~/") {
-        home_dir().join(rest)
-    } else {
-        PathBuf::from(s)
+    match below_home(s) {
+        Some("") => home_dir(),
+        Some(rest) => home_dir().join(rest),
+        None => PathBuf::from(s),
     }
 }
 
@@ -19044,13 +19199,14 @@ fn run_remote_job(job: &RemoteJob, prog: &Arc<JobProgress>, use_system: bool) ->
                     out
                 }
             };
-            for (local, dest) in &planned {
-                if prog.cancel.load(Ordering::Relaxed) {
-                    return Err("cancelled".into());
-                }
-                sftp_upload_job(server, local, dest, false, prog, use_system)?;
-            }
-            Ok(())
+            let cancelled = || prog.cancel.load(Ordering::Relaxed);
+            let sent = try_each(
+                &planned,
+                |(local, _)| path_label(local),
+                |(local, dest)| sftp_upload_job(server, local, dest, false, prog, use_system),
+                || !cancelled() && sftp_home(server, use_system).is_ok(),
+            );
+            if cancelled() && sent.is_err() { Err("cancelled".into()) } else { sent }
         }
     }
 }
@@ -19062,6 +19218,15 @@ struct RemoteEdit {
     local: PathBuf,
     /// The local copy's mtime when it last matched the server.
     synced: Option<SystemTime>,
+    /// The server's version then (`sftp_version`); `None` = not known.
+    base: Option<String>,
+    /// The copy's mtime at the last look.
+    seen: Option<SystemTime>,
+    /// The copy as it was when the user was asked about a change on the
+    /// server: not sent until it is saved again.
+    asked: Option<SystemTime>,
+    /// The user chose to replace whatever is on the server.
+    replace: bool,
     /// Its download is on the way.
     opening: bool,
     uploading: bool,
@@ -19075,9 +19240,13 @@ impl RemoteEdit {
     /// Whether to upload the copy, whose date is now `mtime` (`None` = it is
     /// missing, maybe only while an editor replaces it).
     fn due(&self, mtime: Option<SystemTime>) -> bool {
-        let settled = mtime.and_then(|m| m.elapsed().ok()).is_some_and(|age| age >= Duration::from_secs(1));
+        let settled = mtime.is_some_and(|m| match m.elapsed() {
+            Ok(age) => age >= Duration::from_secs(1),
+            // Dated in the future: settled if it was the same a moment ago.
+            Err(_) => mtime == self.seen,
+        });
         let waiting = self.retry_at.is_some_and(|t| Instant::now() < t);
-        !self.opening && !self.uploading && !waiting && settled && mtime != self.synced
+        !self.opening && !self.uploading && !waiting && settled && mtime != self.synced && mtime != self.asked
     }
 }
 
@@ -19091,37 +19260,84 @@ fn mtime_note(mtime: Option<SystemTime>) -> Option<String> {
     Some(mtime?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos().to_string())
 }
 
-/// Note that the copy at `local` with this date is what the server has.
-fn mark_synced(local: &Path, mtime: Option<SystemTime>) {
+/// Note that the copy at `local` with this date is what the server has, as
+/// its version `base`.
+fn mark_synced(local: &Path, mtime: Option<SystemTime>, base: Option<&str>) {
     if let (Some(marker), Some(note)) = (synced_marker(local), mtime_note(mtime)) {
-        let _ = fs::write(marker, note);
+        let _ = fs::write(marker, format!("{note}\n{}", base.unwrap_or_default()));
     }
 }
 
-/// Whether the copy at `local` was changed since it last matched the server.
+/// What `mark_synced` noted: the copy's date and the server's version.
+fn read_synced(local: &Path) -> (Option<String>, Option<String>) {
+    let text = synced_marker(local).and_then(|m| fs::read_to_string(m).ok()).unwrap_or_default();
+    let mut lines = text.lines().map(str::to_string).filter(|l| !l.is_empty());
+    (lines.next(), lines.next())
+}
+
+/// Whether the copy at `local` was changed since it last matched the server,
+/// or may have been (0.5.10 and earlier didn't note when it did).
 fn has_unsent_edits(local: &Path) -> bool {
-    let noted = synced_marker(local).and_then(|m| fs::read_to_string(m).ok());
-    let now = mtime_note(file_mtime(local));
-    noted.is_some() && now.is_some() && noted != now
+    mtime_note(file_mtime(local)).is_some_and(|now| read_synced(local).0 != Some(now))
+}
+
+/// Whether the server's file (now version `now`) isn't the one an edited copy
+/// was made from (`base`), so that uploading would undo someone's change. What
+/// an earlier try of the same upload left there doesn't count.
+fn changed_on_server(base: Option<&str>, now: Option<&str>, prog: &JobProgress, remote: &str) -> bool {
+    let Some(now) = now else { return false };
+    let ours = prog.touched.load(Ordering::Relaxed)
+        || prog.part(remote).is_some_and(|p| p.swapping && now.split(' ').next() == Some(p.stamp.0.to_string().as_str()));
+    !ours && base != Some(now)
 }
 
 fn file_mtime(p: &Path) -> Option<SystemTime> {
     fs::metadata(p).and_then(|m| m.modified()).ok()
 }
 
-/// A private (0700) folder per edited file, keyed by server + path, that keeps
-/// the file's own name so the right app opens it.
-fn remote_edit_path(server: &SftpServer, remote: &str) -> Option<PathBuf> {
+/// Where the copies of edited server files live. Not the temporary folder:
+/// macOS empties that, and a copy may hold the only version of a change.
+fn remote_edits_dir() -> Option<PathBuf> {
+    config_dir().map(|d| d.join("remote-edits"))
+}
+
+/// A private (0700) folder in `root` per edited file, keyed by server + path,
+/// that keeps the file's own name so the right app opens it.
+fn remote_edit_path(root: &Path, server: &SftpServer, remote: &str) -> Option<PathBuf> {
     use std::hash::{Hash, Hasher};
     use std::os::unix::fs::DirBuilderExt;
     let mut h = std::collections::hash_map::DefaultHasher::new();
     (server.display(), remote).hash(&mut h);
     let name = Path::new(remote).file_name()?;
-    let root = std::env::temp_dir().join("shuffle-remote-edit");
-    fs::DirBuilder::new().recursive(true).mode(0o700).create(&root).ok()?;
     let dir = root.join(format!("{:016x}", h.finish()));
     fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir).ok()?;
     Some(dir.join(name))
+}
+
+/// Move the copies earlier versions kept in the temporary folder (`old`) to
+/// `root`, and remove those there that the server has had for two weeks.
+fn tidy_remote_edits(old: &Path, root: &Path) {
+    use std::os::unix::fs::DirBuilderExt;
+    const KEEP: Duration = Duration::from_secs(14 * 24 * 3600);
+    let _ = fs::DirBuilder::new().recursive(true).mode(0o700).create(root);
+    for e in fs::read_dir(old).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+        let to = root.join(e.file_name());
+        if !to.exists() && fs::rename(e.path(), &to).is_ok() {
+            let _ = fs::rename(e.path().with_extension("synced"), to.with_extension("synced"));
+        }
+    }
+    for e in fs::read_dir(root).into_iter().flatten().flatten().filter(|e| e.path().is_dir()) {
+        let dir = e.path();
+        let files: Vec<PathBuf> = fs::read_dir(&dir).into_iter().flatten().flatten().map(|f| f.path()).collect();
+        let marker = dir.with_extension("synced");
+        let old = file_mtime(&marker).and_then(|m| m.elapsed().ok()).is_some_and(|age| age > KEEP);
+        // (Anything else in there, like an editor's backup, keeps it.)
+        if old && matches!(files.as_slice(), [f] if !has_unsent_edits(f)) {
+            let _ = fs::remove_file(&files[0]);
+            let _ = fs::remove_dir(&dir);
+            let _ = fs::remove_file(&marker);
+        }
+    }
 }
 
 /// Write a one-shot `.command` script that ssh's into `server` with a login
@@ -19937,6 +20153,11 @@ fn main() {
         saved_menu.follow_theme(&saved_theme);
         set_active_menu(saved_menu);
         cx.set_global(MenuStyleGlobal(saved_menu));
+
+        // Before anything can be edited.
+        if let Some(root) = remote_edits_dir() {
+            tidy_remote_edits(&std::env::temp_dir().join("shuffle-remote-edit"), &root);
+        }
 
         // Load saved SFTP servers.
         let saved_servers = load_sftp_servers();
