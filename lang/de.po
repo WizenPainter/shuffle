@@ -867,6 +867,9 @@ msgstr "Update fehlgeschlagen: {reason}."
 msgid "Download manually"
 msgstr "Manuell laden"
 
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "„{display}“ hat einen Serverschlüssel gesendet, den Shuffle noch nicht kennt. Verbinde dich über die Seitenleiste, um ihn zu prüfen."
+
 msgid "Copy current directory"
 msgstr "Aktuellen Ordnerpfad kopieren"
 
@@ -1142,9 +1145,6 @@ msgstr "Wähle ein Objekt aus"
 
 msgid "Found in"
 msgstr "Gefunden in"
-
-msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
-msgstr "„{display}“ hat einen Serverschlüssel gesendet, den Shuffle noch nicht kennt. Verbinde dich über die Seitenleiste, um ihn zu prüfen."
 
 msgid "{label}\nAndroid phone (MTP) on USB"
 msgstr "{label}\nAndroid-Telefon (MTP) über USB"
@@ -1649,6 +1649,12 @@ msgstr "App-Symbol"
 
 msgid "Icon Pack"
 msgstr "Symbolpaket"
+
+msgid "Hide title bar"
+msgstr "Titelzeile ausblenden"
+
+msgid "Hide the title bar so the window starts directly with the tabs. The traffic lights sit at the top of the sidebar."
+msgstr "Blendet die Titelzeile aus, sodass das Fenster direkt mit den Tabs beginnt. Die Ampeln sitzen oben in der Seitenleiste."
 
 msgid "Remember window size"
 msgstr "Fenstergröße merken"

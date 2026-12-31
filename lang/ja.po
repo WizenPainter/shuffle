@@ -867,6 +867,9 @@ msgstr "アップデートできませんでした：{reason}"
 msgid "Download manually"
 msgstr "手動でダウンロード"
 
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "“{display}”から、Shuffleにとって未知のサーバ鍵が提示されました。確認するにはサイドバーから接続してください。"
+
 msgid "Copy current directory"
 msgstr "現在のフォルダのパスをコピー"
 
@@ -1142,9 +1145,6 @@ msgstr "項目を選択してください"
 
 msgid "Found in"
 msgstr "場所"
-
-msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
-msgstr "“{display}”から、Shuffleにとって未知のサーバ鍵が提示されました。確認するにはサイドバーから接続してください。"
 
 msgid "{label}\nAndroid phone (MTP) on USB"
 msgstr "{label}\nUSB接続のAndroidスマートフォン（MTP）"
@@ -1649,6 +1649,12 @@ msgstr "アプリアイコン"
 
 msgid "Icon Pack"
 msgstr "アイコンパック"
+
+msgid "Hide title bar"
+msgstr "タイトルバーを隠す"
+
+msgid "Hide the title bar so the window starts directly with the tabs. The traffic lights sit at the top of the sidebar."
+msgstr "タイトルバーを隠して、ウインドウがタブから直接始まるようにします。ウインドウの操作ボタンはサイドバーの上部に配置されます。"
 
 msgid "Remember window size"
 msgstr "ウインドウのサイズを記憶"
