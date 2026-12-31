@@ -867,6 +867,9 @@ msgstr "更新失败：{reason}。"
 msgid "Download manually"
 msgstr "手动下载"
 
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "“{display}”提供了 Shuffle 从未见过的服务器密钥。请从边栏连接该服务器以进行核对。"
+
 msgid "Copy current directory"
 msgstr "拷贝当前目录"
 
@@ -1142,9 +1145,6 @@ msgstr "选择一个项目"
 
 msgid "Found in"
 msgstr "所在位置"
-
-msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
-msgstr "“{display}”提供了 Shuffle 从未见过的服务器密钥。请从边栏连接该服务器以进行核对。"
 
 msgid "{label}\nAndroid phone (MTP) on USB"
 msgstr "{label}\n通过 USB 连接的 Android 手机（MTP）"
@@ -1649,6 +1649,12 @@ msgstr "应用图标"
 
 msgid "Icon Pack"
 msgstr "图标包"
+
+msgid "Hide title bar"
+msgstr "隐藏标题栏"
+
+msgid "Hide the title bar so the window starts directly with the tabs. The traffic lights sit at the top of the sidebar."
+msgstr "隐藏标题栏，使窗口直接从标签页开始。窗口控制按钮会显示在边栏顶部。"
 
 msgid "Remember window size"
 msgstr "记住窗口大小"

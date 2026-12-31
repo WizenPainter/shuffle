@@ -71,19 +71,34 @@ impl Settings {
     /// with steppers or taken from the window as it is now.
     fn window_size_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let p = prefs();
-        let mut rows = vec![toggle_row(
-            "tg-window-remember",
-            tr("Remember window size"),
-            tr("Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below."),
-            p.window_remember,
-            cx.listener(|_, _: &ClickEvent, _, cx| {
-                let mut np = prefs();
-                np.window_remember = !np.window_remember;
-                apply_prefs(np, cx);
-                cx.notify();
-            }),
-        )
-        .into_any_element()];
+        let mut rows = vec![
+            toggle_row(
+                "tg-hide-titlebar",
+                tr("Hide title bar"),
+                tr("Hide the title bar so the window starts directly with the tabs. The traffic lights sit at the top of the sidebar."),
+                p.hide_titlebar,
+                cx.listener(|_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.hide_titlebar = !np.hide_titlebar;
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+            toggle_row(
+                "tg-window-remember",
+                tr("Remember window size"),
+                tr("Open at the size the window had when you last quit Shuffle. Turn off to always open at the size below."),
+                p.window_remember,
+                cx.listener(|_, _: &ClickEvent, _, cx| {
+                    let mut np = prefs();
+                    np.window_remember = !np.window_remember;
+                    apply_prefs(np, cx);
+                    cx.notify();
+                }),
+            )
+            .into_any_element(),
+        ];
         if p.window_remember {
             return rows;
         }
@@ -2474,6 +2489,7 @@ pub(crate) const SETTINGS_INDEX: &[SettingEntry] = &[
     se(0, tn!("Explorer"), tn!("Terminal mode"), "tg-terminal", "command line shell cli prompt console bottom bar input"),
     se(0, tn!("Explorer"), tn!("Terminal history"), "tg-term-history", "scrollback output log previous commands"),
     // General › Window
+    se(0, tn!("Window"), tn!("Hide title bar"), "tg-hide-titlebar", "titlebar title bar header chrome traffic lights tabs window top hide"),
     se(0, tn!("Window"), tn!("Remember window size"), "tg-window-remember", "launch size restore dimensions startup"),
     se(0, tn!("Window"), tn!("Width"), "st-window-w", "window launch size dimensions wide"),
     se(0, tn!("Window"), tn!("Height"), "st-window-h", "window launch size dimensions tall"),

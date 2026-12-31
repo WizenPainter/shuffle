@@ -204,6 +204,12 @@ fn sidebar_max_w(window: &Window) -> f32 {
 /// Height of the custom titlebar strip (the OS titlebar is transparent, so this
 /// colored bar sits behind the traffic lights).
 const TITLEBAR_H: f32 = 34.0;
+/// Height in points of the sidebar's traffic-light area when the titlebar is
+/// hidden. Matches the OS-drawn traffic lights, so it is not UI-scaled.
+const TRAFFIC_LIGHT_AREA_H: f32 = 34.0;
+/// Width in points the collapsed sidebar rail needs to hold the traffic lights
+/// when the titlebar is hidden.
+const TRAFFIC_LIGHT_RAIL_W: f32 = 76.0;
 /// Tab strip row height.
 const TAB_H: f32 = 30.0;
 /// Fixed list-row height (so marquee selection can map y-coordinates to rows).
@@ -8133,6 +8139,68 @@ impl Shuffle {
         Some(bar.into_any_element())
     }
 
+    /// Top-level notification bars: update status, SFTP error, cloud notice.
+    fn render_top_banners(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+        let t = theme();
+        let mut bars: Vec<AnyElement> = Vec::new();
+        if let Some(banner) = self.render_update_banner(cx) {
+            bars.push(banner);
+        }
+        if let Some(err) = self.remote_error.clone() {
+            let err = match ssh::parse_unknown_host(&err) {
+                Some(u) => trf!("“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it.", display = u.display),
+                None => err,
+            };
+            bars.push(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_1p5()
+                    .bg(rgb(0xef4444))
+                    .text_color(rgb(0xffffff))
+                    .child(div().flex_none().child("⚠"))
+                    .child(div().flex_1().min_w_0().truncate().child(err))
+                    .child(
+                        div()
+                            .id("sftp-err-dismiss")
+                            .flex_none()
+                            .px_2()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .hover(|s| s.bg(rgba(0xffffff33)))
+                            .child("✕")
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.remote_error = None;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            );
+        }
+        if let Some(msg) = self.notice.clone() {
+            bars.push(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_4()
+                    .py_1p5()
+                    .bg(rgb(t.accent))
+                    .text_color(rgb(0xffffff))
+                    .child(div().flex_none().child("↻"))
+                    .child(div().flex_1().min_w_0().truncate().child(msg))
+                    .into_any_element(),
+            );
+        }
+        bars
+    }
+
     /// Current scrolled distance from the top, in pixels.
     fn current_scrolled(&self, pane: usize) -> f32 {
         let state = self.tab(pane).scroll_handle.0.borrow();
@@ -13071,7 +13139,11 @@ impl Shuffle {
     /// window still leaves the listing usable (the stored width is kept).
     fn sidebar_width(&self, window: &Window) -> f32 {
         if prefs().sidebar_collapsed {
-            return SIDEBAR_COLLAPSED_W;
+            return if prefs().hide_titlebar {
+                SIDEBAR_COLLAPSED_W.max(TRAFFIC_LIGHT_RAIL_W / ui_scale())
+            } else {
+                SIDEBAR_COLLAPSED_W
+            };
         }
         self.sidebar_w.min(sidebar_max_w(window))
     }
@@ -14644,19 +14716,18 @@ impl Shuffle {
         }
 
         let groups_on = prefs().groups_enabled;
-        div()
+        let hide_titlebar = prefs().hide_titlebar;
+        let t = theme();
+        let scroll = div()
             .id("sidebar")
             .track_scroll(&self.sidebar_scroll)
-            .flex_none()
-            .w(px(width))
-            .h_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .pb_3()
-            .bg(rgb(theme().sidebar))
-            .border_r_1()
-            .border_color(rgb(theme().border))
             // Right-click empty sidebar space → "New Group" (when enabled).
             .when(groups_on, |d| {
                 d.on_mouse_down(
@@ -14670,7 +14741,35 @@ impl Shuffle {
                     }),
                 )
             })
-            .children(items)
+            .children(items);
+        let mut sidebar = div()
+            .flex_none()
+            .w(px(width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(t.sidebar))
+            .border_r_1()
+            .border_color(rgb(t.border));
+        if hide_titlebar {
+            // Dedicated space for the OS traffic lights, and a drag/zoom area
+            // where the custom titlebar used to be.
+            sidebar = sidebar.child(
+                div()
+                    .id("sidebar-titlebar")
+                    .flex_none()
+                    .w_full()
+                    .h(real_px(TRAFFIC_LIGHT_AREA_H))
+                    .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                        if ev.click_count >= 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+            );
+        }
+        sidebar.child(scroll)
     }
 
     /// The top bar for a pane: back/forward arrows then either the clickable
@@ -16521,15 +16620,39 @@ impl Render for Shuffle {
         }
         // Keep the folder watcher on whatever is now on screen.
         self.sync_watches();
-        // Main row: sidebar | content (canvas) | optional inspector.
+        let hide_titlebar = prefs().hide_titlebar;
+        let mut banners = self.render_top_banners(cx);
+        // Main row: sidebar | content (canvas) | optional inspector. When the
+        // titlebar is hidden, banners live inside the content column so the
+        // sidebar stays at the top under the traffic lights.
         let sidebar_w = self.sidebar_width(window);
+        let content = if hide_titlebar && !banners.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .flex_col()
+                .children(std::mem::take(&mut banners))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .flex()
+                        .flex_col()
+                        .child(self.render_content(cx)),
+                )
+                .into_any_element()
+        } else {
+            self.render_content(cx).into_any_element()
+        };
         let mut main_row = div()
             .relative()
             .flex()
             .flex_1()
             .min_h_0()
             .child(self.render_sidebar(sidebar_w, cx))
-            .child(self.render_content(cx));
+            .child(content);
         if let Some(inspector) = self.render_inspector(cx) {
             main_row = main_row.child(inspector);
         }
@@ -16662,66 +16785,11 @@ impl Render for Shuffle {
             // A slim titlebar strip in the app's own background color. With the
             // OS titlebar transparent, this is what shows behind the traffic
             // lights, and it keeps the content clear of them.
-            .child(title_strip(self.title_text(), self.title_copied, window, cx));
+            .children((!hide_titlebar).then(|| title_strip(self.title_text(), self.title_copied, window, cx)));
 
-        // The update bar (available / downloading / failed), just under the titlebar.
-        if let Some(banner) = self.render_update_banner(cx) {
-            root = root.child(banner);
+        if !hide_titlebar {
+            root = root.children(banners);
         }
-        // SFTP error bar (connection / transfer failure).
-        if let Some(err) = self.remote_error.clone() {
-            let err = match ssh::parse_unknown_host(&err) {
-                Some(u) => trf!("“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it.", display = u.display),
-                None => err,
-            };
-            root = root.child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_1p5()
-                    .bg(rgb(0xef4444))
-                    .text_color(rgb(0xffffff))
-                    .child(div().flex_none().child("⚠"))
-                    .child(div().flex_1().min_w_0().truncate().child(err))
-                    .child(
-                        div()
-                            .id("sftp-err-dismiss")
-                            .flex_none()
-                            .px_2()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .hover(|s| s.bg(rgba(0xffffff33)))
-                            .child("✕")
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.remote_error = None;
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-
-        // Cloud sync status (neutral; clears itself).
-        if let Some(msg) = self.notice.clone() {
-            root = root.child(
-                div()
-                    .flex_none()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_4()
-                    .py_1p5()
-                    .bg(rgb(t.accent))
-                    .text_color(rgb(0xffffff))
-                    .child(div().flex_none().child("↻"))
-                    .child(div().flex_1().min_w_0().truncate().child(msg)),
-            );
-        }
-
         root = root.child(main_row);
         root = root.child(self.render_footer(cx));
 
@@ -18948,9 +19016,10 @@ fn fps_overlay() -> AnyElement {
     } else {
         rgb(0xf87171) // red: janky
     };
+    let top = if prefs().hide_titlebar { real_px(8.0) } else { px(TITLEBAR_H + 8.0) };
     div()
         .absolute()
-        .top(px(TITLEBAR_H + 8.0))
+        .top(top)
         .right(px(12.0))
         .px_2()
         .py_1()

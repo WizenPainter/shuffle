@@ -867,6 +867,9 @@ msgstr "Échec de la mise à jour : {reason}."
 msgid "Download manually"
 msgstr "Télécharger manuellement"
 
+msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
+msgstr "« {display} » a présenté une clé de serveur que Shuffle ne connaît pas. Connectez-vous à ce serveur depuis la barre latérale pour la vérifier."
+
 msgid "Copy current directory"
 msgstr "Copier le chemin du dossier actuel"
 
@@ -1142,9 +1145,6 @@ msgstr "Sélectionnez un élément"
 
 msgid "Found in"
 msgstr "Emplacement"
-
-msgid "“{display}” presented a server key Shuffle hasn't seen. Connect to it from the sidebar to review it."
-msgstr "« {display} » a présenté une clé de serveur que Shuffle ne connaît pas. Connectez-vous à ce serveur depuis la barre latérale pour la vérifier."
 
 msgid "{label}\nAndroid phone (MTP) on USB"
 msgstr "{label}\nTéléphone Android (MTP) en USB"
@@ -1649,6 +1649,12 @@ msgstr "Icône de l’app"
 
 msgid "Icon Pack"
 msgstr "Pack d’icônes"
+
+msgid "Hide title bar"
+msgstr "Masquer la barre de titre"
+
+msgid "Hide the title bar so the window starts directly with the tabs. The traffic lights sit at the top of the sidebar."
+msgstr "Masque la barre de titre pour que la fenêtre commence directement par les onglets. Les boutons de fenêtre se placent en haut de la barre latérale."
 
 msgid "Remember window size"
 msgstr "Mémoriser la taille de la fenêtre"
